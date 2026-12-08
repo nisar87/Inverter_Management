@@ -59,7 +59,6 @@ object AlertEngine {
     }
     fun thr(id: String): Float = Store.f("thr_$id", defaultThr(id))
 
-    private fun hm(ms: Long) = java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(ms))
     private fun dur(ms: Long): String {
         val m = ms / 60000
         return if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
@@ -69,7 +68,7 @@ object AlertEngine {
      * Tracks a condition. Returns +1 when it has just become active (after staying true for the
      * rule's sustain time), -1 when it has just cleared, 0 otherwise.
      */
-    private val cleared = mutableListOf<String>()
+    private val cleared = java.util.concurrent.CopyOnWriteArrayList<String>()
     /** Conditions that stay true are mentioned again after this long (only the ones that stay dangerous). */
     private val repeatEveryMin = mapOf("batt_low" to 120, "temp" to 60, "offline" to 180, "overload" to 60)
 
@@ -109,6 +108,9 @@ object AlertEngine {
             Store.quiet("grid_on", s.gridOn)
             val last = Store.l("grid_changed", 0)
             Store.quiet("grid_changed", now)
+            // Evidence for the grid-detection assumption: the grid voltage seen at the moment the state changed.
+            Store.quiet("grid_flips", (listOf("$now|${if (s.gridOn) "on" else "off"}|${s.acVolt}|${if (s.acKnown) "known" else "missing"}") +
+                Store.s("grid_flips", "").lines().filter { it.isNotBlank() }).take(30).joinToString("\n"))
             if (s.gridOn && last > 0 && !wasOn) {
                 // grid just came back: keep the outage for the statistics
                 val old = Insights.decodeOutages(Store.s("outages", ""))

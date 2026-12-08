@@ -60,6 +60,9 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         Section("App updates")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Installed version", BuildConfigLite.version(ctx))
+            RowItem("Update access token", if (Store.ghToken.isEmpty()) "Not set" else "Saved", "Only needed if the project is private. A read-only GitHub token. Kept encrypted on this phone.") {
+                edit = Edit("GitHub token (read-only)", "", "Leave empty to remove it", KeyboardType.Text) { Store.ghToken = it }
+            }
             when (val u = upd) {
                 is UpdateState.Idle -> RowItem("Check for updates", "Check") { scope.launch { Updater.check(ctx) } }
                 is UpdateState.Checking -> Text("Checking…", color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(vertical = 10.dp))

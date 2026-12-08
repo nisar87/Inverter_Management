@@ -41,14 +41,15 @@ abstract class HistoryDatabase : RoomDatabase() {
     abstract fun days(): DayDao
 }
 
-/** Long-term history of daily energy figures. The provider only keeps recent days; this keeps everything the app has seen. */
+/**
+ * Long-term history of daily energy figures. The provider only keeps recent days; this keeps everything the app has seen. */
 object History {
     private var db: HistoryDatabase? = null
     private val io = Executors.newSingleThreadExecutor()
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").fallbackToDestructiveMigration().build()
     }
 
     /** Saves in the background so callers are never slowed down. */

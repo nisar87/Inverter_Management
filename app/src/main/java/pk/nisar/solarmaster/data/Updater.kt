@@ -44,6 +44,9 @@ object Updater {
         if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else @Suppress("DEPRECATION") pi.versionCode
     } catch (e: Exception) { 0 }
 
+    /** Adds the owner's read-only token when one is saved. It is only ever sent to GitHub. */
+    private fun auth(b: Request.Builder): Request.Builder = b.apply { if (Store.ghToken.isNotEmpty()) header("Authorization", "Bearer ${Store.ghToken}") }
+
     private fun dir(ctx: Context) = File(ctx.cacheDir, "update").apply { mkdirs() }
 
     /** Removes a downloaded installer that is no longer needed (called at start-up). */
@@ -55,7 +58,7 @@ object Updater {
         if (state.value is UpdateState.Downloading) return@withContext
         if (manual) state.value = UpdateState.Checking
         try {
-            val req = Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json").build()
+            val req = auth(Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json")).build()
             client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) throw Exception("GitHub answered ${r.code}")
                 val o = JSONObject(r.body?.string() ?: "{}")
@@ -64,7 +67,8 @@ object Updater {
                 var url = ""; var size = 0L
                 if (assets != null) for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
-                    if (a.optString("name").endsWith(".apk")) { url = a.optString("browser_download_url"); size = a.optLong("size"); break }
+                    // With a token (private repository) the file is fetched through the API address; otherwise the public one.
+                    if (a.optString("name").endsWith(".apk")) { url = if (Store.ghToken.isNotEmpty()) a.optString("url") else a.optString("browser_download_url"); size = a.optLong("size"); break }
                 }
                 Store.quiet("update_checked", System.currentTimeMillis())
                 if (UpdateLogic.isNewer(build, installedBuild(ctx)) && url.isNotEmpty()) {
@@ -94,7 +98,7 @@ object Updater {
             if (rel.sha256 == null) throw Exception("This release has no checksum, so it is not installed.")
             val out = File(dir(ctx), "SolarMaster-1.0.${rel.build}.apk")
             val md = MessageDigest.getInstance("SHA-256")
-            client.newCall(Request.Builder().url(rel.url).build()).execute().use { r ->
+            client.newCall(auth(Request.Builder().url(rel.url).header("Accept", "application/octet-stream")).build()).execute().use { r ->
                 if (!r.isSuccessful) throw Exception("Download failed (${r.code})")
                 val body = r.body ?: throw Exception("Empty download")
                 val total = if (body.contentLength() > 0) body.contentLength() else rel.size

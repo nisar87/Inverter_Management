@@ -176,7 +176,9 @@ fun ControlScreen(v: Int) {
             }
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pill("Save current as profile", C.accent) { saveProfile = true }
-                profiles.lastOrNull()?.let { l -> Pill("Delete ${l.name}", C.dim) { Profiles.delete(l.name); profiles = Profiles.all() } }
+            }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                profiles.take(3).forEach { l -> Pill("Delete ${l.name}", C.dim) { Profiles.delete(l.name); profiles = Profiles.all() } }
             }
         }
 

@@ -44,6 +44,19 @@ fun DiagnosticsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Last settings sync", hms(Store.l("last_settings_sync", 0)))
             RowItem("Inverter input range", if (Store.b("ac_appliance", false)) "Appliance" else "UPS", "Decides where grid loss is detected")
         }
+        Section("Grid changes")
+        GCard(Modifier.fillMaxWidth()) {
+            val flips = Store.s("grid_flips", "").lines().filter { it.isNotBlank() }.map { it.split("|") }.filter { it.size >= 4 }
+            if (flips.isEmpty()) Text("No grid change seen yet. After the first outage this shows the grid voltage at the moment the app noticed it.", color = C.dim, fontSize = 13.sp)
+            flips.take(10).forEach { f ->
+                RowItem(if (f[1] == "on") "Grid came back" else "Grid went off", if (f[3] == "known") "${f[2]} V" else "no voltage sent",
+                    hms(f[0].toLongOrNull() ?: 0))
+            }
+        }
+        if (!Store.secureOk) {
+            Section("Storage")
+            GCard(Modifier.fillMaxWidth(), glow = C.danger) { Text("This phone could not give the app encrypted storage, so the API key and passcode are kept without encryption.", color = C.danger, fontSize = 13.sp) }
+        }
         Section("Silenced alerts")
         GCard(Modifier.fillMaxWidth()) {
             val now = System.currentTimeMillis()

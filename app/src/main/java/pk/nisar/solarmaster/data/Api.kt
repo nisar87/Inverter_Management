@@ -137,7 +137,9 @@ object SolarApi {
     private fun ageMinutes(s: String): Long = try {
         val t = LocalDateTime.parse(s.removePrefix("Update:").trim(),
             DateTimeFormatter.ofPattern("HH:mm d-MMM-yy", Locale.ENGLISH))
-        ChronoUnit.MINUTES.between(t, LocalDateTime.now())
+        // The vendor's clock is in its own time zone (Pakistan by default), not the phone's.
+        val zone = try { java.time.ZoneId.of(Store.s("vendor_zone", "Asia/Karachi")) } catch (e: Exception) { java.time.ZoneId.of("Asia/Karachi") }
+        ChronoUnit.MINUTES.between(t.atZone(zone), java.time.ZonedDateTime.now(zone))
     } catch (e: Exception) { -1 }
 
     private fun day(o: JSONObject, date: String, prefix: String) = DayUsage(

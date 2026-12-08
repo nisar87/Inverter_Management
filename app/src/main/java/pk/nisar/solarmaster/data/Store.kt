@@ -20,19 +20,26 @@ object Store {
 
     val ready: Boolean get() = ::p.isInitialized
 
+    /** False only when the phone could not provide encrypted storage; then the key and passcode are kept unencrypted and the app says so. */
+    @Volatile var secureOk = true
+
     @Synchronized
     fun init(ctx: Context) {
         if (ready) return
         val app = ctx.applicationContext
         p = app.getSharedPreferences("solar", Context.MODE_PRIVATE)
-        sec = try {
-            EncryptedSharedPreferences.create(
-                "solar_secure", MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), app,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (e: Exception) {
-            app.getSharedPreferences("solar_secure_fallback", Context.MODE_PRIVATE)
+        fun open() = EncryptedSharedPreferences.create(
+            "solar_secure", MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), app,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+        sec = try { open() } catch (e: Exception) {
+            // The encrypted file cannot be read (for example after a restore to another phone). It holds only the API key,
+            // the passcode and the update token, which the owner can enter again, so start it fresh instead of storing them in the clear.
+            try { app.deleteSharedPreferences("solar_secure"); open() } catch (e2: Exception) {
+                secureOk = false
+                app.getSharedPreferences("solar_secure_fallback", Context.MODE_PRIVATE)
+            }
         }
         loadDays()
         pk.nisar.solarmaster.data.db.History.init(app)
@@ -45,6 +52,10 @@ object Store {
     var apiKey: String
         get() = sec.getString("api_key", "") ?: ""
         set(v) { sec.edit().putString("api_key", v.trim()).apply(); bump() }
+    /** Optional GitHub token for updates when the repository is private. */
+    var ghToken: String
+        get() = sec.getString("gh_token", "") ?: ""
+        set(v) { sec.edit().putString("gh_token", v.trim()).apply(); bump() }
     var pin: String
         get() = sec.getString("pin", "") ?: ""
         set(v) { sec.edit().putString("pin", v).apply(); bump() }
