@@ -116,6 +116,13 @@ object HistoryMigrations {
         "CREATE INDEX IF NOT EXISTS `index_meter_journal_kind_atMs` ON `meter_journal` (`kind`, `atMs`)",
         "CREATE INDEX IF NOT EXISTS `index_meter_journal_kind_meter_id` ON `meter_journal` (`kind`, `meter`, `id`)"
     )
+    val V3_V4 = listOf(
+        "CREATE TABLE IF NOT EXISTS `maintenance_event` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `task` TEXT NOT NULL, `atMs` INTEGER NOT NULL, `kind` TEXT NOT NULL, `dueDate` TEXT NOT NULL, `intervalDays` INTEGER NOT NULL, `lastChecked` TEXT NOT NULL, `outcome` TEXT NOT NULL, `reason` TEXT NOT NULL, `note` TEXT NOT NULL, `profile` TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS `index_maintenance_event_task_id` ON `maintenance_event` (`task`, `id`)"
+    )
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) { V3_V4.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_2_3 = object : Migration(2, 3) {
         override fun migrate(db: SupportSQLiteDatabase) { V2_V3.forEach { db.execSQL(it) } }
     }
@@ -124,13 +131,14 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class], version = 3, exportSchema = true)
+@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class], version = 4, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun days(): DayDao
     abstract fun telemetry(): TelemetryDao
     abstract fun breaker(): BreakerDao
     abstract fun decisions(): DecisionDao
     abstract fun meterJournal(): MeterJournalDao
+    abstract fun maintenance(): MaintenanceDao
 }
 
 /**
@@ -141,7 +149,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db
@@ -177,9 +185,11 @@ object History {
     /** One live reading. Stored under its own minute; a minute that is already there is left alone. */
     fun saveLive(s: pk.nisar.solarmaster.data.Status) {
         val d = db ?: return
-        val t = java.time.LocalDateTime.now(zone).withSecond(0).withNano(0)
-        val row = TelemetryRow(minuteOf(t), "live", if (s.acKnown) s.acVolt else null, s.acFreq, s.outVolt, s.loadVA, s.loadW, s.loadPct, s.battVolt,
-            s.chgA, s.disA, s.battPct, s.pvVolt, s.pvWatt, "${s.temp1.toInt()},${s.temp2.toInt()}", s.mode, s.error)
+        val vendorZone = runCatching { java.time.ZoneId.of(pk.nisar.solarmaster.data.Store.s("vendor_zone", "Asia/Karachi")) }.getOrDefault(zone)
+        val reportMs = pk.nisar.solarmaster.core.VendorObservation.timestampMs(s.lastUpdate, vendorZone) ?: return
+        if (reportMs <= 0 || reportMs > s.fetchedAt || s.fetchedAt - reportMs >= 5 * 60_000L) return
+        val row = TelemetryRow(reportMs / 60_000L, "live_verified", if (s.acKnown) s.acVolt else null, s.acFreq, s.outVolt, s.loadVA, s.loadW, s.loadPct, s.battVolt,
+            s.observedChargeA, s.disA, s.battPct, s.pvVolt, s.pvWatt, "${s.temp1.toInt()},${s.temp2.toInt()}", s.mode, s.error)
         io.execute { try { d.telemetry().insert(listOf(row)) } catch (e: Exception) { } }
     }
 

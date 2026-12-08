@@ -13,7 +13,9 @@ data class Status(
     /** false when the provider sent no grid voltage at all: then the grid state is not guessed from a missing 0. */
     val acKnown: Boolean = true,
     /** Provider fields that were blank. Automatic actions are refused while any of these is missing. */
-    val missing: List<String> = emptyList()
+    val missing: List<String> = emptyList(),
+    /** Valid numeric current received from the provider, distinct from a missing field. */
+    val observedChargeA: Double? = null
 ) {
     /** The WiFi module has not reported for 5 minutes or more: everything shown is old. */
     val stale: Boolean get() = updateAgeMin < 0 || updateAgeMin >= 5

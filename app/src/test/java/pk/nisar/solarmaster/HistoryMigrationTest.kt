@@ -50,6 +50,18 @@ class HistoryMigrationTest {
         }
     }
 
+    @Test fun maintenanceMigrationKeepsMeterHistoryAndInspectionRecords() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            val st = c.createStatement()
+            HistoryMigrations.V2_V3.forEach { st.execute(it) }
+            st.execute("INSERT INTO meter_journal(atMs,kind,meter,value,generation,periodStart,uncertainty) VALUES (1,'observation',0,100,1,'',0)")
+            HistoryMigrations.V3_V4.forEach { st.execute(it) }
+            st.execute("INSERT INTO maintenance_event(task,atMs,kind,dueDate,intervalDays,lastChecked,outcome,reason,note,profile) VALUES ('WATER',100,'inspection','2026-12-17',7,'2026-12-10','CHECKED','actual inspection','','battery')")
+            st.executeQuery("SELECT value FROM meter_journal").use { rs -> assertTrue(rs.next()); assertEquals(100,rs.getInt(1)) }
+            st.executeQuery("SELECT lastChecked FROM maintenance_event").use { rs -> assertTrue(rs.next()); assertEquals("2026-12-10",rs.getString(1)) }
+        }
+    }
+
     @Test fun sameMinuteIsStoredOnce() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
             val st = c.createStatement()

@@ -120,6 +120,7 @@ object SolarApi {
             throw ApiException(200, "The provider's reply is incomplete ($k is missing)")
         val temps = nums(d.str("Inv_Temp"))
         val upd = d.str("Last_Update")
+        val observedChargeA = pk.nisar.solarmaster.core.VendorObservation.chargeAmps(d.str("Batt_Charge_A"))
         return Status(
             acVolt = num(d.str("AC_Volt")), acFreq = num(d.str("AC_Freq")),
             acWatt = num(d.str("AC_Watt")), acAmp = num(d.str("AC_Amp")),
@@ -138,7 +139,9 @@ object SolarApi {
             lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
             fetchedAt = System.currentTimeMillis(),
             acKnown = d.str("AC_Volt").isNotBlank(),
-            missing = listOf("PV_Watt", "Batt_Status", "Batt_Charge_A", "Batt_Discharge_A").filter { d.str(it).isBlank() }
+            missing = listOf("PV_Watt", "Batt_Status", "Batt_Discharge_A").filter { d.str(it).isBlank() } +
+                (if (observedChargeA == null) listOf("Batt_Charge_A") else emptyList()),
+            observedChargeA = observedChargeA
         )
     }
 

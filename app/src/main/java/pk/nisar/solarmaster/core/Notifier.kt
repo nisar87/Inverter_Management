@@ -15,6 +15,7 @@ object Notifier {
     const val CH_ALERT = "alerts"
     const val CH_METER = "meter"
     const val CH_LIVE = "live"
+    const val CH_MAINTENANCE = "maintenance"
     const val ID_LIVE = 1
     const val ID_METER_CHANGE = 50
 
@@ -26,6 +27,8 @@ object Notifier {
             .apply { description = "Grid failure, overload, battery, temperature and fault warnings" })
         m.createNotificationChannel(NotificationChannel(CH_METER, "Meter and units", NotificationManager.IMPORTANCE_DEFAULT)
             .apply { description = "Unit limit warnings and meter change reminders" })
+        m.createNotificationChannel(NotificationChannel(CH_MAINTENANCE, "Equipment maintenance", NotificationManager.IMPORTANCE_DEFAULT)
+            .apply { description = "Inspection, cleaning and equipment maintenance reminders" })
         m.createNotificationChannel(NotificationChannel(CH_LIVE, "Live monitoring", NotificationManager.IMPORTANCE_LOW)
             .apply { description = "Permanent status notification"; setShowBadge(false) })
     }

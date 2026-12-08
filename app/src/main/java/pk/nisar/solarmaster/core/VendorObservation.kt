@@ -1,0 +1,19 @@
+package pk.nisar.solarmaster.core
+
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Locale
+
+/** Provider time, not the phone's poll time, identifies a telemetry sample. */
+object VendorObservation {
+    private val format = DateTimeFormatter.ofPattern("HH:mm d-MMM-uu", Locale.ENGLISH).withResolverStyle(ResolverStyle.STRICT)
+    fun timestampMs(text: String, zone: ZoneId): Long? = try {
+        LocalDateTime.parse(text.removePrefix("Update:").trim(), format).atZone(zone).toInstant().toEpochMilli()
+    } catch (e: Exception) { null }
+
+    private val amp = Regex("""^\s*(\d+(?:\.\d+)?)\s*(?:[aA])?\s*$""")
+    fun chargeAmps(text: String): Double? =
+        amp.matchEntire(text)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..500.0 }
+}
