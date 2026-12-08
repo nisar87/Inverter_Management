@@ -33,7 +33,8 @@ data class MeterSnapshot(
     val lastCounterAt: Long? = null,
     val selectedAt: Long? = null,
     val error: String? = null,
-    val latestBills: List<BillRecord?> = listOf(null,null)
+    val latestBills: List<BillRecord?> = listOf(null,null),
+    val outlooks: List<Outlook?> = listOf(null,null)
 ) {
     fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
     fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
@@ -47,6 +48,19 @@ data class MeterSnapshot(
 object MeterRepository {
     val state = MutableStateFlow(MeterSnapshot())
     private fun db() = History.meterDatabase() ?: error("Meter database is not ready")
+    private var dailyCache: Triple<LocalDate, Long, List<DailyUse>>? = null
+    private const val DAILY_CACHE_MS = 30 * 60_000L
+
+    /** Whole-house daily use is rescanned at most every 30 minutes, not on every counter sample. */
+    private fun dailyUse(dao: MeterJournalDao, today: LocalDate, now: Long): List<DailyUse> {
+        dailyCache?.let { (date, at, rows) -> if (date == today && now - at in 0..DAILY_CACHE_MS) return rows }
+        val from = MeterAccounting.startOf(today.minusDays(MeterOutlook.LOOKBACK_DAYS.toLong()))
+        val rows = (listOfNotNull(dao.before("observation", from)) + dao.after(from)).map {
+            CounterObservation(it.atMs, it.value, it.meter, it.generation)
+        }.filter { it.atMs <= now }
+        return MeterOutlook.dailyUse(rows, today).also { dailyCache = Triple(today, now, it) }
+    }
+
     private fun anchor(r: MeterJournalRow?): UsageAnchor? = r?.let {
         UsageAnchor(it.atMs, LocalDate.parse(it.periodStart), it.value, it.uncertainty)
     }
@@ -67,15 +81,23 @@ object MeterRepository {
                 }.filter { it.atMs <= now }
                 val selection = dao.latest("selection")
                 val latestBills = (0..1).map { database.bills().newest(it) }
-                MeterSnapshot(selection?.meter?.takeIf { it in 0..1 },
-                    (0..1).map { m ->
-                        val latestBill = latestBills[m]
-                        val anchor = bills[m]?.takeIf { a -> latestBill == null ||
-                            a.periodStart.toString() > latestBill.details.readingDate ||
-                            (a.periodStart.toString() == latestBill.details.readingDate && a.atMs >= latestBill.savedAt) }
-                        MeterAccounting.allowance(m, observations, plans[m], anchor, now)
-                    },
-                    observations.lastOrNull()?.atMs, selection?.atMs, latestBills=latestBills)
+                val allowances = (0..1).map { m ->
+                    val latestBill = latestBills[m]
+                    val anchor = bills[m]?.takeIf { a -> latestBill == null ||
+                        a.periodStart.toString() > latestBill.details.readingDate ||
+                        (a.periodStart.toString() == latestBill.details.readingDate && a.atMs >= latestBill.savedAt) }
+                    MeterAccounting.allowance(m, observations, plans[m], anchor, now)
+                }
+                val daily = dailyUse(dao, today, now)
+                val outlooks = (0..1).map { m ->
+                    val a = allowances[m]
+                    // The next reading date is estimated as one month after the last one; the engine says so when unknown.
+                    MeterOutlook.evaluate(OutlookInput(today, daily,
+                        a.calendar?.takeIf { it.complete }?.upper, a.billing?.takeIf { it.complete }?.upper,
+                        a.billStart?.plusMonths(1), allowances[1 - m].remaining))
+                }
+                MeterSnapshot(selection?.meter?.takeIf { it in 0..1 }, allowances,
+                    observations.lastOrNull()?.atMs, selection?.atMs, latestBills=latestBills, outlooks=outlooks)
             })
         } catch (e: Exception) { MeterSnapshot(error = "Meter history unavailable; no budget can be confirmed") }
         state.value = snapshot

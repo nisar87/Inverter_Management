@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import pk.nisar.solarmaster.core.MeterAccounting
+import pk.nisar.solarmaster.core.Outlook
+import pk.nisar.solarmaster.core.OutlookRisk
 import pk.nisar.solarmaster.core.WindowUsage
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.db.MeterRepository
@@ -99,6 +101,7 @@ fun MetersScreen(v: Int) {
                 if (left != null) LinearProgressIndicator(progress = { (1.0 - left / 17000.0).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
                 RowItem("Calendar month", usageLabel(a.calendar))
                 RowItem("Billing period", usageLabel(a.billing), a.billStart?.let { "Since $it" } ?: "Reading date not confirmed")
+                if (!Demo.on) OutlookRows(snapshot.outlooks.getOrNull(m))
                 TextButton(onClick = { historyMeter = m }, enabled = !Demo.on) { Text("Bill history") }
                 OutlinedButton(onClick = { reconcile = m }, enabled = !busy && !Demo.on) { Text("Reconcile meter reading") }
             }
@@ -158,6 +161,27 @@ fun MetersScreen(v: Int) {
             }) { Text("Save readings") } },
             dismissButton = { TextButton(onClick = { reconcile = null }) { Text("Cancel") } })
     }
+}
+
+@Composable
+private fun OutlookRows(o: Outlook?) {
+    if (o == null) return
+    fun kwh(h: Long) = (h / 100.0).f1()
+    val head = when (o.risk) {
+        OutlookRisk.UNKNOWN -> "Projection needs more data"
+        OutlookRisk.ON_TRACK -> "On track at recent use"
+        OutlookRisk.WATCH -> "Watch: only higher days would pass the allowance"
+        OutlookRisk.CHANGE_SOON -> "Plan a meter change"
+        OutlookRisk.EXCEEDED -> "Allowance reached"
+    }
+    Text(head, color = if (o.risk >= OutlookRisk.CHANGE_SOON) C.warn else C.dim, fontSize = T.cap, fontWeight = FontWeight.SemiBold)
+    if (o.typicalDaily != null && o.lowDaily != null && o.highDaily != null) {
+        Text("Recent whole-house use ${kwh(o.typicalDaily)} kWh/day (${kwh(o.lowDaily)}–${kwh(o.highDaily)}) over ${o.qualifiedDays} complete days. A guide from recent days, not a bill guarantee.", color = C.dim, fontSize = T.cap)
+        o.calendar?.let { Text("By ${it.windowEnd.minusDays(1)}: about ${kwh(it.typicalEnd)} kWh, up to ${kwh(it.highEnd)} kWh (calendar)", color = C.dim, fontSize = T.cap) }
+        o.billing?.let { Text("By next reading (about ${it.windowEnd}): about ${kwh(it.typicalEnd)} kWh, up to ${kwh(it.highEnd)} kWh (billing)", color = C.dim, fontSize = T.cap) }
+        o.daysToTargetTypical?.let { Text("About $it days to 170 kWh at typical use", color = C.dim, fontSize = T.cap) }
+    }
+    o.reasons.forEach { Text(it, color = C.dim, fontSize = T.cap) }
 }
 
 private fun parseMeterUnits(s: String): Long? =
