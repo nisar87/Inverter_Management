@@ -54,7 +54,7 @@ object TunerRun {
     }
 
     private fun lowEvents(from: String, to: String) =
-        FaultLog.all().count { FaultLog.isBatteryLow(it) && it.date >= from && it.date < to }
+        FaultLog.all().count { FaultLog.isBatteryLow(it) && FaultDate.inRange(it, java.time.LocalDate.parse(from), java.time.LocalDate.parse(to)) }
 
     /** Three days after a run: restore what was applied if the battery did worse. */
     private suspend fun threeDayCheck(ctx: Context) {

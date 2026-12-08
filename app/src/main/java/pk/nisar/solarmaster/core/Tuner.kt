@@ -41,7 +41,7 @@ object Tuner {
     const val MAX_PER_RUN = 3
     const val MIN_DAYS = 10
 
-    private fun num(v: String?) = v?.filter { it.isDigit() || it == '.' }?.toDoubleOrNull()
+    private fun num(v: String?) = v?.filter { it.isDigit() || it == '.' }?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
 
     /** Moves one step from [s]'s value toward [target]: the neighbouring option, never further. Text options are taken as they are. */
     fun oneStep(s: Setting, target: String): String? {
@@ -58,8 +58,8 @@ object Tuner {
     fun withinProfile(key: String, value: String, p: SystemProfile): Boolean {
         val v = num(value) ?: return true
         return when (key) {
-            "ac_charging_current" -> v <= p.chargeCeilingA + 0.01 || v <= p.maxChgA
-            "max_charging_current" -> v <= p.maxChgA
+            "ac_charging_current" -> v >= 0 && v <= p.chargeCeilingA + 0.01 && v <= p.maxChgA
+            "max_charging_current" -> v >= 0 && v <= p.maxChgA
             "battery_cut-off_volt" -> v >= p.cutoffMinV && v <= p.cutoffMaxV
             else -> true
         }

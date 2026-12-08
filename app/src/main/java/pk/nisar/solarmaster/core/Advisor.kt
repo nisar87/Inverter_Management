@@ -75,7 +75,7 @@ object Advisor {
         val enough = have >= 5
         val fullText = if (have == 0) "Not enough stored days yet." else "The battery reached full on $full of the last $have days."
         val window = DayStats.lastDays(inp.stats, inp.today, inp.windowDays)
-        val lowEvents = inp.faults.count { FaultLog.isBatteryLow(it) && it.date >= java.time.LocalDate.parse(inp.today).minusDays(inp.windowDays.toLong()).toString() }
+        val lowEvents = inp.faults.count { FaultLog.isBatteryLow(it) && FaultDate.inRange(it, java.time.LocalDate.parse(inp.today).minusDays(inp.windowDays.toLong()), java.time.LocalDate.MAX) }
         val lead = !p.battType.contains("lithium", true)
 
         // 1. Battery cut-off voltage

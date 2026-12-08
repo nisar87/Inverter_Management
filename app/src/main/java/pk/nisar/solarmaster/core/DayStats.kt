@@ -83,6 +83,22 @@ object DayStats {
     fun all(): List<DayStat> = parse(Store.s("day_stats", ""))
 }
 
+/** Vendor fault dates look like "15 April 2025"; stored or typed ones may be ISO. Never compare them as text. */
+object FaultDate {
+    private val long = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.ENGLISH)
+    private val short = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH)
+    fun parse(text: String): java.time.LocalDate? {
+        val t = text.trim()
+        for (f in listOf(long, short)) try { return java.time.LocalDate.parse(t, f) } catch (e: Exception) { }
+        return try { java.time.LocalDate.parse(t) } catch (e: Exception) { null }
+    }
+    /** True when the fault falls on or after [from] and before [to]. An unreadable date never counts. */
+    fun inRange(f: Fault, from: java.time.LocalDate, to: java.time.LocalDate): Boolean {
+        val d = parse(f.date) ?: return false
+        return !d.isBefore(from) && d.isBefore(to)
+    }
+}
+
 /** Every fault and warning entry the provider has reported, with its date, kept for the advisor and the tuner. */
 object FaultLog {
     private const val KEEP = 300
@@ -93,7 +109,7 @@ object FaultLog {
         val keys = have.map { it.substringBefore("\n") }.toHashSet()
         val added = faults.filter { !it.isGridFail }.map { listOf(it.date, it.start, it.end, it.text.replace(SEP, ' ').replace('\n', ' ')).joinToString(SEP.toString()) }
             .filter { it !in keys }.distinct()
-        return (added + have).sortedByDescending { it.substringBefore(SEP) }.take(KEEP).joinToString("\n")
+        return (added + have).sortedByDescending { FaultDate.parse(it.substringBefore(SEP)) ?: java.time.LocalDate.MIN }.take(KEEP).joinToString("\n")
     }
 
     fun parse(log: String): List<Fault> = log.lines().mapNotNull {

@@ -212,7 +212,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             }
             RowItem("API key", "Replace", "Use this after you regenerate the key in iSetting") {
                 edit = Edit("New API key", "", "Paste the new key", KeyboardType.Password) {
-                    if (it.length > 8) { Store.apiKey = it; Store.set("paused_until", 0L) }
+                    if (it.length > 8) { Store.apiKey = it }
                 }
             }
         }
