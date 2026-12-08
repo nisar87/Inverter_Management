@@ -41,6 +41,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
     var auto by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf(false) }
     var pickType by remember { mutableStateOf(false) }
+    var pickGoal by remember { mutableStateOf(false) }
     val gate = rememberGate()
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
@@ -50,6 +51,10 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
 
     if (pickType) ChoiceDialog("Battery type", listOf("Tubular flooded", "Flat-plate flooded", "AGM", "Gel", "Lithium"),
         pk.nisar.solarmaster.core.SystemProfile.current().battType, onDismiss = { pickType = false }) { o -> Store.set("sp_batt_type", o); pickType = false }
+
+    if (pickGoal) ChoiceDialog("Main goal", listOf("Battery health first", "Fewest grid units first"),
+        if (pk.nisar.solarmaster.core.SystemProfile.current().goal == "units") "Fewest grid units first" else "Battery health first",
+        onDismiss = { pickGoal = false }) { o -> Store.set("sp_goal", if (o.startsWith("Fewest")) "units" else "health"); pickGoal = false }
 
     Screen("Settings", "Everything here stays on this phone", action = { Pill("✕ Close", C.dim, onClick = onBack) }) {
         Section("App updates")
@@ -97,6 +102,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Voltage of one battery", "${n0(sp.battV)} V") { num("Voltage of one battery (V)", "sp_batt_v", sp.battV.toFloat(), min = 1f, max = 60f) }
             RowItem("Batteries in series", "${sp.series}", "Bank: ${n0(sp.bankV)} V, ${n0(sp.capAh)} Ah, about ${sp.bankWh.toInt()} Wh") { num("Batteries in series", "sp_series", sp.series.toFloat(), min = 1f, max = 8f) }
             RowItem("Installed on", sp.installed, "Year and month, for example 2026-08") { text("Installed on", "sp_installed", sp.installed, "For example 2026-08") }
+            RowItem("Main goal", if (sp.goal == "units") "Fewest grid units first" else "Battery health first", "Decides which advice comes first and the output source advice") { pickGoal = true }
             RowItem("Reserve to keep in normal use", "${n0(sp.reservePct)} %", "Used for the backup-time estimate") { num("Reserve to keep (%)", "sp_reserve", sp.reservePct.toFloat(), min = 0f, max = 90f) }
             RowItem("Maker's bulk voltage", maker(sp.makerBulk), "While empty, the app never suggests or changes this voltage") { num("Maker's bulk voltage (V), 0 = not entered", "sp_m_bulk", sp.makerBulk.toFloat(), min = 0f, max = 80f) }
             RowItem("Maker's float voltage", maker(sp.makerFloat)) { num("Maker's float voltage (V), 0 = not entered", "sp_m_float", sp.makerFloat.toFloat(), min = 0f, max = 80f) }

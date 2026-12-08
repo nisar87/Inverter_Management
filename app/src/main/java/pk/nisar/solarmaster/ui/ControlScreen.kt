@@ -81,6 +81,7 @@ fun ControlScreen(v: Int) {
     var history by remember { mutableStateOf(ChangeLog.all()) }
     var profiles by remember { mutableStateOf(Profiles.all()) }
     var saveProfile by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf(false) }
     var applyProfile by remember { mutableStateOf<Profile?>(null) }
     val ctx = LocalContext.current
 
@@ -133,6 +134,8 @@ fun ControlScreen(v: Int) {
         Advisor.advise(AdviceInput(settings, SystemProfile.current(), DayStats.all(), FaultLog.all(), java.time.LocalDate.now().toString(), over))
     }
 
+    if (report) { TunerScreen(v) { report = false }; return }
+
     Screen("Control", "Change inverter settings from here", action = { Pill(if (busy) "…" else "↻ Refresh", C.dim) { if (!busy) reload++ } }) {
         msg?.let {
             GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = if (msgOk) C.batt else C.danger) {
@@ -161,6 +164,9 @@ fun ControlScreen(v: Int) {
         }
         Text("These are suggestions. For charging voltages, follow your battery maker.",
             color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(4.dp))
+        GCard(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            RowItem("Tuning report", "Open", "The 15-day review of your battery and settings") { report = true }
+        }
 
         Section("Profiles")
         GCard(Modifier.fillMaxWidth()) {

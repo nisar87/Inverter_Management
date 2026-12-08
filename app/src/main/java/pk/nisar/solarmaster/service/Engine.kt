@@ -94,6 +94,8 @@ object Engine {
     fun schedule(ctx: Context) {
         val req = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_sync", ExistingPeriodicWorkPolicy.KEEP, req)
+        val tune = PeriodicWorkRequestBuilder<TunerWorker>(6, TimeUnit.HOURS).build()
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_tuner", ExistingPeriodicWorkPolicy.KEEP, tune)
     }
 
     fun startService(ctx: Context) {
