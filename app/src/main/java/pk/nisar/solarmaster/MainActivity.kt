@@ -83,7 +83,7 @@ fun Root(startTab: Int = 0) {
             AppBackground(glow = Engine.status.value?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
                 if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
                 else when (tab) {
-                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 3; tab = 2 }, onForecast = { energyStart = 2; tab = 1 })
+                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 3; tab = 2 }, onForecast = { energyStart = 2; tab = 1 }, onBattery = { energyStart = 3; tab = 1 })
                     1 -> EnergyArea(v, onGear = { settingsOpen = true }, startTab = energyStart)
                     else -> ActivityArea(v, onGear = { settingsOpen = true }, startTab = activityStart)
                 }

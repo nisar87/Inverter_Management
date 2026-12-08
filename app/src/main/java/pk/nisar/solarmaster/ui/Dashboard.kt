@@ -69,7 +69,7 @@ fun Onboarding() {
 }
 
 @Composable
-fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMaintenance: () -> Unit = {}, onForecast: () -> Unit = {}) {
+fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMaintenance: () -> Unit = {}, onForecast: () -> Unit = {}, onBattery: () -> Unit = {}) {
     val s by Engine.status.collectAsState()
     val err by Engine.error.collectAsState()
     val st = s
@@ -86,6 +86,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
             MeterSummary(onMeters)
             MaintenanceSummary(onMaintenance)
             ForecastSummary(onForecast)
+            BatterySummary(onBattery)
             return@Screen
         }
         if (st.stale) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
@@ -95,7 +96,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
 
 
         val sentence = when {
-            !st.gridOn && st.battPct < 30 -> "Grid is off and the battery is at ${st.battPct.f0()}%."
+            !st.gridOn && st.observedSoc != null && st.observedSoc < 30 -> "Grid is off; inverter reports ${st.observedSoc.f0()}% battery."
             !st.gridOn -> "Grid is off. The house runs on " + (if (st.pvWatt > 50) "solar and battery" else "battery") + Store.l("grid_changed", 0).let { if (it > 0) " since " + java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(it)) + "." else "." }
             st.pvWatt > 50 && st.chgW > 5 -> "The sun is charging the battery."
             st.pvWatt > 50 -> "The sun is powering the house."
@@ -104,7 +105,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         Text(sentence, color = C.text, fontSize = T.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
         GridControl()
         Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GCard(Modifier.weight(1f)) { Text("Battery", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.battPct).f0()}%", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+            GCard(Modifier.weight(1f), onClick = onBattery) { Text("Battery · reported", color = C.dim, fontSize = T.cap); Text(st.observedSoc?.let { "${it.f0()}%" } ?: if (Demo.on) "${st.battPct.f0()}%" else "—", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
             GCard(Modifier.weight(1f)) { Text("Solar", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.pvWatt).f0()} W", color = C.solar, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
             GCard(Modifier.weight(1f)) { Text("Home", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.loadW).f0()} W", color = C.load, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
         }
@@ -165,6 +166,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         MeterSummary(onMeters)
         MaintenanceSummary(onMaintenance)
         ForecastSummary(onForecast)
+        BatterySummary(onBattery)
 
     }
 }

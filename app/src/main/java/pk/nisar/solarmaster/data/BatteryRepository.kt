@@ -35,12 +35,13 @@ object BatteryRepository {
 
     /** Only called on IO. The anchor is an explicit owner observation, not derived from the inverter SOC. */
     @Synchronized fun confirmFull(now: Long = System.currentTimeMillis()) {
+        SystemProfile.syncSignature()
         val p = SystemProfile.current()
         require(p.isFlooded && BatteryIntelligence.validCapacity(p.capAh) && p.bankV in 6.0..120.0) { "Confirm the installed flooded battery profile" }
         val minute = now/60_000L
         val sample = History.batterySamples(minute-2,minute+1).lastOrNull()
             ?: error("No recent validated battery observation")
-        require(sample.volts != null && sample.volts in p.bankV*0.8..p.bankV*1.4 &&
+        require(minute-sample.minute in 0..2 && sample.volts != null && sample.volts in p.bankV*0.8..p.bankV*1.4 &&
             sample.chargeA != null && sample.chargeA in 0.0..500.0 &&
             sample.dischargeA != null && sample.dischargeA in 0.0..2.0) {
             "Wait for a fresh observation without a substantial discharge load"
@@ -57,6 +58,7 @@ object BatteryRepository {
 
     /** A bounded history query once per minute, independent of weather and AI. */
     @Synchronized fun refresh(now: Long = System.currentTimeMillis(), force: Boolean = false): BatterySnapshot {
+        SystemProfile.syncSignature()
         val p=SystemProfile.current()
         val key=profileKey(p)
         val a=anchor(p)
