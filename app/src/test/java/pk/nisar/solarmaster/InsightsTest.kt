@@ -13,9 +13,9 @@ class InsightsTest {
 
     @Test fun backupHours() {
         // 5040 Wh bank, 70% -> 50% above the floor, 85% efficient, 500 W: 0.5*5040*0.85/500 = 4.284
-        assertEquals(4.284, Insights.backupHours(70.0, 500.0, 5040.0)!!, 0.001)
-        assertNull(Insights.backupHours(70.0, 5.0, 5040.0))
-        assertEquals(0.0, Insights.backupHours(15.0, 500.0, 5040.0)!!, 0.0)
+        assertEquals(4.284, Insights.backupHours(70.0, 500.0, 5040.0, 20.0)!!, 0.001)
+        assertNull(Insights.backupHours(70.0, 5.0, 5040.0, 20.0))
+        assertEquals(0.0, Insights.backupHours(15.0, 500.0, 5040.0, 20.0)!!, 0.0)
     }
 
     @Test fun solarPerformance() {

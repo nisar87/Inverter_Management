@@ -17,16 +17,18 @@ fun InsightsCard() {
     val days = Store.daysSnapshot()
     val today = LocalDate.now().toString()
     val past = days.filter { it.date != today }
-    val bankWh = 24.0 * Store.f("battery_ah", 210f)
+    pk.nisar.solarmaster.core.SystemProfile.syncSignature()
+    val prof = pk.nisar.solarmaster.core.SystemProfile.current()
+    val since = pk.nisar.solarmaster.core.SystemProfile.healthSince()
     Section("Insights")
     GCard(Modifier.fillMaxWidth()) {
         if (s != null) {
-            val h = Insights.backupHours(s.battPct, s.loadW, bankWh)
+            val h = Insights.backupHours(s.battPct, s.loadW, prof.bankWh, prof.reservePct)
             RowItem("Battery backup at this load", when {
                 h == null -> "Load is too small to tell"
                 h < 0.1 -> "At the floor"
                 else -> "%.1f h".format(h)
-            }, "${s.battPct.toInt()}% now, ${s.loadW.toInt()} W, keeping 20% in reserve")
+            }, "${s.battPct.toInt()}% now, ${s.loadW.toInt()} W, keeping ${prof.reservePct.toInt()}% in reserve (${prof.capAh.toInt()} Ah bank)")
         }
         val todayPv = days.firstOrNull { it.date == today }?.pv ?: 0.0
         Insights.solarPerformancePct(todayPv, past.takeLast(30).map { it.pv })?.let {
@@ -37,7 +39,7 @@ fun InsightsCard() {
             val today = pk.nisar.solarmaster.core.PvMax.parse(Store.s("pv_max_log", "")).firstOrNull { it.first == LocalDate.now().toString() }?.second
             RowItem("Highest panel voltage ever seen", "${pvEver.toInt()} V", "on ${Store.s("pv_max_ever_date", "")}; today ${today?.toInt() ?: "-"} V; limit 500 V")
         }
-        val rt = Insights.roundTrip(past.takeLast(30))
+        val rt = Insights.roundTrip(past.filter { since.isEmpty() || it.date >= since }.takeLast(30))
         RowItem("Battery health (energy returned)", rt?.let { "${(it * 100).toInt()}%" } ?: "-", Insights.roundTripLabel(rt))
         val st = Insights.outageStats(Insights.decodeOutages(Store.s("outages", "")), System.currentTimeMillis() - 30 * 86_400_000L)
         RowItem("Grid outages, last 30 days", "${st.count}",

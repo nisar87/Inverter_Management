@@ -44,7 +44,20 @@ object AlertEngine {
     private val byId = rules.associateBy { it.id }
 
     fun enabled(id: String): Boolean = Store.b("en_$id", byId[id]?.defaultOn ?: false)
-    fun thr(id: String): Float = Store.f("thr_$id", byId[id]?.thr ?: 0f)
+    /** Default levels follow the system profile, so a new inverter or panel string needs new values, not a new app. */
+    private fun defaultThr(id: String): Float {
+        val p = SystemProfile.current()
+        return when (id) {
+            "pv_volt" -> p.pvAlertV.toFloat()
+            "pv_volt_crit" -> p.pvCriticalV.toFloat()
+            "grid_lo" -> p.grid.upsBack.toFloat()
+            "grid_hi" -> (p.grid.highBack - 5.0).toFloat()
+            "overload" -> (p.ratedW * 0.9375).toFloat()
+            "pv_power" -> (p.pvMaxW - 100.0).toFloat()
+            else -> byId[id]?.thr ?: 0f
+        }
+    }
+    fun thr(id: String): Float = Store.f("thr_$id", defaultThr(id))
 
     private fun hm(ms: Long) = java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(ms))
     private fun dur(ms: Long): String {
@@ -111,7 +124,7 @@ object AlertEngine {
 
         if (edge("overload", s.loadW >= thr("overload")) > 0)
             fire(ctx, "overload", "Load is very high: ${s.loadW.toInt()} W",
-                "The inverter capacity is ${Store.capacityW.toInt()} W (${s.loadPct.toInt()}% used). Above ${(Store.capacityW * 1.1).toInt()} W (110%) the inverter stops after 10 seconds. Turn something off.")
+                SystemProfile.current().let { p -> "The inverter capacity is ${p.ratedW.toInt()} W (${s.loadPct.toInt()}% used). Above ${(p.ratedW * p.overloadPct / 100).toInt()} W (${p.overloadPct.toInt()}%) the inverter stops after ${p.overloadSec.toInt()} seconds. Turn something off." })
 
         if (edge("batt_low", s.battVolt > 5 && s.battVolt <= thr("batt_low") && s.chgW <= 0) > 0)
             fire(ctx, "batt_low", "Battery low: ${s.battVolt} V",

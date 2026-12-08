@@ -20,7 +20,8 @@ data class Status(
     val gridOn: Boolean get() = if (!acKnown) (!Store.ready || Store.b("grid_on", true)) else pk.nisar.solarmaster.core.GridDetector.isOn(
         acVolt,
         if (Store.ready) Store.b("grid_on", true) else true,
-        if (Store.ready) Store.b("ac_appliance", false) else false
+        if (Store.ready) Store.b("ac_appliance", false) else false,
+        pk.nisar.solarmaster.core.SystemProfile.current().grid
     )
     val maxTemp: Double get() = maxOf(temp1, temp2)
 }

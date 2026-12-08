@@ -18,7 +18,7 @@ object Insights {
      * How long the battery can carry [loadW]. [bankWh] is the whole bank (24 V x Ah), [floorPct] the percentage
      * you do not want to go below, [efficiency] the inverter's own loss. Returns hours, or null when it cannot be told.
      */
-    fun backupHours(battPct: Double, loadW: Double, bankWh: Double, floorPct: Double = 20.0, efficiency: Double = 0.85): Double? {
+    fun backupHours(battPct: Double, loadW: Double, bankWh: Double, floorPct: Double, efficiency: Double = 0.85): Double? {
         if (loadW < 20 || battPct <= floorPct) return if (battPct <= floorPct && battPct > 0) 0.0 else null
         return (battPct - floorPct) / 100.0 * bankWh * efficiency / loadW
     }

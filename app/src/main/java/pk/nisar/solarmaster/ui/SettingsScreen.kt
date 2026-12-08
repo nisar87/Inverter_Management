@@ -40,12 +40,16 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
     var diag by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf(false) }
+    var pickType by remember { mutableStateOf(false) }
     val gate = rememberGate()
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
     if (diag) { DiagnosticsScreen(v) { diag = false }; return }
     if (auto) { AutomationScreen(v) { auto = false }; return }
     if (data) { DataScreen { data = false }; return }
+
+    if (pickType) ChoiceDialog("Battery type", listOf("Tubular flooded", "Flat-plate flooded", "AGM", "Gel", "Lithium"),
+        pk.nisar.solarmaster.core.SystemProfile.current().battType, onDismiss = { pickType = false }) { o -> Store.set("sp_batt_type", o); pickType = false }
 
     Screen("Settings", "Everything here stays on this phone", action = { Pill("✕ Close", C.dim, onClick = onBack) }) {
         Section("App updates")
@@ -76,6 +80,52 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                     RowItem("Try again", "Check") { scope.launch { Updater.check(ctx) } }
                 }
             }
+        }
+
+        pk.nisar.solarmaster.core.SystemProfile.syncSignature()
+        val sp = pk.nisar.solarmaster.core.SystemProfile.current()
+        fun n0(x: Double) = if (x % 1.0 == 0.0) x.toInt().toString() else x.toString()
+        fun maker(x: Double) = if (x > 0) n0(x) else "Not entered"
+        Section("Battery")
+        GCard(Modifier.fillMaxWidth()) {
+            if (Store.b("sp_confirm_needed", false)) {
+                Text("The battery details changed. The health trend started again today. Check the maker's voltages below, then tap Confirmed.", color = C.warn, fontSize = 13.sp)
+                Pill("Confirmed", C.batt, Modifier.padding(vertical = 6.dp)) { Store.set("sp_confirm_needed", false) }
+            }
+            RowItem("Battery type", sp.battType, "Decides which advice applies; equalization only for flooded types") { pickType = true }
+            RowItem("Capacity of one battery", "${n0(sp.capAh)} Ah") { num("Capacity of one battery (Ah)", "sp_cap_ah", sp.capAh.toFloat(), min = 1f, max = 5000f) }
+            RowItem("Voltage of one battery", "${n0(sp.battV)} V") { num("Voltage of one battery (V)", "sp_batt_v", sp.battV.toFloat(), min = 1f, max = 60f) }
+            RowItem("Batteries in series", "${sp.series}", "Bank: ${n0(sp.bankV)} V, ${n0(sp.capAh)} Ah, about ${sp.bankWh.toInt()} Wh") { num("Batteries in series", "sp_series", sp.series.toFloat(), min = 1f, max = 8f) }
+            RowItem("Installed on", sp.installed, "Year and month, for example 2026-08") { text("Installed on", "sp_installed", sp.installed, "For example 2026-08") }
+            RowItem("Reserve to keep in normal use", "${n0(sp.reservePct)} %", "Used for the backup-time estimate") { num("Reserve to keep (%)", "sp_reserve", sp.reservePct.toFloat(), min = 0f, max = 90f) }
+            RowItem("Maker's bulk voltage", maker(sp.makerBulk), "While empty, the app never suggests or changes this voltage") { num("Maker's bulk voltage (V), 0 = not entered", "sp_m_bulk", sp.makerBulk.toFloat(), min = 0f, max = 80f) }
+            RowItem("Maker's float voltage", maker(sp.makerFloat)) { num("Maker's float voltage (V), 0 = not entered", "sp_m_float", sp.makerFloat.toFloat(), min = 0f, max = 80f) }
+            RowItem("Maker's equalization voltage", maker(sp.makerEqual)) { num("Maker's equalization voltage (V), 0 = not entered", "sp_m_equal", sp.makerEqual.toFloat(), min = 0f, max = 80f) }
+            RowItem("Largest charging current the maker allows", if (sp.makerMaxChgA > 0) "${n0(sp.makerMaxChgA)} A" else "Not entered",
+                "Until entered: ceiling ${sp.chargeCeilingA.toInt()} A (20% of capacity), normal ${sp.chargeTargetA.toInt()} A (10%)") {
+                num("Largest charging current (A), 0 = not entered", "sp_m_maxchg", sp.makerMaxChgA.toFloat(), min = 0f, max = 500f)
+            }
+        }
+
+        Section("Inverter")
+        GCard(Modifier.fillMaxWidth()) {
+            Text("Pre-filled for the Inverex Yukon 3.2 kW. Change only if the inverter changes.", color = C.dim, fontSize = 12.sp)
+            RowItem("Rated output", "${n0(sp.ratedW)} W") { num("Rated output (W)", "capacity_w", sp.ratedW.toFloat(), min = 100f) }
+            RowItem("Overload limit", "${n0(sp.overloadPct)} % for ${n0(sp.overloadSec)} s") { num("Overload limit (% of rated)", "sp_ov_pct", sp.overloadPct.toFloat(), min = 100f, max = 300f) }
+            RowItem("Overload time", "${n0(sp.overloadSec)} s") { num("Overload time (seconds)", "sp_ov_sec", sp.overloadSec.toFloat(), min = 1f, max = 600f) }
+            RowItem("Hard overload", "${n0(sp.overload2Pct)} % for ${n0(sp.overload2Sec)} s") { num("Hard overload (% of rated)", "sp_ov2_pct", sp.overload2Pct.toFloat(), min = 100f, max = 400f) }
+            RowItem("Maximum panel power", "${n0(sp.pvMaxW)} W") { num("Maximum panel power (W)", "sp_pv_max_w", sp.pvMaxW.toFloat(), min = 100f) }
+            RowItem("Panel working range, from", "${n0(sp.pvMinV)} V") { num("Panel working range, lowest (V)", "sp_pv_min_v", sp.pvMinV.toFloat(), min = 1f) }
+            RowItem("Panel working range, to", "${n0(sp.pvMaxV)} V") { num("Panel working range, highest (V)", "sp_pv_max_v", sp.pvMaxV.toFloat(), min = 1f) }
+            RowItem("Maximum panel open-circuit voltage", "${n0(sp.pvOcV)} V", "The solar voltage alerts sit 15 V and 5 V under this") { num("Maximum panel open-circuit voltage (V)", "sp_pv_oc_v", sp.pvOcV.toFloat(), min = 50f) }
+            RowItem("Maximum charging current", "${n0(sp.maxChgA)} A") { num("Maximum charging current (A)", "sp_max_chg", sp.maxChgA.toFloat(), min = 1f) }
+            RowItem("Battery cut-off range", "${n0(sp.cutoffMinV)} to ${n0(sp.cutoffMaxV)} V") { num("Lowest cut-off the inverter allows (V)", "sp_cut_min", sp.cutoffMinV.toFloat(), min = 1f) }
+            RowItem("Battery cut-off range, highest", "${n0(sp.cutoffMaxV)} V") { num("Highest cut-off the inverter allows (V)", "sp_cut_max", sp.cutoffMaxV.toFloat(), min = 1f) }
+            RowItem("Low-battery warning", "${n0(sp.warnLowV)} V (${n0(sp.warnHighLoadV)} V at high load)") { num("Low-battery warning (V)", "sp_warn_low", sp.warnLowV.toFloat(), min = 1f) }
+            RowItem("High battery cut-off", "${n0(sp.highCutV)} V") { num("High battery cut-off (V)", "sp_high_cut", sp.highCutV.toFloat(), min = 1f) }
+            RowItem("Grid lost / returns, UPS range", "${n0(sp.grid.upsLow)} V / ${n0(sp.grid.upsBack)} V") { num("UPS range: grid is lost below (V)", "sp_g_ups_low", sp.grid.upsLow.toFloat(), min = 1f) }
+            RowItem("Grid lost / returns, Appliance range", "${n0(sp.grid.appLow)} V / ${n0(sp.grid.appBack)} V") { num("Appliance range: grid is lost below (V)", "sp_g_app_low", sp.grid.appLow.toFloat(), min = 1f) }
+            RowItem("Grid too high / back", "${n0(sp.grid.highOff)} V / ${n0(sp.grid.highBack)} V") { num("Grid is lost above (V)", "sp_g_high_off", sp.grid.highOff.toFloat(), min = 100f) }
         }
 
         Section("Meters")
