@@ -7,17 +7,18 @@ import pk.nisar.solarmaster.core.LoadIntelligence
 import pk.nisar.solarmaster.data.LoadRepository
 import pk.nisar.solarmaster.data.Store
 
+/** [clock] and [sourceOverride] exist so tests can fix time and installation identity; production uses the defaults. */
 @Composable
-fun LoadsScreen() {
+fun LoadsScreen(clock: () -> Long = { System.currentTimeMillis() }, sourceOverride: String? = null) {
     val snapshot by LoadRepository.state.collectAsState()
     val version by Store.version.collectAsState()
-    val source = remember(version) { Store.loadGeneration() }
+    val source = remember(version, sourceOverride) { sourceOverride ?: Store.loadGeneration() }
     val confirmed = remember(version) { LoadRepository.comparable() }
     val scope = rememberCoroutineScope()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var now by remember { mutableLongStateOf(clock()) }
     var notice by remember(source) { mutableStateOf("") }
     var action by remember(source) { mutableStateOf("") }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(5_000) } }
+    LaunchedEffect(Unit) { while (true) { now = clock(); delay(5_000) } }
     val grid = snapshot.grid?.takeIf { snapshot.source == source && now-it.atMs in 0..LoadIntelligence.MAX_GAP_MS }
     Screen("Load observations", null) {
         if (Demo.on) {

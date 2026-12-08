@@ -24,12 +24,12 @@ class LoadUiTest {
     private fun review(dark: Boolean, populated: Boolean) {
         val old = LoadRepository.state.value
         val now = System.currentTimeMillis()
-        val source = Store.loadGeneration()
+        val source = "fixture-installation"   // fixed, so neither Keystore state nor the emulator clock can change the outcome
         try {
             LoadRepository.state.value = if (!populated) LoadSnapshot() else LoadSnapshot(
                 grid=GridPowerPoint(now,1750.0,230.0,8.0,0.95,true,0,true),source=source,
                 episodes=listOf(PumpEpisode(source,now-360_000,now-60_000,"fixture",900.0,75.0,6)))
-            compose.setContent { SolarTheme(dark) { Surface { LoadsScreen() } } }
+            compose.setContent { SolarTheme(dark) { Surface { LoadsScreen({ now + 1_000 }, source) } } }
             val label = if (populated) "Whole-house demand  1750 W" else "Whole-house demand unavailable"
             compose.waitForIdle()
             val ctx = InstrumentationRegistry.getInstrumentation().targetContext
