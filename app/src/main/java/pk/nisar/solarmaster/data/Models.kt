@@ -21,7 +21,8 @@ data class Status(
     val observedSoc: Double? = null,
     val observedPvW: Double? = null,
     val observedLoadW: Double? = null,
-    val observedTempsC: List<Double> = emptyList()
+    val observedTempsC: List<Double> = emptyList(),
+    val observedAcW: Double? = null
 ) {
     /** The WiFi module has not reported for 5 minutes or more: everything shown is old. */
     val stale: Boolean get() = updateAgeMin < 0 || updateAgeMin >= 5

@@ -207,7 +207,7 @@ object History {
     fun telemetryCount(): Int = try { db?.telemetry()?.count() ?: 0 } catch (e: Exception) { 0 }
     fun telemetrySpan(): Pair<Long, Long>? = try { val d = db?.telemetry(); val a = d?.first(); val b = d?.last(); if (a != null && b != null) a to b else null } catch (e: Exception) { null }
 
-    fun saveBreaker(row: BreakerRow) { val d = db ?: return; io.execute { try { d.breaker().upsert(row) } catch (e: Exception) { } } }
+    fun saveBreaker(row: BreakerRow) { val d = db ?: return; d.breaker().upsert(row) }
     fun addDecision(row: DecisionRow) {
         val d = db ?: return
         io.execute { try { d.decisions().add(row); d.decisions().prune(row.time - 30L * 86_400_000L) } catch (e: Exception) { } }

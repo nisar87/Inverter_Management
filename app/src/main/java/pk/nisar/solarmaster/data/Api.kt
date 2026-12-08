@@ -152,7 +152,7 @@ object SolarApi {
                 "Batt_Discharge_A".takeIf { measuredDischarge == null }),
             observedChargeA = observedChargeA, observedDischargeA = measuredDischarge,
             observedBattV = measuredV, observedSoc = measuredSoc, observedPvW = measuredPv,
-            observedLoadW = measuredLoad, observedTempsC = temps
+            observedLoadW = measuredLoad, observedTempsC = temps, observedAcW = observation.watts(d.str("AC_Watt"))
         )
     }
 
