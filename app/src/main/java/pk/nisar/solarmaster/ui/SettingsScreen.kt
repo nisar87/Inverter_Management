@@ -147,24 +147,12 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
 
         Section("Meters")
         GCard(Modifier.fillMaxWidth()) {
-            RowItem("Unit limit per meter", "${Store.limit.toInt()}") { num("Unit limit per meter", "limit", Store.limit, min = 1f) }
-            RowItem("Warning levels", Store.warnLevels, "Units at which you are notified") {
-                text("Warning levels", "warn_levels", Store.warnLevels, "Comma separated, for example 120,140,150")
-            }
-            RowItem("Meter reading day", "${Store.readingDay}", "Counters reset on this day of the month") {
-                int("Meter reading day", "reading_day", Store.readingDay, min = 1, max = 31)
-            }
-            RowItem("${Store.meterName(0)} starts on day", "${Store.switchDayA}") { int("${Store.meterName(0)} starts on day", "switch_a", Store.switchDayA, min = 1, max = 31) }
-            RowItem("${Store.meterName(1)} starts on day", "${Store.switchDayB}") { int("${Store.meterName(1)} starts on day", "switch_b", Store.switchDayB, min = 1, max = 31) }
-            RowItem("Reminder times", Store.reminderTimes, "When a meter change is due") {
-                text("Reminder times", "reminder_times", Store.reminderTimes, "24-hour times, comma separated, for example 17:00,21:00,01:00")
-            }
-            RowItem("Water pump estimate", "${Store.pumpPerMonth.toInt()} units / month", "Not measured by the inverter") {
-                num("Water pump units per month", "pump_month", Store.pumpPerMonth)
-            }
+            RowItem("Operational allowance", "170 kWh each", "200 kWh desired billing ceiling")
+            Text("Meter changes and actual readings are confirmed in Energy. No fixed schedule changes the physical meter.", color = C.dim, fontSize = T.cap)
             RowItem("Name of first meter", Store.meterName(0)) { text("Name of first meter", "meter_name_0", Store.meterName(0)) }
             RowItem("Name of second meter", Store.meterName(1)) { text("Name of second meter", "meter_name_1", Store.meterName(1)) }
-            RowItem("Meter in use now", Store.meterName(MeterEngine.activeMeter()), "Change it from the Meters tab")
+            val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
+            RowItem("Meter in use now", meters.active?.let { Store.meterName(it) } ?: "Not confirmed", "Confirm from Energy")
         }
 
         Section("Whole-house breaker (read only)")
@@ -193,27 +181,6 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 r?.let { "${it.importKwh?.f2() ?: "-"} kWh total · ${it.watts?.toInt() ?: "-"} W · breaker " + (if (it.closed == true) "closed" else if (it.closed == false) "open" else "unknown") }
                     ?: br.error)
             br.error?.let { Text(it, color = C.warn, fontSize = T.cap) }
-        }
-
-        Section("Meter starting readings")
-        GCard(Modifier.fillMaxWidth()) {
-            Text("Units already used on each meter in the current billing period (from the meter itself). Until both are entered, the app never allows a reconnect on budget grounds.", color = C.dim, fontSize = T.cap)
-            for (m in 0..1) {
-                val b = pk.nisar.solarmaster.service.SimController.baseline(m)
-                RowItem("${Store.meterName(m)} used so far", if (b == null) "Not set" else "${n0(b / 100.0)} kWh") {
-                    edit = Edit("${Store.meterName(m)}: units used so far", "", "From the meter, for example 42", KeyboardType.Decimal) {
-                        it.toDoubleOrNull()?.takeIf { v -> v >= 0 && v < 100000 }?.let { v ->
-                            Store.set("ledger_base_$m", Math.round(v * 100))
-                            if (Store.s("ledger_base_date", "").isEmpty()) Store.set("ledger_base_date", java.time.LocalDate.now().toString())
-                        }
-                    }
-                }
-            }
-            RowItem("Entered on", Store.s("ledger_base_date", "").ifEmpty { "Not set" }, "Usage is counted from this date") {
-                edit = Edit("Date of the readings", Store.s("ledger_base_date", ""), "Year-month-day, for example 2026-12-08", KeyboardType.Text) {
-                    try { java.time.LocalDate.parse(it); Store.set("ledger_base_date", it) } catch (e: Exception) { }
-                }
-            }
         }
 
         Section("Monitoring")

@@ -90,8 +90,8 @@ object TunerRun {
         val fromMs = today.minusDays(15).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         val out = Insights.outageStats(Insights.decodeOutages(Store.s("outages", "")), fromMs)
         val solar = (1..15).sumOf { Store.days[today.minusDays(it.toLong()).toString()]?.pv ?: 0.0 }
-        val m = MeterEngine.activeMeter()
-        val over = try { MeterEngine.forecast(m).crossDate != null } catch (e: Exception) { null }
+        val meters = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val over = meters.active?.let { meters.current(it)?.let { left -> left == 0L } }
         val applyMode = false
         val snapshot = Tuner.decodeSnapshot(Store.s("tuner_snapshot", ""))
         val decisions = if (!enough) emptyList() else Tuner.plan(AdviceInput(settings, p, stats, faults, today.toString(), over), Tuner.ownerChanged(snapshot, settings), applyMode)

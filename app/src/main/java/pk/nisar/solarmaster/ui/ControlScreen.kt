@@ -130,8 +130,8 @@ fun ControlScreen(v: Int) {
     }
 
     val advice = remember(settings, faults, v) {
-        val m = pk.nisar.solarmaster.core.MeterEngine.activeMeter()
-        val over = try { pk.nisar.solarmaster.core.MeterEngine.forecast(m).let { it.crossDate != null } } catch (e: Exception) { null }
+        val meters = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val over = meters.active?.let { meters.current(it)?.let { left -> left == 0L } }
         Advisor.advise(AdviceInput(settings, SystemProfile.current(), DayStats.all(), FaultLog.all(), java.time.LocalDate.now().toString(), over))
     }
 

@@ -10,7 +10,6 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
-        MeterEngine.ensureInit()
         Notifier.channels(this)
         Engine.schedule(this)
         pk.nisar.solarmaster.data.Updater.cleanup(this)

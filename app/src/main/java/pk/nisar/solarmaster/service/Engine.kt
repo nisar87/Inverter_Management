@@ -93,7 +93,7 @@ object Engine {
             } catch (e: Exception) {
                 error.value = e.message ?: "Connection problem"
             }
-            try { MeterEngine.check(ctx) } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.core.MeterNotices.check(ctx) } catch (e: Exception) { }
             Store.bump()
         }
     }

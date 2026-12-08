@@ -69,3 +69,7 @@ Base: dev at 37353ca. Source changes in this branch deliberately disable legacy 
 7. Add maintenance tasks, adaptive inspection and equipment health insights; initial completion dates must be recorded, not assumed.
 8. Add optional read-only OpenAI advisor, secure backend and enforced spend cap.
 9. Refine premium UI throughout, then run complete integrated acceptance, migration and live commissioning tests.
+
+### Meter accounting and observation integration checkpoint
+
+The branch adds a Room v3 append-only meter journal, explicit physical selection, separate calendar and billing anchors, uncertainty bounds, Tuya observation ingestion and the new Energy/Home views and warning path. The old meter estimate is no longer used for operational allowance or switching advice. A new installation or upgrade must confirm the actual meter and reconcile both periods; legacy inferred selections are not silently trusted. The last physical bill and calendar usage must be supplied accurately. Bill import, shared controller, performance optimization, live hardware validation and integrated migration/UI tests remain open. An earlier CI job compiled source but could not resolve SQLite JDBC because Maven Central returned 429; subsequent test results must be checked, not assumed.

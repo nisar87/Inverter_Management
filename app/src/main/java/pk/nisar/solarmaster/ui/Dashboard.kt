@@ -82,17 +82,15 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             Text(err ?: "", color = C.warn, fontSize = 13.sp)
         }
         if (st == null) {
-            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.accent) }
+            Text("Inverter data unavailable. Whole-house metering can still be checked.", color = C.dim, fontSize = T.cap)
+            MeterSummary(onMeters)
             return@Screen
         }
         if (st.stale) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
             Text("No fresh data", color = C.warn, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text("The inverter's WiFi module last reported ${st.updateAgeMin} minutes ago (${st.lastUpdate}). The numbers below are old.", color = C.text, fontSize = 13.sp)
         }
-        if (MeterEngine.pendingSwitch()) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.solar, onClick = onMeters) {
-            Text("Time to change to ${Store.meterName(MeterEngine.scheduledMeter(LocalDate.now()))}", color = C.solar, fontWeight = FontWeight.Bold)
-            Text("Tap to open Meters and confirm after switching.", color = C.text, fontSize = 13.sp)
-        }
+
 
         val sentence = when {
             !st.gridOn && st.battPct < 30 -> "Grid is off and the battery is at ${st.battPct.f0()}%."
@@ -150,33 +148,43 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             GCard(Modifier.fillMaxWidth()) {
                 Row {
                     Stat("Solar", "${today.pv.f1()} kWh", C.solar, Modifier.weight(1f))
-                    Stat("Grid units", today.gridUnits.f1(), C.grid, Modifier.weight(1f))
+                    Stat("Inverter grid", today.gridUnits.f1(), C.grid, Modifier.weight(1f))
                     Stat("Used", "${today.outLoad.f1()} kWh", C.load, Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(10.dp))
                 Row {
-                    Stat("Grid cost", "Rs ${(today.gridUnits * Store.rate).f0()}", C.text, Modifier.weight(1f))
-                    Stat("Solar saved", "Rs ${(today.pv * Store.rate).f0()}", C.batt, Modifier.weight(1f))
+                    Stat("Grid estimate", "Rs ${(today.gridUnits * Store.rate).f0()}", C.text, Modifier.weight(1f))
+                    Stat("Solar value est.", "Rs ${(today.pv * Store.rate).f0()}", C.batt, Modifier.weight(1f))
                     Stat("Peak load", "${today.peakLoad.f0()} W", C.text, Modifier.weight(1f))
                 }
             }
         }
 
-        Section("Meters")
-        val m = MeterEngine.activeMeter()
-        val u = MeterEngine.units(m)
-        GCard(Modifier.fillMaxWidth(), onClick = onMeters) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("${Store.meterName(m)} (in use)", color = C.dim, fontSize = 12.sp)
-                    Text("${u.f1()} / ${Store.limit.toInt()} units", color = unitColor(u), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-                AppIcon(Ic.Chevron, C.dim, 24)
+        MeterSummary(onMeters)
+
+    }
+}
+
+@Composable
+private fun MeterSummary(onMeters: () -> Unit) {
+    Section("Meters")
+    val s by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(15_000) } }
+    val m = s.active
+    val left = m?.let { s.current(it, now) }
+    GCard(Modifier.fillMaxWidth(), onClick = onMeters) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (m == null) "Active meter not confirmed" else "${Store.meterName(m)} · In use", color = C.dim, fontSize = T.cap)
+                Text(left?.let { "${(it / 100.0).f1()} kWh left" } ?: "Check meter readings",
+                    color = if (left == null || left == 0L) C.warn else C.batt, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text("170 kWh allowance · whole-house energy", color = C.dim, fontSize = T.cap)
             }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(progress = { (u / Store.limit).toFloat().coerceIn(0f, 1f) }, color = unitColor(u),
-                trackColor = C.line, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(8.dp)))
+            AppIcon(Ic.Chevron, C.dim, 24)
         }
+        if (left != null) LinearProgressIndicator(progress = { (1.0-left/17000.0).toFloat().coerceIn(0f,1f) },
+            color = unitColor((17000L-left)/100.0), modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
     }
 }
 

@@ -54,7 +54,7 @@ class ActionReceiver : BroadcastReceiver() {
             return
         }
         if (intent.action == METER_CHANGED) {
-            MeterEngine.confirmSwitch(MeterEngine.scheduledMeter(java.time.LocalDate.now()))
+            // An old notification cannot establish the actual physical meter in the new ledger.
             Notifier.cancel(ctx, Notifier.ID_METER_CHANGE)
         }
     }

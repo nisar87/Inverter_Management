@@ -95,7 +95,7 @@ object Store {
 
     // ---- meters
     fun meterName(m: Int): String = s("meter_name_$m", if (m == 0) "Meter A" else "Meter B")
-    val limit: Float get() = f("limit", 150f)
+    val limit: Float get() = 170f
     val readingDay: Int get() = i("reading_day", 28)
     val switchDayA: Int get() = i("switch_a", 1)
     val switchDayB: Int get() = i("switch_b", 15)
