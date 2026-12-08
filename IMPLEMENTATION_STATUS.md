@@ -12,14 +12,22 @@ Rule used here: an item is "done" only when it is implemented, covered by a test
 | API key replacement cleared the vendor cooldown (4) | Fixed | `SettingsScreen.kt` no longer resets `paused_until`. No automated test (UI code); reviewed by reading. |
 | Telemetry export import, zip and plain tab text (5) | Core done, not yet in the UI | `core/TelemetryImport.kt`: header check, strict dates (dd-MM-yyyy, Asia/Karachi), blank = null, duplicates, gaps, bad rows, bounded zip reading with no path extraction. Tests: `TelemetryImportTest` (7). |
 | Current-based charge counter, reported percentage never counted as charge (9) | Core done | `ChargeCounter` in `TelemetryImport.kt`. Test reproduces the 29 Nov 17:00/17:01 fixture. |
-| Command journal, `CommandCoordinator`, persisted request budget | Not started | Existing writes still go through Control/Automation directly. |
-| Staleness guard on every write | Not started (audit pending) | Needs an audit of each write path. |
+| Command journal and single write door (4) | Done for inverter settings | `core/Commands.kt`: all four write paths (Control, Automation, Tuner, Tuner undo) go through it; journalled before sending; automatic sources refused on missing/old data; pending entries become "unconfirmed" after a restart; no retries. Tests: `CommandsTest` (4). Not done: persisted request-per-minute reservations, per-intent generation counters (belong to the breaker path). |
+| Staleness guard on every write | Done for inverter settings | `Commands.gate`; manual writes are not blocked by it by design. |
 | Room migrations for the new tables (5) | Not started | |
 | Server hardening (12) | Not started | |
 | Regression for strictly parsed vendor timestamps (4) | Not started | |
 
+## Milestones 1.2.x and 1.3.x: pure cores only
+| Item | State | Evidence |
+|---|---|---|
+| Tuya decoder, DPS map, freshness classes, observation-mode write allowlist (6) | Core done | `core/TuyaDecode.kt`, `TuyaDecodeTest` (8) with the three observed payloads. No network transport exists: no LAN code, no library chosen, nothing talks to the breaker. |
+| Dual-meter ledger (7) | Core done | `core/MeterLedger.kt`, `MeterLedgerTest` (7): integer hundredths, planning and billing windows, unassigned steps, 130 kWh case, reset handling. Not stored, not on screen, not fed by real counter readings. |
+| Decision engine, Auto / Keep ON / Keep OFF, reason codes (8.2) | Core done | `core/EnergyDecisionEngine.kt`, `EnergyDecisionEngineTest` (16). Nothing calls it; no scheduler, no persistence of intent, no UI, no simulation runner. |
+| Tuya transport, breaker commands, commissioning, host mode | Not started and gated | Needs a verified library, the owner's electrician review and supervised tests (spec 8.3). |
+
 ## Later milestones
-1.2.x Tuya and dual-meter ledger, 1.3.x controller and manual modes, 1.4.x weather and forecasting, 1.5.x premium experience: **not started**. Tuya, the ledger and the controller are blocked from live use by the spec's own gates (section 8.3); software work on them can proceed.
+1.4.x weather and forecasting, battery estimator beyond the charge counter, 1.5.x premium experience (three tabs, light theme, screenshots, notifications, accessibility checks): **not started**.
 
 ## UI state (v1.0.37 baseline)
 New theme, Inter font, vector icons, gear in each area, Home sentence and tiles. Not matching the spec: it requires three tabs (Home, Energy, Activity) plus Settings, Auto / Keep ON / Keep OFF on Home, light theme, and screenshots. The current app has five tabs. Re-planning needed; see decisions.
