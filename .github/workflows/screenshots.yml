@@ -16,6 +16,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: 8.10.2
+      - name: Prepare signing key
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_AL: ${{ secrets.KEY_ALIAS }}
+          KEY_PW: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_AL" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+            echo "::notice::Signing with the key from GitHub secrets"
+          else
+            echo "::warning::Signing with the old public key. Add the KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD secrets."
+          fi
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
       - name: Enable KVM
