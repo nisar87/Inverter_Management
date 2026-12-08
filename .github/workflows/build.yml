@@ -1,7 +1,7 @@
 name: Build APK
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'chatgpt/**']
   workflow_dispatch:
 permissions:
   contents: write
@@ -39,7 +39,9 @@ jobs:
         run: cd server && node --test test/server.test.js
       - name: Unit tests
         shell: bash
-        run: gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
       - name: Show Room schema
         if: always()
         shell: bash
@@ -47,7 +49,9 @@ jobs:
           for f in app/schemas/*/*.json; do echo "=== $f"; grep -o '"createSql": "[^"]*"' "$f"; done
       - name: Build
         shell: bash
-        run: gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
       - name: Show errors as annotations
         if: failure()
         shell: bash
