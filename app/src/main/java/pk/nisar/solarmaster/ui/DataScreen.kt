@@ -57,7 +57,7 @@ fun DataScreen(onBack: () -> Unit) {
         }
     }
 
-    Screen("Data", "History, export and backup", action = { Pill("← Back", C.dim, onClick = onBack) }) {
+    Screen("Data", "History, export and backup", action = { Pill("Back", C.dim, onClick = onBack) }) {
         note?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.batt) { Text(it, color = C.text, fontSize = 13.sp) } }
         Section("Export and backup")
         GCard(Modifier.fillMaxWidth()) {

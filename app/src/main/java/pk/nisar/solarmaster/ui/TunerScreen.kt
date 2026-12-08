@@ -31,7 +31,7 @@ fun TunerScreen(v: Int, onBack: () -> Unit) {
     val fmt = SimpleDateFormat("d MMM yyyy", Locale.US)
     key(tick, v) {
         val reports = TunerRun.reports()
-        Screen("Tuning report", "Checked on the 1st and 15th of each month", action = { Pill("← Back", C.dim, onClick = onBack) }) {
+        Screen("Tuning report", "Checked on the 1st and 15th of each month", action = { Pill("Back", C.dim, onClick = onBack) }) {
             msg?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.solar) { Text(it, color = C.text, fontSize = 14.sp) } }
             GCard(Modifier.fillMaxWidth()) {
                 val may = Tuner.mayEnableApply(reports)

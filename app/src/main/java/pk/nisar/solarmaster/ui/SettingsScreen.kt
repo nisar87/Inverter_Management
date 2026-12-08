@@ -56,7 +56,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         if (pk.nisar.solarmaster.core.SystemProfile.current().goal == "units") "Fewest grid units first" else "Battery health first",
         onDismiss = { pickGoal = false }) { o -> Store.set("sp_goal", if (o.startsWith("Fewest")) "units" else "health"); pickGoal = false }
 
-    Screen("Settings", "Everything here stays on this phone", action = { Pill("✕ Close", C.dim, onClick = onBack) }) {
+    Screen("Settings", "Everything here stays on this phone", action = { Pill("Close", C.dim, onClick = onBack) }) {
         Section("App updates")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Installed version", BuildConfigLite.version(ctx))

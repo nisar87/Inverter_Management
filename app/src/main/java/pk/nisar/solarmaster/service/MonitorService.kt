@@ -73,7 +73,7 @@ class MonitorService : Service() {
         } else {
             val since = Store.l("grid_changed", 0).let { if (it > 0) " since ${hm(it)}" else "" }
             title = if (s.gridOn) "Grid ON  ·  Load ${s.loadW.toInt()} W"
-            else "⚠ GRID OFF$since  ·  Load ${s.loadW.toInt()} W"
+            else "GRID OFF$since  ·  Load ${s.loadW.toInt()} W"
             val m = MeterEngine.activeMeter()
             text = "Solar ${s.pvWatt.toInt()} W  ·  Battery ${s.battPct.toInt()}% ${s.battVolt} V  ·  " +
                     "${Store.meterName(m)} ${MeterEngine.units(m).toInt()}/${Store.limit.toInt()}" +

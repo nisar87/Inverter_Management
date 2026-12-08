@@ -57,14 +57,14 @@ fun Root() {
             containerColor = C.bg,
             bottomBar = {
                 NavigationBar(containerColor = C.card) {
-                    listOf("⚡" to "Home", "🔢" to "Meters", "📊" to "History", "🔔" to "Alerts", "🎛" to "Control")
+                    listOf(Ic.Home to "Home", Ic.Meters to "Meters", Ic.Energy to "Energy", Ic.Alerts to "Alerts", Ic.Control to "Control")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
                                 onClick = { tab = i; settingsOpen = false },
-                                icon = { Text(icon, fontSize = 20.sp) },
-                                label = { Text(label, fontSize = 11.sp) },
-                                colors = NavigationBarItemDefaults.colors(indicatorColor = C.card2)
+                                icon = { AppIcon(icon, if (tab == i && !settingsOpen) C.text else C.dim, 24) },
+                                label = { Text(label, fontSize = T.cap) },
+                                colors = NavigationBarItemDefaults.colors(indicatorColor = C.accent.copy(alpha = 0.35f))
                             )
                         }
                 }

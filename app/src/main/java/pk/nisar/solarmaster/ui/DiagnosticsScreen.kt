@@ -21,7 +21,7 @@ private fun hms(ms: Long) = if (ms <= 0) "never" else SimpleDateFormat("d MMM HH
 @Composable
 fun DiagnosticsScreen(v: Int, onBack: () -> Unit) {
     val paused = Store.l("paused_until", 0)
-    Screen("Diagnostics", "What the app has been doing", action = { Pill("← Back", C.dim, onClick = onBack) }) {
+    Screen("Diagnostics", "What the app has been doing", action = { Pill("Back", C.dim, onClick = onBack) }) {
         Section("State")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Live monitoring service", if (Engine.serviceRunning) "Running" else "Not running")

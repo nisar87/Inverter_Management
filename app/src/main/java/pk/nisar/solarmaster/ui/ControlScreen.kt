@@ -136,7 +136,7 @@ fun ControlScreen(v: Int) {
 
     if (report) { TunerScreen(v) { report = false }; return }
 
-    Screen("Control", "Change inverter settings from here", action = { Pill(if (busy) "…" else "↻ Refresh", C.dim) { if (!busy) reload++ } }) {
+    Screen("Control", "Change inverter settings from here", action = { Pill(if (busy) "…" else "Refresh", C.dim) { if (!busy) reload++ } }) {
         msg?.let {
             GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = if (msgOk) C.batt else C.danger) {
                 Text(it, color = if (msgOk) C.batt else C.danger, fontSize = 14.sp)

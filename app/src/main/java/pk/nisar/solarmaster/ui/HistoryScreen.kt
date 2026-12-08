@@ -39,7 +39,7 @@ fun HistoryScreen(v: Int) {
     var chartMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    Screen("History", "Daily energy and today's power curve") {
+    Screen("Energy", "Daily energy and today's power curve") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("This cycle", "This month", "All saved").forEachIndexed { i, t ->
                 Pill(t, if (range == i) C.batt else C.dim) { range = i }

@@ -44,7 +44,7 @@ fun AlertsScreen(v: Int) {
 
     Screen("Alerts", "Notifications follow your phone's sound mode") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Log", "Faults", "Rules").forEachIndexed { i, t -> Pill(t, if (sub == i) C.batt else C.dim) { sub = i } }
+            listOf("Inbox", "Outages and errors", "Rules").forEachIndexed { i, t -> Pill(t, if (sub == i) C.batt else C.dim) { sub = i } }
         }
         Spacer(Modifier.height(12.dp))
         when (sub) {
@@ -119,7 +119,7 @@ fun AlertsScreen(v: Int) {
                             SwitchItem(r.title, r.desc + if (r.sustainMin > 0) " (for ${r.sustainMin} min)" else "", on) { Store.set("en_${r.id}", it) }
                             if (r.thr != null && on) {
                                 val t = AlertEngine.thr(r.id)
-                                Pill("Level: ${if (t % 1f == 0f) t.toInt().toString() else t.toString()} ${r.unit}  ✎", C.dim,
+                                Pill("Level: ${if (t % 1f == 0f) t.toInt().toString() else t.toString()} ${r.unit}", C.dim,
                                     Modifier.padding(bottom = 8.dp)) { editRule = r }
                             }
                         }

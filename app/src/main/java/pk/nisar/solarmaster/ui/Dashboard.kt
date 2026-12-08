@@ -47,7 +47,7 @@ fun Onboarding() {
     var msg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("☀️", fontSize = 54.sp)
+        AppIcon(Ic.Sun, C.solar, 54)
         Text("Solar Master", color = C.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
         Text("Paste the API key from iSetting → API Access. It is stored encrypted on this phone only.",
             color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp))
@@ -73,10 +73,10 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
     val err by Engine.error.collectAsState()
     val st = s
     Screen("Solar Master", if (st != null) "Updated ${st.lastUpdate}" else "Connecting…",
-        action = { Pill("⚙ Settings", C.dim, onClick = onSettings) }) {
+        action = { Pill("Settings", C.dim, onClick = onSettings) }) {
         val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
         if (upd is pk.nisar.solarmaster.data.UpdateState.Available || upd is pk.nisar.solarmaster.data.UpdateState.Ready)
-            Pill("⬇ Update available", C.accent, Modifier.padding(bottom = 12.dp), onClick = onSettings)
+            Pill("Update available", C.accent, Modifier.padding(bottom = 12.dp), onClick = onSettings)
         if (err != null) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
             Text(err ?: "", color = C.warn, fontSize = 13.sp)
         }
@@ -201,22 +201,22 @@ private fun PowerFlow(s: Status) {
             if (s.disW > 5) flow(batt, c, C.batt, true) else flow(c, batt, C.batt, s.chgW > 5)
             flow(c, home, C.load, s.loadW > 5)
         }
-        Node(Modifier.align(Alignment.TopStart), "☀️", "Solar", "${s.pvWatt.f0()} W", C.solar)
-        Node(Modifier.align(Alignment.TopEnd), "🔌", "Grid", if (s.gridOn) "${s.acWatt.f0()} W" else "OFF", if (s.gridOn) C.grid else C.danger)
-        Node(Modifier.align(Alignment.BottomStart), "🔋", "${s.battPct.f0()}% · ${s.battVolt.f1()} V",
+        Node(Modifier.align(Alignment.TopStart), Ic.Sun, "Solar", "${s.pvWatt.f0()} W", C.solar)
+        Node(Modifier.align(Alignment.TopEnd), if (s.gridOn) Ic.GridOn else Ic.GridOff, "Grid", if (s.gridOn) "${s.acWatt.f0()} W" else "OFF", if (s.gridOn) C.grid else C.danger)
+        Node(Modifier.align(Alignment.BottomStart), Ic.Battery, "${s.battPct.f0()}% · ${s.battVolt.f1()} V",
             if (s.disW > 5) "-${s.disW.f0()} W" else if (s.chgW > 5) "+${s.chgW.f0()} W" else "idle", C.batt)
-        Node(Modifier.align(Alignment.BottomEnd), "🏠", "Home", "${s.loadW.f0()} W", C.load)
+        Node(Modifier.align(Alignment.BottomEnd), Ic.House, "Home", "${s.loadW.f0()} W", C.load)
         Box(Modifier.align(Alignment.Center).size(74.dp).clip(CircleShape).background(C.card2).border(2.dp, C.accent, CircleShape),
-            contentAlignment = Alignment.Center) { Text("⚡", fontSize = 30.sp) }
+            contentAlignment = Alignment.Center) { AppIcon(Ic.Bolt, C.accentSoft, 30) }
     }
 }
 
 @Composable
-private fun Node(modifier: Modifier, icon: String, label: String, value: String, color: Color) {
+private fun Node(modifier: Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, color: Color) {
     Column(modifier.width(124.dp).clip(RoundedCornerShape(18.dp)).background(C.bg.copy(alpha = 0.85f))
         .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(18.dp)).padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(icon, fontSize = 24.sp)
+        AppIcon(icon, color, 24)
         Text(value, color = color, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         Text(label, color = C.dim, fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
     }
