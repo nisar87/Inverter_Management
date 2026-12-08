@@ -1,0 +1,44 @@
+package pk.nisar.solarmaster.data.db
+
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+import pk.nisar.solarmaster.core.*
+import java.util.concurrent.Callable
+
+@Entity(tableName="confirmed_bill", indices=[Index(value=["meter","readingDate","revision"],unique=true)])
+data class BillRecord(@PrimaryKey(autoGenerate=true) val id: Long=0, val meter: Int, val revision: Int,
+    val previousId: Long?, val savedAt: Long, val provenance: String, @Embedded val details: BillDetails)
+
+@Dao
+interface BillDao {
+    @Insert fun add(row: BillRecord): Long
+
+    @Query("SELECT * FROM confirmed_bill WHERE meter=:meter AND readingDate=:date ORDER BY revision DESC LIMIT 1")
+    fun latest(meter: Int, date: String): BillRecord?
+
+    @Query("SELECT * FROM confirmed_bill WHERE meter=:meter ORDER BY readingDate DESC, revision DESC LIMIT 1")
+    fun newest(meter: Int): BillRecord?
+
+    @Query("SELECT b.* FROM confirmed_bill b WHERE b.meter=:meter AND NOT EXISTS (SELECT 1 FROM confirmed_bill later WHERE later.meter=b.meter AND later.readingDate=b.readingDate AND later.revision>b.revision) ORDER BY b.readingDate DESC LIMIT 36")
+    fun history(meter: Int): Flow<List<BillRecord>>
+}
+
+object BillRepository {
+    private fun db() = History.meterDatabase() ?: error("Bill history unavailable.")
+
+    fun history(meter: Int) = db().bills().history(meter)
+
+    fun save(meter: Int, details: BillDetails, expectedId: Long?, imported: Boolean, now: Long=System.currentTimeMillis()): Long {
+        require(meter in 0..1)
+        details.validate(MeterAccounting.date(now))
+        val db = db()
+        return db.runInTransaction(Callable {
+            val dao = db.bills()
+            val old = dao.latest(meter,details.readingDate)
+            if (old?.details==details) return@Callable old.id
+            require(old?.id==expectedId) { "A bill already exists or has changed. Open it and review the correction." }
+            dao.add(BillRecord(meter=meter,revision=(old?.revision ?: 0)+1,previousId=old?.id,
+                savedAt=now,provenance=if (imported) "confirmed_text" else "confirmed_entry",details=details))
+        })
+    }
+}

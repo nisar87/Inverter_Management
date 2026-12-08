@@ -32,7 +32,8 @@ data class MeterSnapshot(
     val allowances: List<MeterAllowance> = List(2) { MeterAllowance(null, null, null) },
     val lastCounterAt: Long? = null,
     val selectedAt: Long? = null,
-    val error: String? = null
+    val error: String? = null,
+    val latestBills: List<BillRecord?> = listOf(null,null)
 ) {
     fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
     fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
@@ -65,9 +66,16 @@ object MeterRepository {
                     CounterObservation(it.atMs, it.value, it.meter, it.generation)
                 }.filter { it.atMs <= now }
                 val selection = dao.latest("selection")
+                val latestBills = (0..1).map { database.bills().newest(it) }
                 MeterSnapshot(selection?.meter?.takeIf { it in 0..1 },
-                    (0..1).map { MeterAccounting.allowance(it, observations, plans[it], bills[it], now) },
-                    observations.lastOrNull()?.atMs, selection?.atMs)
+                    (0..1).map { m ->
+                        val latestBill = latestBills[m]
+                        val anchor = bills[m]?.takeIf { a -> latestBill == null ||
+                            a.periodStart.toString() > latestBill.details.readingDate ||
+                            (a.periodStart.toString() == latestBill.details.readingDate && a.atMs >= latestBill.savedAt) }
+                        MeterAccounting.allowance(m, observations, plans[m], anchor, now)
+                    },
+                    observations.lastOrNull()?.atMs, selection?.atMs, latestBills=latestBills)
             })
         } catch (e: Exception) { MeterSnapshot(error = "Meter history unavailable; no budget can be confirmed") }
         state.value = snapshot
@@ -114,7 +122,7 @@ object MeterRepository {
      * billing amount is a conservative upper bound; it is not labelled measured calendar consumption.
      */
     @Synchronized fun reconcile(meter: Int, billingUsed: Long, billingStart: LocalDate,
-                                calendarUsed: Long?, now: Long = System.currentTimeMillis()) {
+                                calendarUsed: Long?, now: Long = System.currentTimeMillis(), expectedBillId: Long? = null) {
         require(meter in 0..1 && billingUsed in 0..10_000_000)
         val today = MeterAccounting.date(now)
         val monthStart = today.withDayOfMonth(1)
@@ -125,6 +133,13 @@ object MeterRepository {
         }
         val database = db()
         database.runInTransaction(Runnable {
+            val newestBill = database.bills().newest(meter)
+            require(expectedBillId == null || newestBill?.id == expectedBillId) {
+                "The bill reading changed. Review the current reading again."
+            }
+            require(newestBill == null || billingStart.toString() >= newestBill.details.readingDate) {
+                "A newer confirmed bill is available. Reconcile against its reading."
+            }
             val dao = database.meterJournal()
             val last = dao.latest("observation") ?: error("Refresh the breaker first")
             val selected = dao.latest("selection") ?: error("Confirm the active physical meter first")

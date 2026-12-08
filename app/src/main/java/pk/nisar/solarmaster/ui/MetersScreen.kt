@@ -26,6 +26,12 @@ import java.time.LocalDate
 
 @Composable
 fun MetersScreen(v: Int) {
+    var historyMeter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
+    historyMeter?.let { meter ->
+        androidx.activity.compose.BackHandler { historyMeter = null }
+        BillHistoryScreen(meter) { historyMeter = null }
+        return
+    }
     val snapshot by MeterRepository.state.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -87,10 +93,13 @@ fun MetersScreen(v: Int) {
                 Text(Store.meterName(m) + if (snapshot.active == m) " · In use" else "", color = C.text, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                 Text(left?.let { "${(it / 100.0).f1()} kWh remaining" } ?: "Allowance not confirmed",
                     color = if (left == null || left == 0L) C.warn else C.batt, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                if (a.billing == null && snapshot.latestBills.getOrNull(m) != null)
+                    Text("Reconcile the physical reading against the latest confirmed bill.",color=C.warn,fontSize=T.cap)
                 if (left == null && a.remaining != null) Text("Last calculated: ${(a.remaining!! / 100.0).f1()} kWh remaining · not current", color = C.dim, fontSize = T.cap)
                 if (left != null) LinearProgressIndicator(progress = { (1.0 - left / 17000.0).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
                 RowItem("Calendar month", usageLabel(a.calendar))
                 RowItem("Billing period", usageLabel(a.billing), a.billStart?.let { "Since $it" } ?: "Reading date not confirmed")
+                TextButton(onClick = { historyMeter = m }, enabled = !Demo.on) { Text("Bill history") }
                 OutlinedButton(onClick = { reconcile = m }, enabled = !busy && !Demo.on) { Text("Reconcile meter reading") }
             }
         }
@@ -111,7 +120,10 @@ fun MetersScreen(v: Int) {
             dismissButton = { TextButton(onClick = { select = null }) { Text("Cancel") } })
     }
     reconcile?.let { m ->
-        var billDate by remember(m) { mutableStateOf(snapshot.allowance(m).billStart?.toString() ?: "") }
+        val newest = snapshot.latestBills.getOrNull(m)?.details
+        var billDate by remember(m) { mutableStateOf(maxOf(snapshot.allowance(m).billStart?.toString().orEmpty(),newest?.readingDate.orEmpty())) }
+        val baseline = newest?.current?.takeIf { newest.readingDate == billDate }
+        var usePhysical by remember(m) { mutableStateOf(false) }
         var bill by remember(m) { mutableStateOf("") }
         var plan by remember(m) { mutableStateOf("") }
         var inputError by remember(m) { mutableStateOf<String?>(null) }
@@ -121,20 +133,27 @@ fun MetersScreen(v: Int) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Enter actual units used (current physical reading minus the starting reading), not the lifetime reading itself. If calendar usage is unknown, leave it blank; the app preserves its established calendar ledger or uses a conservative bound where possible.")
                     OutlinedTextField(value = billDate, onValueChange = { billDate = it }, label = { Text("Last bill reading date (YYYY-MM-DD)") }, singleLine = true)
-                    OutlinedTextField(value = bill, onValueChange = { bill = it }, label = { Text("Billing units used") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    if (baseline != null) {
+                        TextButton(onClick={usePhysical=!usePhysical;bill=""}) {
+                            Text(if (usePhysical) "Enter units used instead" else "Use current physical reading")
+                        }
+                        if (usePhysical) Text("Last billed reading: ${pk.nisar.solarmaster.core.BillInput.display(baseline)} kWh")
+                    }
+                    OutlinedTextField(value = bill, onValueChange = { bill = it }, label = { Text(if (usePhysical && baseline!=null) "Current physical reading (kWh)" else "Billing units used") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     OutlinedTextField(value = plan, onValueChange = { plan = it }, label = { Text("Calendar units used (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     inputError?.let { Text(it, color = C.warn, fontSize = T.cap) }
                 }
             },
             confirmButton = { TextButton(onClick = {
                 val date = runCatching { LocalDate.parse(billDate.trim()) }.getOrNull()
-                val b = parseMeterUnits(bill)
+                val b = if (usePhysical && baseline!=null) pk.nisar.solarmaster.core.BillInput.hundredths(bill)
+                    ?.takeIf { it >= baseline }?.minus(baseline) else parseMeterUnits(bill)
                 val p = if (plan.isBlank()) null else parseMeterUnits(plan)
                 if (date == null || b == null || (plan.isNotBlank() && p == null)) {
                     inputError = "Enter a valid date and nonnegative units."
                 } else {
                     reconcile = null
-                    work { MeterRepository.reconcile(m, b, date, p) }
+                    work { MeterRepository.reconcile(m, b, date, p, expectedBillId=if (usePhysical && baseline!=null) snapshot.latestBills[m]?.id else null) }
                 }
             }) { Text("Save readings") } },
             dismissButton = { TextButton(onClick = { reconcile = null }) { Text("Cancel") } })
