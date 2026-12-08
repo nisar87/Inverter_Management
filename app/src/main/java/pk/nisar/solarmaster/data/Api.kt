@@ -116,11 +116,17 @@ object SolarApi {
     fun status(): Status {
         val d = get("status.php").getJSONObject("data")
         // A reply without the battery or load figures is not usable; a missing field must never be read as 0.
-        for (k in listOf("Batt_Volt", "Output_Load_W")) if (d.str(k).isBlank())
-            throw ApiException(200, "The provider's reply is incomplete ($k is missing)")
+        val observation = pk.nisar.solarmaster.core.VendorObservation
+        val measuredV = observation.volts(d.str("Batt_Volt"))
+        val measuredLoad = observation.watts(d.str("Output_Load_W"))
+        if (measuredV == null || measuredLoad == null)
+            throw ApiException(200, "The provider's reply has invalid battery voltage or load")
         val temps = nums(d.str("Inv_Temp"))
         val upd = d.str("Last_Update")
         val observedChargeA = pk.nisar.solarmaster.core.VendorObservation.chargeAmps(d.str("Batt_Charge_A"))
+        val measuredDischarge = observation.chargeAmps(d.str("Batt_Discharge_A"))
+        val measuredSoc = observation.percent(d.str("Batt_Status"))
+        val measuredPv = observation.watts(d.str("PV_Watt"))
         return Status(
             acVolt = num(d.str("AC_Volt")), acFreq = num(d.str("AC_Freq")),
             acWatt = num(d.str("AC_Watt")), acAmp = num(d.str("AC_Amp")),
@@ -139,20 +145,24 @@ object SolarApi {
             lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
             fetchedAt = System.currentTimeMillis(),
             acKnown = d.str("AC_Volt").isNotBlank(),
-            missing = listOf("PV_Watt", "Batt_Status", "Batt_Discharge_A").filter { d.str(it).isBlank() } +
-                (if (observedChargeA == null) listOf("Batt_Charge_A") else emptyList()),
-            observedChargeA = observedChargeA
+            missing = listOfNotNull(
+                "PV_Watt".takeIf { measuredPv == null },
+                "Batt_Status".takeIf { measuredSoc == null },
+                "Batt_Charge_A".takeIf { observedChargeA == null },
+                "Batt_Discharge_A".takeIf { measuredDischarge == null }),
+            observedChargeA = observedChargeA, observedDischargeA = measuredDischarge,
+            observedBattV = measuredV, observedSoc = measuredSoc, observedPvW = measuredPv,
+            observedLoadW = measuredLoad
         )
     }
 
     /** "Update: 06:06 8-Dec-26" -> minutes since then, or -1 when it cannot be parsed. */
-    private fun ageMinutes(s: String): Long = try {
-        val t = LocalDateTime.parse(s.removePrefix("Update:").trim(),
-            DateTimeFormatter.ofPattern("HH:mm d-MMM-yy", Locale.ENGLISH))
-        // The vendor's clock is in its own time zone (Pakistan by default), not the phone's.
-        val zone = try { java.time.ZoneId.of(Store.s("vendor_zone", "Asia/Karachi")) } catch (e: Exception) { java.time.ZoneId.of("Asia/Karachi") }
-        ChronoUnit.MINUTES.between(t.atZone(zone), java.time.ZonedDateTime.now(zone))
-    } catch (e: Exception) { -1 }
+    private fun ageMinutes(s: String): Long {
+        val zone = runCatching { java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi")) }.getOrDefault(java.time.ZoneId.of("Asia/Karachi"))
+        val at = pk.nisar.solarmaster.core.VendorObservation.timestampMs(s,zone) ?: return -1
+        val elapsed = System.currentTimeMillis()-at
+        return if (elapsed < 0) -1 else elapsed/60_000L
+    }
 
     private fun day(o: JSONObject, date: String, prefix: String) = DayUsage(
         date, num(o.str(prefix + "PV_Watt")), num(o.str(prefix + "PV_Batt_Charge")),

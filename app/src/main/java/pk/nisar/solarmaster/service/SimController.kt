@@ -52,15 +52,15 @@ object SimController {
         val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 })
         val snap = Snapshot(
             inverterAgeSec = ageSec, tuyaAgeSec = tuyaAge, breakerClosed = closed,
-            solarW = st?.pvWatt, loadW = st?.loadW,
-            reservePct = st?.battPct,                 // the inverter's own percentage until the current-based estimate is wired in
+            solarW = st?.observedPvW, loadW = st?.observedLoadW,
+            reservePct = pk.nisar.solarmaster.data.BatteryRepository.simulationReserve(now), // conservative scenario estimate, simulation only
             externalLoadW = null,                      // whether the inverter's AC power matches the breaker's power is not verified, so it stays unknown
             remainingHundredths = remaining, baselineKnown = remaining != null,
             faultOrTrip = (r?.faultBits ?: 0L) != 0L, prepaidLow = r?.prepaidOn == true && (r.prepaidKwh ?: 0.0) < 10.0,
             solarSustainedMin = sustained, minutesSinceSwitch = sinceSwitch, transitionsLastHour = perHour,
             commissioning = Commissioning.SIMULATION
         )
-        val d = EnergyDecisionEngine.evaluate(snap, intent)
+        val d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = SystemProfile.current().reservePct))
         record(now, d, snap)
         latest.value = d
         return d

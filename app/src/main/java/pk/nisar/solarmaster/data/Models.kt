@@ -15,7 +15,12 @@ data class Status(
     /** Provider fields that were blank. Automatic actions are refused while any of these is missing. */
     val missing: List<String> = emptyList(),
     /** Valid numeric current received from the provider, distinct from a missing field. */
-    val observedChargeA: Double? = null
+    val observedChargeA: Double? = null,
+    val observedDischargeA: Double? = null,
+    val observedBattV: Double? = null,
+    val observedSoc: Double? = null,
+    val observedPvW: Double? = null,
+    val observedLoadW: Double? = null
 ) {
     /** The WiFi module has not reported for 5 minutes or more: everything shown is old. */
     val stale: Boolean get() = updateAgeMin < 0 || updateAgeMin >= 5

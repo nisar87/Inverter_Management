@@ -188,14 +188,21 @@ object History {
         val vendorZone = runCatching { java.time.ZoneId.of(pk.nisar.solarmaster.data.Store.s("vendor_zone", "Asia/Karachi")) }.getOrDefault(zone)
         val reportMs = pk.nisar.solarmaster.core.VendorObservation.timestampMs(s.lastUpdate, vendorZone) ?: return
         if (reportMs <= 0 || reportMs > s.fetchedAt || s.fetchedAt - reportMs >= 5 * 60_000L) return
-        val row = TelemetryRow(reportMs / 60_000L, "live_verified", if (s.acKnown) s.acVolt else null, s.acFreq, s.outVolt, s.loadVA, s.loadW, s.loadPct, s.battVolt,
-            s.observedChargeA, s.disA, s.battPct, s.pvVolt, s.pvWatt, "${s.temp1.toInt()},${s.temp2.toInt()}", s.mode, s.error)
-        io.execute { try { d.telemetry().insert(listOf(row)) } catch (e: Exception) { } }
+        val row = TelemetryRow(reportMs / 60_000L, "live_verified_v2", if (s.acKnown) s.acVolt else null, s.acFreq, s.outVolt, s.loadVA, s.observedLoadW, s.loadPct, s.observedBattV,
+            s.observedChargeA, s.observedDischargeA, s.observedSoc, s.pvVolt, s.observedPvW, "${s.temp1.toInt()},${s.temp2.toInt()}", s.mode, s.error)
+        // Engine calls this on Dispatchers.IO; save before the simulation consumes the history.
+        d.telemetry().insert(listOf(row))
     }
 
     fun forecastSamples(from: Long, to: Long): List<pk.nisar.solarmaster.core.PvMinute> =
-        db?.telemetry()?.range(from,to)?.filter { it.source in setOf("import","live_verified") }
+        db?.telemetry()?.range(from,to)?.filter { it.source in setOf("import","live_verified_v2") }
             ?.map { pk.nisar.solarmaster.core.PvMinute(it.minute,it.pvW) } ?: emptyList()
+
+    fun batterySamples(from: Long, to: Long): List<pk.nisar.solarmaster.core.BatteryMinute> {
+        val database = db ?: error("Telemetry storage unavailable")
+        return database.telemetry().range(from,to).filter { it.source in setOf("import","live_verified_v2") }
+            .map { pk.nisar.solarmaster.core.BatteryMinute(it.minute,it.battV,it.chargeA,it.dischargeA,it.reportedSoc) }
+    }
 
     fun telemetryCount(): Int = try { db?.telemetry()?.count() ?: 0 } catch (e: Exception) { 0 }
     fun telemetrySpan(): Pair<Long, Long>? = try { val d = db?.telemetry(); val a = d?.first(); val b = d?.last(); if (a != null && b != null) a to b else null } catch (e: Exception) { null }

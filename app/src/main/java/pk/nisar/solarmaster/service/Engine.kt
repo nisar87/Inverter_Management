@@ -38,6 +38,7 @@ object Engine {
             try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
             val s = if (Store.apiKey.isNotEmpty()) pollOnce(ctx) else null
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
+            try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
             try { SimController.evaluate() } catch (e: Exception) { }
             s
         }

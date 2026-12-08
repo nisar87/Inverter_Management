@@ -13,6 +13,13 @@ object VendorObservation {
         LocalDateTime.parse(text.removePrefix("Update:").trim(), format).atZone(zone).toInstant().toEpochMilli()
     } catch (e: Exception) { null }
 
+    private fun magnitude(text: String, suffix: String, maximum: Double): Double? =
+        Regex("""^\s*(\d+(?:\.\d+)?)\s*(?:$suffix)?\s*$""", RegexOption.IGNORE_CASE)
+            .matchEntire(text)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..maximum }
+    fun volts(text: String): Double? = magnitude(text,"V",500.0)?.takeIf { it > 0 }
+    fun watts(text: String): Double? = magnitude(text,"W",150000.0)
+    fun percent(text: String): Double? = magnitude(text,"%",100.0)
+
     private val amp = Regex("""^\s*(\d+(?:\.\d+)?)\s*(?:[aA])?\s*$""")
     fun chargeAmps(text: String): Double? =
         amp.matchEntire(text)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..500.0 }

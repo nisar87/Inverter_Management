@@ -7,7 +7,7 @@ import java.util.Locale
 object Backup {
     const val HEADER = "SOLARMASTER-BACKUP 1"
     private const val F = '\u001f'
-    private val skipPrefixes = listOf("act_", "since_", "told_", "snooze_", "meter_fired", "paused_until", "pin_", "update_", "days", "alert_log", "auto_", "tuner_apply", "api_stamps", "cmd_journal", "sim_", "intent_", "tuya_", "ledger_log", "breaker_", "weather_", "lat", "lon")
+    private val skipPrefixes = listOf("act_", "since_", "told_", "snooze_", "meter_fired", "paused_until", "pin_", "update_", "days", "alert_log", "auto_", "tuner_apply", "api_stamps", "cmd_journal", "sim_", "intent_", "tuya_", "ledger_log", "breaker_", "weather_", "lat", "lon", "battery_anchor_")
 
     fun csv(days: List<DayUsage>): String {
         val sb = StringBuilder("date,solar_units,solar_to_battery,grid_to_battery,battery_to_load,grid_to_load,total_load,peak_solar_w,peak_load_w,grid_units\n")
