@@ -111,17 +111,26 @@ object HistoryMigrations {
         "CREATE TABLE IF NOT EXISTS `breaker` (`epochSec` INTEGER NOT NULL, `importRaw` INTEGER, `closed` INTEGER, `watts` REAL, `volts` REAL, `amps` REAL, `powerFactor` REAL, `faultBits` INTEGER, `prepaidDeci` INTEGER, `quality` TEXT NOT NULL, PRIMARY KEY(`epochSec`))",
         "CREATE TABLE IF NOT EXISTS `decision` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `time` INTEGER NOT NULL, `intent` TEXT NOT NULL, `action` TEXT NOT NULL, `reasons` TEXT NOT NULL, `actuate` INTEGER NOT NULL, `commissioning` TEXT NOT NULL, `inputs` TEXT NOT NULL)"
     )
+    val V2_V3 = listOf(
+        "CREATE TABLE IF NOT EXISTS `meter_journal` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `atMs` INTEGER NOT NULL, `kind` TEXT NOT NULL, `meter` INTEGER NOT NULL, `value` INTEGER NOT NULL, `generation` INTEGER NOT NULL, `periodStart` TEXT NOT NULL, `uncertainty` INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS `index_meter_journal_kind_atMs` ON `meter_journal` (`kind`, `atMs`)",
+        "CREATE INDEX IF NOT EXISTS `index_meter_journal_kind_meter_id` ON `meter_journal` (`kind`, `meter`, `id`)"
+    )
+    val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) { V2_V3.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_1_2 = object : Migration(1, 2) {
         override fun migrate(db: SupportSQLiteDatabase) { for (q in V1_V2) db.execSQL(q) }
     }
 }
 
-@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class], version = 2, exportSchema = true)
+@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class], version = 3, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun days(): DayDao
     abstract fun telemetry(): TelemetryDao
     abstract fun breaker(): BreakerDao
     abstract fun decisions(): DecisionDao
+    abstract fun meterJournal(): MeterJournalDao
 }
 
 /**
@@ -132,8 +141,10 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3).build()
     }
+
+    internal fun meterDatabase(): HistoryDatabase? = db
 
     /** Saves in the background so callers are never slowed down. */
     fun save(list: List<DayUsage>) {

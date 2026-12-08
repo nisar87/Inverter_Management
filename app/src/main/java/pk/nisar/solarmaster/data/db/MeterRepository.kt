@@ -1,0 +1,140 @@
+package pk.nisar.solarmaster.data.db
+
+import androidx.room.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import pk.nisar.solarmaster.core.*
+import java.time.LocalDate
+import java.util.concurrent.Callable
+
+/** Append-only observations, physical selections and reconciliation anchors. */
+@Entity(tableName = "meter_journal", indices = [Index(value = ["kind", "atMs"]), Index(value = ["kind", "meter", "id"])])
+data class MeterJournalRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val atMs: Long, val kind: String, val meter: Int, val value: Long,
+    val generation: Long = 0, val periodStart: String = "", val uncertainty: Long = 0
+)
+
+@Dao
+interface MeterJournalDao {
+    @Insert fun insert(row: MeterJournalRow): Long
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind ORDER BY id DESC LIMIT 1")
+    fun latest(kind: String): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter ORDER BY id DESC LIMIT 1")
+    fun latestFor(kind: String, meter: Int): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND atMs <= :at ORDER BY atMs DESC, id DESC LIMIT 1")
+    fun before(kind: String, at: Long): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE kind = 'observation' AND atMs > :at ORDER BY atMs, id")
+    fun after(at: Long): List<MeterJournalRow>
+}
+
+data class MeterSnapshot(
+    val active: Int? = null,
+    val allowances: List<MeterAllowance> = List(2) { MeterAllowance(null, null, null) },
+    val lastCounterAt: Long? = null,
+    val selectedAt: Long? = null,
+    val error: String? = null
+) {
+    fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
+    fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
+        allowance(meter).remaining.takeIf {
+            MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
+                lastCounterAt != null && lastCounterAt >= selectedAt && active != null
+        }
+}
+
+/** Database operations run on the IO dispatcher. No hardware writes. No inferred initial selection. */
+object MeterRepository {
+    val state = MutableStateFlow(MeterSnapshot())
+    private fun db() = History.meterDatabase() ?: error("Meter database is not ready")
+    private fun anchor(r: MeterJournalRow?): UsageAnchor? = r?.let {
+        UsageAnchor(it.atMs, LocalDate.parse(it.periodStart), it.value, it.uncertainty)
+    }
+
+    @Synchronized fun refresh(now: Long = System.currentTimeMillis()): MeterSnapshot {
+        val snapshot = try {
+            val database = db()
+            database.runInTransaction(Callable {
+                val dao = database.meterJournal()
+                val today = MeterAccounting.date(now)
+                val plans = (0..1).map { anchor(dao.latestFor("plan", it)) }
+                val bills = (0..1).map { anchor(dao.latestFor("bill", it)) }
+                val monthStart = MeterAccounting.startOf(today.withDayOfMonth(1))
+                val earliest = (plans.mapNotNull { it?.atMs?.let { ms -> maxOf(ms, monthStart) } } +
+                    bills.mapNotNull { it?.atMs } + monthStart).minOrNull()!!
+                val observations = (listOfNotNull(dao.before("observation", earliest)) + dao.after(earliest)).map {
+                    CounterObservation(it.atMs, it.value, it.meter, it.generation)
+                }.filter { it.atMs <= now }
+                val selection = dao.latest("selection")
+                MeterSnapshot(selection?.meter?.takeIf { it in 0..1 },
+                    (0..1).map { MeterAccounting.allowance(it, observations, plans[it], bills[it], now) },
+                    observations.lastOrNull()?.atMs, selection?.atMs)
+            })
+        } catch (e: Exception) { MeterSnapshot(error = "Meter history unavailable; no budget can be confirmed") }
+        state.value = snapshot
+        return snapshot
+    }
+
+    /** -1 denotes changeover in progress or an unknown physical selection. */
+    @Synchronized fun select(meter: Int, now: Long = System.currentTimeMillis()) {
+        require(meter in -1..1)
+        val database = db()
+        database.runInTransaction(Runnable {
+            val dao = database.meterJournal()
+            val last = dao.latest("selection")
+            if (last?.meter != meter) {
+                require(last == null || now >= last.atMs) { "Device clock moved backwards" }
+                dao.insert(MeterJournalRow(atMs = now, kind = "selection", meter = meter, value = 0))
+            }
+        })
+        refresh(now)
+    }
+
+    /** Ingest only a counter explicitly observed in the current refresh response. */
+    @Synchronized fun observe(raw: Long, sampledAt: Long, now: Long = System.currentTimeMillis()) {
+        require(raw >= 0 && sampledAt in 1..now)
+        val database = db()
+        database.runInTransaction(Runnable {
+            val dao = database.meterJournal()
+            val last = dao.latest("observation")
+            if (last != null && sampledAt <= last.atMs) return@Runnable
+            val selection = dao.before("selection", sampledAt)
+            dao.insert(MeterJournalRow(atMs = sampledAt, kind = "observation", meter = selection?.meter ?: -1,
+                value = raw, generation = selection?.id ?: 0))
+        })
+        refresh(now)
+    }
+
+    /**
+     * A physical reconciliation updates only this meter. Keep an existing calendar anchor unless the owner
+     * supplies a replacement. If no calendar measurement exists and billing covers the month, the full
+     * billing amount is a conservative upper bound; it is not labelled measured calendar consumption.
+     */
+    @Synchronized fun reconcile(meter: Int, billingUsed: Long, billingStart: LocalDate,
+                                calendarUsed: Long?, now: Long = System.currentTimeMillis()) {
+        require(meter in 0..1 && billingUsed in 0..10_000_000)
+        val today = MeterAccounting.date(now)
+        val monthStart = today.withDayOfMonth(1)
+        require(billingStart in today.minusDays(90)..today) { "Enter the actual bill reading date" }
+        require(calendarUsed == null || calendarUsed in 0..10_000_000) { "Invalid calendar usage" }
+        require(calendarUsed == null || billingStart.isAfter(monthStart) || calendarUsed <= billingUsed) {
+            "Calendar usage cannot exceed billing usage when billing includes the entire month"
+        }
+        val database = db()
+        database.runInTransaction(Runnable {
+            val dao = database.meterJournal()
+            val last = dao.latest("observation") ?: error("Refresh the breaker first")
+            val selected = dao.latest("selection") ?: error("Confirm the active physical meter first")
+            require(selected.meter in 0..1 && last.generation == selected.id && MeterAccounting.isRecent(last.atMs, now)) {
+                "Confirm the physical meter and refresh the breaker before reconciling"
+            }
+            dao.insert(MeterJournalRow(atMs = now, kind = "bill", meter = meter, value = billingUsed, periodStart = billingStart.toString()))
+            if (calendarUsed != null) {
+                dao.insert(MeterJournalRow(atMs = now, kind = "plan", meter = meter, value = calendarUsed, periodStart = monthStart.toString()))
+            } else if (dao.latestFor("plan", meter) == null && !billingStart.isAfter(monthStart)) {
+                dao.insert(MeterJournalRow(atMs = now, kind = "plan", meter = meter, value = 0,
+                    periodStart = monthStart.toString(), uncertainty = billingUsed))
+            }
+        })
+        refresh(now)
+    }
+}

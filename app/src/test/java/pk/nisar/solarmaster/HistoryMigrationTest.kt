@@ -32,6 +32,24 @@ class HistoryMigrationTest {
         }
     }
 
+    @Test fun migrationToV3PreservesV2AndKeepsFullMeterJournal() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            val st = c.createStatement()
+            HistoryMigrations.V1_V2.forEach { st.execute(it) }
+            st.execute("INSERT INTO breaker(epochSec,quality,importRaw) VALUES (100,'FRESH',123)")
+            HistoryMigrations.V2_V3.forEach { st.execute(it) }
+            st.execute("INSERT INTO meter_journal(atMs,kind,meter,value,generation,periodStart,uncertainty) VALUES (1,'selection',0,0,0,'',0)")
+            c.autoCommit = false
+            c.prepareStatement("INSERT INTO meter_journal(atMs,kind,meter,value,generation,periodStart,uncertainty) VALUES (?,'observation',0,?,1,'',0)").use { ins ->
+                for (i in 1..7000) { ins.setInt(1,i+1); ins.setInt(2,i); ins.addBatch() }
+                ins.executeBatch()
+            }
+            c.commit()
+            st.executeQuery("SELECT COUNT(*) FROM meter_journal").use { rs -> assertTrue(rs.next()); assertEquals(7001, rs.getInt(1)) }
+            st.executeQuery("SELECT importRaw FROM breaker").use { rs -> assertTrue(rs.next()); assertEquals(123, rs.getInt(1)) }
+        }
+    }
+
     @Test fun sameMinuteIsStoredOnce() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
             val st = c.createStatement()
