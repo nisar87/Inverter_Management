@@ -40,6 +40,11 @@ jobs:
       - name: Unit tests
         shell: bash
         run: gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
+      - name: Show Room schema
+        if: always()
+        shell: bash
+        run: |
+          for f in app/schemas/*/*.json; do echo "=== $f"; grep -o '"createSql": "[^"]*"' "$f"; done
       - name: Build
         shell: bash
         run: gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log

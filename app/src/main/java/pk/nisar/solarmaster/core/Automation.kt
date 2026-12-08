@@ -78,7 +78,7 @@ object Automation {
             Store.quiet("auto_last_change", System.currentTimeMillis())
             // A failed read-back means "not confirmed", not "failed".
             var shown: String? = null
-            try { delay(4000); shown = SolarApi.settings().firstOrNull { it.key == t.key }?.value } catch (e: Exception) { }
+            shown = Commands.readBack(t.key, to)
             val ok = shown == to
             Commands.result(t.key, ok)
             ChangeLog.add(Change(System.currentTimeMillis(), t.key, setting.label + " (automation)", from, to, ok))

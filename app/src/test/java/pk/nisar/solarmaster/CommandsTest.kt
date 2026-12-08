@@ -17,9 +17,27 @@ class CommandsTest {
         assertNull(Commands.gate(Source.AUTOMATION, status(false, now - 60_000L), now))
     }
 
-    @Test fun manualWritesAreNotBlockedByData() {
-        assertNull(Commands.gate(Source.MANUAL, null, 1L))
-        assertNull(Commands.gate(Source.RESTORE, null, 1L))
+    @Test fun manualWritesNeedKnownDataOnlyForProtectiveSettings() {
+        assertNull(Commands.gate(Source.MANUAL, null, 1L, "output_source_priority", "SBU First"))
+        assertNotNull(Commands.gate(Source.MANUAL, null, 1L, "battery_cut-off_volt", "21.0"))
+        assertNotNull(Commands.gate(Source.MANUAL, status(true, 1L), 1L, "ac_charging_current", "10"))
+        assertNull(Commands.gate(Source.MANUAL, status(false, 1L), 1L, "ac_charging_current", "10"))
+    }
+
+    @Test fun manualValueMustBeOfferedAndInsideTheProfile() {
+        assertNotNull(Commands.gate(Source.MANUAL, null, 1L, "x", "9", listOf("1", "2")))
+        assertNull(Commands.gate(Source.MANUAL, null, 1L, "x", "2", listOf("1", "2")))
+        val p = SystemProfile()
+        assertNotNull(Commands.gate(Source.MANUAL, status(false, 1L), 1L, "ac_charging_current", (p.maxChgA + 10).toString(), emptyList(), p))
+    }
+
+    @Test fun unreadableReportTimeIsStaleAndMissingFieldsBlockAutomation() {
+        val unknownAge = Status(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, "", "", "", "", -1, 1L)
+        assertTrue(unknownAge.stale)
+        assertNotNull(Commands.gate(Source.AUTOMATION, unknownAge, 1L))
+        val missing = status(false, 1L).copy(missing = listOf("PV_Watt"))
+        assertNotNull(Commands.gate(Source.TUNER, missing, 1L))
     }
 
     @Test fun journalLineSurvivesStorage() {

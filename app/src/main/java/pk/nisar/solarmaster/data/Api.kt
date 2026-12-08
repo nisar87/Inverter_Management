@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import pk.nisar.solarmaster.core.RateWindow
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -41,6 +42,8 @@ object SolarApi {
         while (callLog.size > 50) callLog.removeFirst()
     }
 
+    @Volatile private var stampsLoaded = false
+
     val requestsLastMinute: Int
         @Synchronized get() {
             val now = System.currentTimeMillis()
@@ -54,9 +57,14 @@ object SolarApi {
         val paused = Store.l("paused_until", 0)
         if (now < paused) throw ApiException(-2, "API paused for safety until " +
                 java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(paused)))
+        if (!stampsLoaded && Store.ready) {
+            stampsLoaded = true
+            RateWindow.parse(Store.s("api_stamps", ""), now).forEach { if (it !in stamps) stamps.addLast(it) }
+        }
         while (stamps.isNotEmpty() && now - stamps.first() > 60_000) stamps.removeFirst()
         if (stamps.size >= MAX_PER_MIN) throw ApiException(-1, "Safety limit: too many requests, wait a minute")
         stamps.addLast(now)
+        if (Store.ready) Store.quiet("api_stamps", RateWindow.encode(stamps.toList()))
     }
 
     private fun exec(req: Request.Builder): JSONObject {
@@ -129,7 +137,8 @@ object SolarApi {
             chargeMode = d.str("Batt_Charg_Mode"),
             lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
             fetchedAt = System.currentTimeMillis(),
-            acKnown = d.str("AC_Volt").isNotBlank()
+            acKnown = d.str("AC_Volt").isNotBlank(),
+            missing = listOf("PV_Watt", "Batt_Status", "Batt_Charge_A", "Batt_Discharge_A").filter { d.str(it).isBlank() }
         )
     }
 

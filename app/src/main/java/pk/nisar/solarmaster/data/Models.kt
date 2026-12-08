@@ -11,10 +11,12 @@ data class Status(
     val mode: String, val error: String, val chargeMode: String,
     val lastUpdate: String, val updateAgeMin: Long, val fetchedAt: Long,
     /** false when the provider sent no grid voltage at all: then the grid state is not guessed from a missing 0. */
-    val acKnown: Boolean = true
+    val acKnown: Boolean = true,
+    /** Provider fields that were blank. Automatic actions are refused while any of these is missing. */
+    val missing: List<String> = emptyList()
 ) {
     /** The WiFi module has not reported for 5 minutes or more: everything shown is old. */
-    val stale: Boolean get() = updateAgeMin >= 5
+    val stale: Boolean get() = updateAgeMin < 0 || updateAgeMin >= 5
 
     /** Follows the inverter's own grid limits and its "AC Input Range" setting (see GridDetector). */
     val gridOn: Boolean get() = if (!acKnown) (!Store.ready || Store.b("grid_on", true)) else pk.nisar.solarmaster.core.GridDetector.isOn(

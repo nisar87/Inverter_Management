@@ -10,6 +10,9 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Insert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import pk.nisar.solarmaster.core.TelemetrySample
 import pk.nisar.solarmaster.data.DayUsage
 import java.util.concurrent.Executors
 
@@ -36,9 +39,89 @@ interface DayDao {
     fun count(): Int
 }
 
-@Database(entities = [DayRow::class], version = 1, exportSchema = false)
+/** One minute of inverter data. [minute] is the epoch minute, so the same minute can only be stored once. */
+@Entity(tableName = "telemetry")
+data class TelemetryRow(
+    @PrimaryKey val minute: Long, val source: String,
+    val acV: Double?, val acHz: Double?, val outV: Double?, val loadVA: Double?, val loadW: Double?, val loadPct: Double?,
+    val battV: Double?, val chargeA: Double?, val dischargeA: Double?, val reportedSoc: Double?,
+    val pvV: Double?, val pvW: Double?, val temps: String, val mode: String, val faultCode: String
+)
+
+/** One reading from the whole-house breaker. The counter is the raw integer in hundredths of a kWh. */
+@Entity(tableName = "breaker")
+data class BreakerRow(
+    @PrimaryKey val epochSec: Long, val importRaw: Long?, val closed: Boolean?, val watts: Double?, val volts: Double?,
+    val amps: Double?, val powerFactor: Double?, val faultBits: Long?, val prepaidDeci: Long?, val quality: String
+)
+
+/** What the controller would decide, and why. Written in simulation mode as well as in real operation. */
+@Entity(tableName = "decision")
+data class DecisionRow(
+    @PrimaryKey(autoGenerate = true) val id: Long, val time: Long, val intent: String, val action: String,
+    val reasons: String, val actuate: Boolean, val commissioning: String, val inputs: String
+)
+
+@Dao
+interface TelemetryDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insert(rows: List<TelemetryRow>): List<Long>
+
+    @Query("SELECT COUNT(*) FROM telemetry")
+    fun count(): Int
+
+    @Query("SELECT MIN(minute) FROM telemetry")
+    fun first(): Long?
+
+    @Query("SELECT MAX(minute) FROM telemetry")
+    fun last(): Long?
+
+    @Query("SELECT * FROM telemetry WHERE minute >= :from AND minute < :to ORDER BY minute")
+    fun range(from: Long, to: Long): List<TelemetryRow>
+}
+
+@Dao
+interface BreakerDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsert(row: BreakerRow)
+
+    @Query("SELECT * FROM breaker ORDER BY epochSec DESC LIMIT :n")
+    fun latest(n: Int): List<BreakerRow>
+
+    @Query("SELECT * FROM breaker WHERE epochSec >= :from ORDER BY epochSec")
+    fun since(from: Long): List<BreakerRow>
+}
+
+@Dao
+interface DecisionDao {
+    @Insert
+    fun add(row: DecisionRow)
+
+    @Query("SELECT * FROM decision ORDER BY time DESC LIMIT :n")
+    fun latest(n: Int): List<DecisionRow>
+
+    @Query("DELETE FROM decision WHERE time < :before")
+    fun prune(before: Long)
+}
+
+/** Version 1 to 2 only adds tables. Nothing existing is touched, so no data is lost on upgrade. */
+object HistoryMigrations {
+    val V1_V2 = listOf(
+        "CREATE TABLE IF NOT EXISTS `telemetry` (`minute` INTEGER NOT NULL, `source` TEXT NOT NULL, `acV` REAL, `acHz` REAL, `outV` REAL, `loadVA` REAL, `loadW` REAL, `loadPct` REAL, `battV` REAL, `chargeA` REAL, `dischargeA` REAL, `reportedSoc` REAL, `pvV` REAL, `pvW` REAL, `temps` TEXT NOT NULL, `mode` TEXT NOT NULL, `faultCode` TEXT NOT NULL, PRIMARY KEY(`minute`))",
+        "CREATE TABLE IF NOT EXISTS `breaker` (`epochSec` INTEGER NOT NULL, `importRaw` INTEGER, `closed` INTEGER, `watts` REAL, `volts` REAL, `amps` REAL, `powerFactor` REAL, `faultBits` INTEGER, `prepaidDeci` INTEGER, `quality` TEXT NOT NULL, PRIMARY KEY(`epochSec`))",
+        "CREATE TABLE IF NOT EXISTS `decision` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `time` INTEGER NOT NULL, `intent` TEXT NOT NULL, `action` TEXT NOT NULL, `reasons` TEXT NOT NULL, `actuate` INTEGER NOT NULL, `commissioning` TEXT NOT NULL, `inputs` TEXT NOT NULL)"
+    )
+    val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) { for (q in V1_V2) db.execSQL(q) }
+    }
+}
+
+@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class], version = 2, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun days(): DayDao
+    abstract fun telemetry(): TelemetryDao
+    abstract fun breaker(): BreakerDao
+    abstract fun decisions(): DecisionDao
 }
 
 /**
@@ -49,7 +132,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").fallbackToDestructiveMigration().build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2).build()
     }
 
     /** Saves in the background so callers are never slowed down. */
@@ -61,4 +144,33 @@ object History {
 
     /** Must be called off the main thread. */
     fun all(): List<DayUsage> = try { db?.days()?.all()?.map { it.toUsage() } ?: emptyList() } catch (e: Exception) { emptyList() }
+
+    private val zone = java.time.ZoneId.of("Asia/Karachi")
+    fun minuteOf(t: java.time.LocalDateTime): Long = t.atZone(zone).toEpochSecond() / 60
+
+    fun toRow(s: TelemetrySample, source: String) = TelemetryRow(minuteOf(s.time), source, s.acV, s.acHz, s.outV, s.loadVA, s.loadW, s.loadPct,
+        s.battV, s.chargeA, s.dischargeA, s.reportedSoc, s.pvV, s.pvW, s.temps, s.mode, s.faultCode)
+
+    /** Result of storing samples: how many were new and how many were already there. Run off the main thread. */
+    data class Stored(val added: Int, val alreadyThere: Int)
+
+    fun storeSamples(list: List<TelemetrySample>, source: String): Stored {
+        val d = db ?: return Stored(0, list.size)
+        var added = 0
+        try {
+            for (chunk in list.chunked(1000)) added += d.telemetry().insert(chunk.map { toRow(it, source) }).count { it != -1L }
+        } catch (e: Exception) { }
+        return Stored(added, list.size - added)
+    }
+
+    fun telemetryCount(): Int = try { db?.telemetry()?.count() ?: 0 } catch (e: Exception) { 0 }
+    fun telemetrySpan(): Pair<Long, Long>? = try { val d = db?.telemetry(); val a = d?.first(); val b = d?.last(); if (a != null && b != null) a to b else null } catch (e: Exception) { null }
+
+    fun saveBreaker(row: BreakerRow) { val d = db ?: return; io.execute { try { d.breaker().upsert(row) } catch (e: Exception) { } } }
+    fun addDecision(row: DecisionRow) {
+        val d = db ?: return
+        io.execute { try { d.decisions().add(row); d.decisions().prune(row.time - 30L * 86_400_000L) } catch (e: Exception) { } }
+    }
+    fun decisions(n: Int): List<DecisionRow> = try { db?.decisions()?.latest(n) ?: emptyList() } catch (e: Exception) { emptyList() }
+    fun breakerLatest(n: Int): List<BreakerRow> = try { db?.breaker()?.latest(n) ?: emptyList() } catch (e: Exception) { emptyList() }
 }
