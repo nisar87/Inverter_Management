@@ -121,7 +121,7 @@ object SolarApi {
         val measuredLoad = observation.watts(d.str("Output_Load_W"))
         if (measuredV == null || measuredLoad == null)
             throw ApiException(200, "The provider's reply has invalid battery voltage or load")
-        val temps = nums(d.str("Inv_Temp"))
+        val temps = pk.nisar.solarmaster.core.EquipmentCare.temperatures(d.str("Inv_Temp"))
         val upd = d.str("Last_Update")
         val observedChargeA = pk.nisar.solarmaster.core.VendorObservation.chargeAmps(d.str("Batt_Charge_A"))
         val measuredDischarge = observation.chargeAmps(d.str("Batt_Discharge_A"))
@@ -152,7 +152,7 @@ object SolarApi {
                 "Batt_Discharge_A".takeIf { measuredDischarge == null }),
             observedChargeA = observedChargeA, observedDischargeA = measuredDischarge,
             observedBattV = measuredV, observedSoc = measuredSoc, observedPvW = measuredPv,
-            observedLoadW = measuredLoad
+            observedLoadW = measuredLoad, observedTempsC = temps
         )
     }
 
