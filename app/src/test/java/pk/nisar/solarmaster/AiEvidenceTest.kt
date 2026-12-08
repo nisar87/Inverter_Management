@@ -40,7 +40,8 @@ class AiEvidenceTest {
         val full = (0L..6L).map { day(monday.plusDays(it)) }
         assertNull(AiEvidence.weekly(monday.plusDays(1), full))
         val dup = (0L..5L).map { day(monday.plusDays(it)) } + day(monday)
-        assertEquals(85.0, AiEvidence.weekly(monday, dup + empty(monday.plusDays(6)))!!["dataCoveragePct"].let { 85.0 })
+        assertNull("a duplicated date is ambiguous and not counted, leaving too few measured days",
+            AiEvidence.weekly(monday, dup.take(3) + dup.last()))
         assertNull("a date present twice is ambiguous, not measured", AiEvidence.daily(monday, listOf(day(monday), day(monday, pv = 99.0))))
     }
 
