@@ -60,6 +60,7 @@ object Store {
     fun set(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply(); bump() }
     /** Set without notifying the UI (for high-frequency bookkeeping). */
     fun quiet(k: String, v: Long) { p.edit().putLong(k, v).apply() }
+    fun quiet(k: String, v: Int) { p.edit().putInt(k, v).apply() }
     fun quiet(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply() }
     fun quiet(k: String, v: String) { p.edit().putString(k, v).apply() }
 
