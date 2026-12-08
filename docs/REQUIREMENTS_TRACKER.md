@@ -63,6 +63,7 @@ Handover checkpoint 3283590 passed run 48156286689. The branch then advanced (74
 - ee74a97 (run 48165695871): `build` passed with the new `MeterOutlookTest`; `android-device` failed only because Maven Central returned HTTP 429 while resolving test dependencies (not a code failure; no test ran).
 - 83d4df8 (run 48166775481) and 29ad64b (run 48167824525): both jobs passed (AI advisor and ledger, authority core, tracker).
 - 1f97a7d (run 48168714737): both jobs passed with the sustained-deficit policy change and its new unit tests.
+- d4d639b (run 48169588237): `build` passed; the emulator test failed intermittently because the "1750 W" node was absent (the screen showed its unavailable state). The screen read the wall clock and `Store.loadGeneration()` independently of the test. 2434d09 (run 48170751813) makes both injectable (production defaults unchanged) and the test uses fixed values; both jobs passed. One green run does not prove the intermittency is gone; watch later runs.
 - Node tests (`server.test.js`, `ai.test.js`, `authority.test.js`) were also run locally on Node 22: 36 passed, including the authority HTTP routes.
 - Later commits: check the commit-specific Actions run; do not infer status from this file.
 
