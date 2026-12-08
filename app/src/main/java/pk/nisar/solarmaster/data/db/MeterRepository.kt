@@ -90,11 +90,15 @@ object MeterRepository {
     }
 
     /** Ingest only a counter explicitly observed in the current refresh response. */
-    @Synchronized fun observe(raw: Long, sampledAt: Long, now: Long = System.currentTimeMillis()) {
-        require(raw >= 0 && sampledAt in 1..now)
+    @Synchronized fun observe(raw: Long, sampledAt: Long, deviceId: String, now: Long = System.currentTimeMillis()) {
+        require(raw >= 0 && sampledAt in 1..now && deviceId.isNotBlank())
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256").digest(deviceId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
         val database = db()
         database.runInTransaction(Runnable {
             val dao = database.meterJournal()
+            val source = dao.latest("source")
+            require(source == null || source.periodStart == fingerprint) { "Breaker identity changed; reconcile equipment before resuming" }
+            if (source == null) dao.insert(MeterJournalRow(atMs = sampledAt, kind = "source", meter = -1, value = 0, periodStart = fingerprint))
             val last = dao.latest("observation")
             if (last != null && sampledAt <= last.atMs) return@Runnable
             val selection = dao.before("selection", sampledAt)

@@ -18,7 +18,12 @@ data class BreakerReading(
  * and DPS 19 is ignored; a generic scanner labelled the unit "Off" while DPS 16 was true.
  */
 object TuyaDecode {
-    private fun long(m: Map<String, Any?>, k: String): Long? = when (val v = m[k]) { is Number -> v.toLong(); is String -> v.toLongOrNull(); else -> null }
+    private fun long(m: Map<String, Any?>, k: String): Long? = when (val v = m[k]) {
+        is Byte, is Short, is Int, is Long -> (v as Number).toLong()
+        is Float, is Double -> (v as Number).toDouble().takeIf { it.isFinite() && it >= 0 && it < Long.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toLong()
+        is String -> v.toLongOrNull()
+        else -> null
+    }?.takeIf { it >= 0 }
     private fun bool(m: Map<String, Any?>, k: String): Boolean? = m[k] as? Boolean
 
     fun decode(dps: Map<String, Any?>): BreakerReading {
@@ -43,10 +48,12 @@ object TuyaDecode {
      * legitimate, so they are reported as UNCHANGED rather than as an error.
      */
     fun freshness(prev: BreakerReading?, now: BreakerReading, refreshAnswered: Boolean, ageMs: Long, maxAgeMs: Long = 120_000): Freshness {
-        if (ageMs > maxAgeMs) return Freshness.STALE
-        if (prev == null) return if (refreshAnswered) Freshness.FRESH else Freshness.UNKNOWN
+        if (ageMs !in 0..maxAgeMs) return Freshness.STALE
+        if (!refreshAnswered) return if (prev == null) Freshness.UNKNOWN else Freshness.STALE
+        if (now.importRaw == null && now.closed == null && now.watts == null) return Freshness.UNKNOWN
+        if (prev == null) return Freshness.FRESH
         val moved = prev.importRaw != now.importRaw || prev.watts != now.watts || prev.amps != now.amps || prev.volts != now.volts
-        return when { moved -> Freshness.FRESH; refreshAnswered -> Freshness.UNCHANGED; else -> Freshness.STALE }
+        return if (moved) Freshness.FRESH else Freshness.UNCHANGED
     }
 
     /** Whole-house import between two counter values, in hundredths of kWh. Null for a reset, rollover or missing value. */

@@ -25,43 +25,49 @@ data class BreakerState(val reading: BreakerReading?, val readAt: Long, val fres
 object TuyaMonitor {
     val state = MutableStateFlow(BreakerState(null, 0, TuyaDecode.Freshness.UNKNOWN, null))
     private val mutex = Mutex()
-    private var lastDps: Map<String, Any?> = emptyMap()
     private var prev: BreakerReading? = null
     private var fails = 0
     @Volatile private var lastPoll = 0L
     private var lastScan = 0L
-    private var lastLedgerMs = 0L
 
     val configured: Boolean get() = Store.ready && Store.b("tuya_on", false) && Store.tuyaId.isNotEmpty() && Store.tuyaKey.length == 16 && Store.s("tuya_ip", "").isNotEmpty()
 
     suspend fun poll(ctx: android.content.Context, force: Boolean = false) = withContext(Dispatchers.IO) {
-        if (!configured) return@withContext
+        if (!configured) {
+            state.value = BreakerState(null, 0, TuyaDecode.Freshness.UNKNOWN, "Breaker not configured")
+            return@withContext
+        }
         mutex.withLock {
             val now = System.currentTimeMillis()
-            if (!force && now - lastPoll < 55_000L) return@withLock
+            if (!force && now - lastPoll in 0..54_999L) return@withLock
             lastPoll = now
             try {
                 var answered = false
+                val deviceId = Store.tuyaId
+                val localKey = Store.tuyaKey
                 val dps = TuyaSocket(Store.s("tuya_ip", "")).use { sock ->
-                    val s = TuyaSession(sock, Store.tuyaId, Store.tuyaKey)
+                    val s = TuyaSession(sock, deviceId, localKey)
                     s.connect()
                     answered = try { s.refresh() } catch (e: Exception) { false }
                     delay(1500)
                     s.query()
                 }
-                lastDps = TuyaDecode.merge(lastDps, dps)
-                val r = TuyaDecode.decode(lastDps)
-                val fresh = TuyaDecode.freshness(prev, r, answered, 0)
+                val received = System.currentTimeMillis()
+                if (deviceId != Store.tuyaId || localKey != Store.tuyaKey || !configured) {
+                    state.value = BreakerState(null, 0, TuyaDecode.Freshness.UNKNOWN, "Breaker configuration changed")
+                    return@withLock
+                }
+                // A partial reply must not refresh previously cached data points.
+                val r = TuyaDecode.decode(dps)
+                val fresh = TuyaDecode.freshness(prev, r, answered, received - now)
                 prev = r; fails = 0
-                state.value = BreakerState(r, now, fresh, null)
-                History.saveBreaker(BreakerRow(now / 1000, r.importRaw, r.closed, r.watts, r.volts, r.amps, r.powerFactor, r.faultBits,
+                state.value = BreakerState(r, received, fresh, null)
+                History.saveBreaker(BreakerRow(received / 1000, r.importRaw, r.closed, r.watts, r.volts, r.amps, r.powerFactor, r.faultBits,
                     r.prepaidKwh?.let { Math.round(it * 10) }, fresh.name))
                 val raw = r.importRaw
-                if (raw != null && fresh != TuyaDecode.Freshness.STALE) {
-                    val meter = MeterEngine.activeMeter()
-                    val before = Store.s("ledger_log", "")
-                    val after = LedgerLog.append(before, LedgerEvent(raw, meter, LocalDate.now()), now, lastLedgerMs)
-                    if (after != before) { Store.quiet("ledger_log", after); lastLedgerMs = now }
+                if (raw != null && answered && fresh in setOf(TuyaDecode.Freshness.FRESH, TuyaDecode.Freshness.UNCHANGED)) {
+                    // Use the start of the transaction as the conservative observation time.
+                    pk.nisar.solarmaster.data.db.MeterRepository.observe(raw, now, deviceId)
                 }
             } catch (e: Exception) {
                 fails++

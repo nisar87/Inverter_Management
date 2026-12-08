@@ -55,6 +55,14 @@ class EnergyDecisionEngineTest {
         assertEquals("BREAKER_STATE_UNKNOWN", run(snap(closed = null)).reasons.first())
     }
 
+    @Test fun invalidNumericsAndFutureTimestampsDoNotPermitSwitching() {
+        assertEquals(Action.HOLD, run(snap(inv = -1)).action)
+        assertEquals(Action.HOLD, run(snap(tuya = -1)).action)
+        assertEquals(Action.HOLD, run(snap(reserve = Double.NaN)).action)
+        assertEquals(Action.HOLD, run(snap(solar = Double.POSITIVE_INFINITY)).action)
+        assertEquals(Action.HOLD, run(snap(ext = Double.NaN)).action)
+    }
+
     @Test fun tripOrFaultNeverRecloses() {
         for (i in Intent.values()) assertEquals(Action.ALERT_ONLY, run(snap(closed = false, fault = true), i).action)
     }

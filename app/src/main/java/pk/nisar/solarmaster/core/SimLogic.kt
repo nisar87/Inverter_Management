@@ -30,8 +30,12 @@ object Reasons {
 /** Tracks how long solar has stayed at or above a level, from the times it was sampled. */
 class SolarBand(private val level: Double) {
     private var since: Long? = null
+    private var last: Long? = null
     fun update(nowMs: Long, solarW: Double?): Int {
-        if (solarW == null || solarW < level) { since = null; return 0 }
+        val previous = last
+        last = nowMs
+        if (previous != null && (nowMs < previous || nowMs - previous > 180_000)) since = null
+        if (solarW == null || !solarW.isFinite() || solarW < level) { since = null; return 0 }
         val s = since ?: nowMs.also { since = it }
         return ((nowMs - s) / 60_000L).toInt()
     }

@@ -29,12 +29,17 @@ object Engine {
 
     /** One check at a time. A second caller that arrives within 20 seconds gets the result just fetched. */
     suspend fun pollStatus(ctx: Context): Status? = withContext(Dispatchers.IO) {
-        if (Store.apiKey.isEmpty()) return@withContext null
         statusMutex.withLock {
             val cached = status.value
-            if (cached != null && System.currentTimeMillis() - lastPoll < 20_000L) return@withLock cached
-            lastPoll = System.currentTimeMillis()
-            pollOnce(ctx)
+            val now = System.currentTimeMillis()
+            if (now - lastPoll in 0..19_999L) return@withLock cached
+            lastPoll = now
+            // Observe the LAN breaker independently of vendor cloud availability.
+            try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
+            val s = if (Store.apiKey.isNotEmpty()) pollOnce(ctx) else null
+            pk.nisar.solarmaster.data.db.MeterRepository.refresh()
+            try { SimController.evaluate() } catch (e: Exception) { }
+            s
         }
     }
 
@@ -47,8 +52,6 @@ object Engine {
             StatusWidget.refresh(ctx, s)
             try { pk.nisar.solarmaster.core.Automation.run(ctx, s) } catch (e: Exception) { }
             try { pk.nisar.solarmaster.data.db.History.saveLive(s) } catch (e: Exception) { }
-            try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
-            try { SimController.evaluate() } catch (e: Exception) { }
             s
         } catch (e: Exception) {
             error.value = e.message ?: "Connection problem"
@@ -103,7 +106,7 @@ object Engine {
     }
 
     fun startService(ctx: Context) {
-        if (!Store.liveEnabled || Store.apiKey.isEmpty()) return
+        if (!Store.liveEnabled || (Store.apiKey.isEmpty() && !TuyaMonitor.configured)) return
         try { ctx.startForegroundService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { }
     }
 

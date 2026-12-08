@@ -23,9 +23,10 @@ class SimLogicTest {
 
     @Test fun solarBandCountsMinutesAndResets() {
         val b = SolarBand(500.0)
-        assertEquals(0, b.update(0, 600.0)); assertEquals(5, b.update(5 * 60_000L, 700.0))
-        assertEquals(0, b.update(6 * 60_000L, 300.0)); assertEquals(0, b.update(7 * 60_000L, null))
-        assertEquals(0, b.update(8 * 60_000L, 600.0)); assertEquals(12, b.update(20 * 60_000L, 600.0))
+        assertEquals(0, b.update(0, 600.0)); assertEquals(2, b.update(2 * 60_000L, 700.0))
+        assertEquals(0, b.update(3 * 60_000L, 300.0)); assertEquals(0, b.update(4 * 60_000L, null))
+        assertEquals(0, b.update(5 * 60_000L, 600.0)); assertEquals(2, b.update(7 * 60_000L, 600.0))
+        assertEquals(0, b.update(20 * 60_000L, 600.0)); assertEquals(0, b.update(21 * 60_000L, Double.NaN))
     }
 
     @Test fun ledgerLogSkipsUnchangedAndSurvivesStorage() {

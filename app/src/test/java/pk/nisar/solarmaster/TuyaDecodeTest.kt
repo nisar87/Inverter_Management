@@ -57,6 +57,15 @@ class TuyaDecodeTest {
         assertEquals(Freshness.UNKNOWN, TuyaDecode.freshness(null, ra, false, 0))
     }
 
+    @Test fun invalidCountersAndUnacknowledgedRefreshAreNotTrustworthy() {
+        for (value in listOf(-1, 1.5, Double.NaN, Double.POSITIVE_INFINITY, "-1", "bad")) {
+            assertNull(TuyaDecode.decode(mapOf("1" to value)).importRaw)
+        }
+        assertEquals(Freshness.STALE, TuyaDecode.freshness(TuyaDecode.decode(a), TuyaDecode.decode(b), false, 1000))
+        assertEquals(Freshness.STALE, TuyaDecode.freshness(null, TuyaDecode.decode(a), true, -1))
+        assertEquals(Freshness.UNKNOWN, TuyaDecode.freshness(null, TuyaDecode.decode(emptyMap()), true, 0))
+    }
+
     @Test fun observationModeCanOnlyTriggerARefresh() {
         assertTrue(TuyaDecode.observationWriteAllowed("106", true))
         assertFalse(TuyaDecode.observationWriteAllowed("106", false))

@@ -34,7 +34,10 @@ object SimController {
         val st = Engine.status.value
         val b = TuyaMonitor.state.value
         val r = b.reading
-        val closed = if (b.freshness == TuyaDecode.Freshness.STALE || b.freshness == TuyaDecode.Freshness.UNKNOWN) null else r?.closed
+        val breakerKnown = b.freshness in setOf(TuyaDecode.Freshness.FRESH, TuyaDecode.Freshness.UNCHANGED) &&
+            b.readAt in 1..now && now - b.readAt <= 180_000 && r?.faultBits != null &&
+            r.prepaidOn != null && (r.prepaidOn == false || r.prepaidKwh != null)
+        val closed = if (breakerKnown) r?.closed else null
         if (closed != null && lastClosed != null && closed != lastClosed) {
             Store.quiet("breaker_changed_ms", now)
             Store.quiet("breaker_changes", (Store.s("breaker_changes", "").split(",").mapNotNull { it.toLongOrNull() }.filter { now - it < 3_600_000L } + now).joinToString(","))
@@ -42,18 +45,18 @@ object SimController {
         if (closed != null) lastClosed = closed
         val sinceSwitch = Store.l("breaker_changed_ms", 0).takeIf { it > 0 }?.let { ((now - it) / 60_000L).toInt() }
         val perHour = Store.s("breaker_changes", "").split(",").count { (it.toLongOrNull() ?: 0) > now - 3_600_000L }
-        val meter = MeterEngine.activeMeter()
-        val view = meterView(meter)
-        val ageSec = st?.let { if (it.updateAgeMin < 0 || it.missing.isNotEmpty()) null else it.updateAgeMin * 60 }
-        val tuyaAge = if (r == null) null else (now - b.readAt) / 1000
-        val sustained = band.update(now, st?.pvWatt)
+        val meterState = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val remaining = meterState.active?.let { meterState.current(it, now) }
+        val ageSec = st?.let { if (it.updateAgeMin !in 0..1440 || it.missing.isNotEmpty() || it.fetchedAt !in 1..now) null else it.updateAgeMin * 60 + (now - it.fetchedAt) / 1000 }
+        val tuyaAge = if (!breakerKnown) null else (now - b.readAt) / 1000
+        val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 })
         val snap = Snapshot(
             inverterAgeSec = ageSec, tuyaAgeSec = tuyaAge, breakerClosed = closed,
             solarW = st?.pvWatt, loadW = st?.loadW,
             reservePct = st?.battPct,                 // the inverter's own percentage until the current-based estimate is wired in
             externalLoadW = null,                      // whether the inverter's AC power matches the breaker's power is not verified, so it stays unknown
-            remainingHundredths = view.remainingHundredths, baselineKnown = view.baselineKnown,
-            faultOrTrip = (r?.faultBits ?: 0L) != 0L, prepaidLow = (r?.prepaidKwh ?: 100.0) < 10.0,
+            remainingHundredths = remaining, baselineKnown = remaining != null,
+            faultOrTrip = (r?.faultBits ?: 0L) != 0L, prepaidLow = r?.prepaidOn == true && (r.prepaidKwh ?: 0.0) < 10.0,
             solarSustainedMin = sustained, minutesSinceSwitch = sinceSwitch, transitionsLastHour = perHour,
             commissioning = Commissioning.SIMULATION
         )
