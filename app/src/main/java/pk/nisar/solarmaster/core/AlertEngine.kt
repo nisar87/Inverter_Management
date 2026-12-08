@@ -149,6 +149,7 @@ object AlertEngine {
             fire(ctx, "pv_volt_crit", "Solar voltage CRITICAL: ${s.pvVolt.toInt()} V", "Within a few volts of the 500 V limit. Above it the inverter can be damaged. If this repeats, one panel should come out of the string.")
 
         PvMax.record(s.pvVolt)
+        DayStats.record(s)
 
         if (edge("pv_power", s.pvWatt >= thr("pv_power")) > 0)
             fire(ctx, "pv_power", "Solar power high: ${s.pvWatt.toInt()} W", "Solar input is close to the inverter's limit.")
@@ -198,6 +199,7 @@ object AlertEngine {
 
     /** New (non grid-fail) entries in the provider's fault report. */
     fun checkFaults(ctx: Context, faults: List<Fault>) {
+        FaultLog.add(faults)
         val seen = Store.setOf("faults_seen")
         val first = !Store.b("faults_init", false)
         val fresh = faults.filter { !it.isGridFail && it.key !in seen }
@@ -218,7 +220,7 @@ object FaultInfo {
         "01" to "Fan is locked while the inverter is off. Check that the fan can spin.",
         "02" to "Over temperature. Improve ventilation and reduce load.",
         "03" to "Battery voltage is too high. Check charger settings.",
-        "04" to "Battery low. The battery was drained to the low-voltage level; the inverter may shut the output down. Raise \"Back To Grid Volt\" or reduce night load.",
+        "04" to "Battery low. The battery was drained to the low-voltage level; the inverter may shut the output down. Reduce night load, or raise the battery cut-off voltage so the battery stops earlier.",
         "05" to "Output short circuit or over temperature inside. Check the house wiring and appliances.",
         "06" to "Output voltage too high.",
         "07" to "Overload time-out. The load stayed above capacity for too long; reduce the load.",

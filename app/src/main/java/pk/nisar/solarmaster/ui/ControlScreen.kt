@@ -17,6 +17,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.Advice
+import pk.nisar.solarmaster.core.AdviceInput
+import pk.nisar.solarmaster.core.DayStats
+import pk.nisar.solarmaster.core.FaultLog
+import pk.nisar.solarmaster.core.SystemProfile
 import pk.nisar.solarmaster.core.Advisor
 import pk.nisar.solarmaster.core.Biometric
 import pk.nisar.solarmaster.core.Change
@@ -123,7 +127,11 @@ fun ControlScreen(v: Int) {
         return ok
     }
 
-    val advice = remember(settings, faults, v) { Advisor.advise(settings, faults, Store.daysSnapshot(), Store.capacityW) }
+    val advice = remember(settings, faults, v) {
+        val m = pk.nisar.solarmaster.core.MeterEngine.activeMeter()
+        val over = try { pk.nisar.solarmaster.core.MeterEngine.forecast(m).let { it.crossDate != null } } catch (e: Exception) { null }
+        Advisor.advise(AdviceInput(settings, SystemProfile.current(), DayStats.all(), FaultLog.all(), java.time.LocalDate.now().toString(), over))
+    }
 
     Screen("Control", "Change inverter settings from here", action = { Pill(if (busy) "…" else "↻ Refresh", C.dim) { if (!busy) reload++ } }) {
         msg?.let {
@@ -136,19 +144,22 @@ fun ControlScreen(v: Int) {
             return@Screen
         }
 
-        Section("Advisor")
+        Section(Advisor.headline(advice))
         advice.forEach { a ->
-            GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp), glow = if (a.key != null) C.solar else C.batt) {
+            GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp), glow = if (a.info) C.dim else C.solar) {
                 Text(a.title, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Text(a.text, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                Text(if (a.advised != null) "${a.current}  →  ${a.advised}" else a.current, color = if (a.advised != null) C.batt else C.dim, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.padding(top = 4.dp))
+                Text(a.reason, color = C.text, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                if (a.data.isNotBlank()) Text(a.data, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                if (a.cost.isNotBlank()) Text(a.cost, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
                 val s = settings.firstOrNull { it.key == a.key }
-                if (s != null && a.value != null) {
+                if (s != null && a.advised != null && a.oneTap) {
                     Spacer(Modifier.height(8.dp))
-                    Pill("Set ${s.label} to ${a.value}", C.solar) { request(s, a.value) }
+                    Pill("Review", C.solar) { request(s, a.advised) }
                 }
             }
         }
-        Text("Suggestions are general guidance. Check your battery maker's values before changing charge voltages.",
+        Text("These are suggestions. For charging voltages, follow your battery maker.",
             color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(4.dp))
 
         Section("Profiles")

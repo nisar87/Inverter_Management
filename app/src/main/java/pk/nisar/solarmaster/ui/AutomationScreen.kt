@@ -31,7 +31,7 @@ fun AutomationScreen(v: Int, onBack: () -> Unit) {
             Section("Templates")
             GCard(Modifier.fillMaxWidth()) {
                 AutoLogic.templates.forEach { t ->
-                    SwitchItem(t.title, t.desc, Automation.templateOn(t.id)) { Store.set("auto_t_${t.id}", it); tick++ }
+                    SwitchItem(t.title, t.desc, Automation.templateOn(t.id)) { on -> if (on) gate(true) { Store.set("auto_t_${t.id}", true); tick++ } else { Store.set("auto_t_${t.id}", false); tick++ } }
                 }
                 Text("Charge voltages and battery cut-offs are never changed automatically.", color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             }

@@ -48,9 +48,9 @@ object Automation {
             if (!AutoLogic.mayAct(t, st, saved != null)) continue
             val now = System.currentTimeMillis()
             if (!dryRun && !AutoLogic.allowed(now, changesToday(), Store.l("auto_last_change", 0), maxPerDay, minGapMin)) continue
-            // Reading the current value costs one request. Once a template has been applied (or in dry run)
-            // it is looked at again only every 30 minutes instead of every minute.
-            if ((saved != null || dryRun) && now - Store.l("auto_checked_${t.id}", 0) < 30 * 60_000L) continue
+            // Reading the current value costs one request. Whenever a rule's trigger holds, the settings are read
+            // at most once every 30 minutes, whether or not the inverter already has the target value.
+            if (now - Store.l("auto_checked_${t.id}", 0) < 30 * 60_000L) continue
             Store.quiet("auto_checked_${t.id}", now)
             val settings = try { SolarApi.settings() } catch (e: Exception) { return }
             val setting = settings.firstOrNull { it.key == t.key } ?: continue

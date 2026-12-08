@@ -24,7 +24,9 @@ data class SystemProfile(
     val pvMaxW: Double = 4000.0, val pvMinV: Double = 120.0, val pvMaxV: Double = 450.0, val pvOcV: Double = 500.0,
     val maxChgA: Double = 80.0, val cutoffMinV: Double = 21.0, val cutoffMaxV: Double = 24.0,
     val warnLowV: Double = 22.0, val warnHighLoadV: Double = 21.0, val highCutV: Double = 33.0,
-    val grid: GridLimits = GridLimits()
+    val grid: GridLimits = GridLimits(),
+    /** "health" = battery health first (default); "units" = fewest grid units first. */
+    val goal: String = "health"
 ) {
     val bankV: Double get() = battV * series
     val bankWh: Double get() = bankV * capAh
@@ -57,7 +59,8 @@ data class SystemProfile(
                 maxChgA = f("max_chg", d.maxChgA, get), cutoffMinV = f("cut_min", d.cutoffMinV, get), cutoffMaxV = f("cut_max", d.cutoffMaxV, get),
                 warnLowV = f("warn_low", d.warnLowV, get), warnHighLoadV = f("warn_hi", d.warnHighLoadV, get), highCutV = f("high_cut", d.highCutV, get),
                 grid = GridLimits(f("g_ups_low", 170.0, get), f("g_ups_back", 180.0, get), f("g_app_low", 90.0, get), f("g_app_back", 100.0, get),
-                    f("g_high_off", 280.0, get), f("g_high_back", 270.0, get))
+                    f("g_high_off", 280.0, get), f("g_high_back", 270.0, get)),
+                goal = gets("sp_goal", d.goal)
             )
         }
 

@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pk.nisar.solarmaster.core.Advisor
+import pk.nisar.solarmaster.core.AdviceInput
+import pk.nisar.solarmaster.core.SystemProfile
 import pk.nisar.solarmaster.core.Change
 import pk.nisar.solarmaster.core.ChangeLog
 import pk.nisar.solarmaster.core.PinGuard
@@ -55,8 +57,8 @@ class M3Test {
 
     @Test fun advisorSuggestsOverloadBypassWithoutHighPeak() {
         val s = listOf(Setting("overload_bypass", "Overload bypass", "Disable", listOf("Enable", "Disable")))
-        val a = Advisor.advise(s, emptyList(), emptyList(), 3200f)
-        assertTrue(a.any { it.key == "overload_bypass" && it.value == "Enable" })
+        val a = Advisor.advise(AdviceInput(s, SystemProfile(), emptyList(), emptyList(), "2026-12-08"))
+        assertTrue(a.any { it.key == "overload_bypass" && it.advised == "Enable" })
     }
 
     @Test fun profilesLeaveChargingVoltagesOutUnlessAsked() {
