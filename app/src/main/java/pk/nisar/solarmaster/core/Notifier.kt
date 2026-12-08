@@ -40,6 +40,7 @@ object Notifier {
         ctx: Context, id: Int, channel: String, rule: String, title: String, text: String,
         actionLabel: String? = null, action: PendingIntent? = null, log: Boolean = true
     ) {
+        if (Snooze.isSnoozed(rule)) return
         if (log) Store.addAlert(AlertEntry(System.currentTimeMillis(), rule, title, text))
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat)
@@ -49,6 +50,12 @@ object Notifier {
             .setWhen(System.currentTimeMillis()).setShowWhen(true)
         if (actionLabel != null && action != null)
             b.addAction(Notification.Action.Builder(null, actionLabel, action).build())
+        if (channel == CH_ALERT && actionLabel == null) {
+            val sn = PendingIntent.getBroadcast(ctx, id, Intent(ctx, pk.nisar.solarmaster.service.ActionReceiver::class.java)
+                .setAction(pk.nisar.solarmaster.service.ActionReceiver.SNOOZE).putExtra("rule", rule).putExtra("nid", id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(null, "Snooze 1 h", sn).build())
+        }
         try { nm(ctx).notify(id, b.build()) } catch (e: Exception) { }
     }
 

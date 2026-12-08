@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import pk.nisar.solarmaster.core.MeterEngine
+import pk.nisar.solarmaster.core.Snooze
 import pk.nisar.solarmaster.core.Notifier
 import pk.nisar.solarmaster.data.Store
 
@@ -31,9 +32,18 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 class ActionReceiver : BroadcastReceiver() {
-    companion object { const val METER_CHANGED = "pk.nisar.solarmaster.METER_CHANGED" }
+    companion object {
+        const val METER_CHANGED = "pk.nisar.solarmaster.METER_CHANGED"
+        const val SNOOZE = "pk.nisar.solarmaster.SNOOZE"
+    }
     override fun onReceive(ctx: Context, intent: Intent) {
         Store.init(ctx)
+        if (intent.action == SNOOZE) {
+            val rule = intent.getStringExtra("rule") ?: return
+            Snooze.start(rule, 60)
+            Notifier.cancel(ctx, intent.getIntExtra("nid", 0))
+            return
+        }
         if (intent.action == METER_CHANGED) {
             MeterEngine.confirmSwitch(MeterEngine.scheduledMeter(java.time.LocalDate.now()))
             Notifier.cancel(ctx, Notifier.ID_METER_CHANGE)

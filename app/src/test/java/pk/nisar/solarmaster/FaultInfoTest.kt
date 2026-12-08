@@ -16,4 +16,9 @@ class FaultInfoTest {
         assertTrue(FaultInfo.explain("Error (04): Battery Low").startsWith("Battery low"))
         assertTrue(FaultInfo.explain("Something else").contains("inverter display"))
     }
+
+    @Test fun warningTableHasOverloadAndDerating() {
+        val w = FaultInfo.warnings.toMap()
+        assertTrue(w.containsKey("07")); assertTrue(w.containsKey("10")); assertTrue(w.containsKey("E9"))
+    }
 }

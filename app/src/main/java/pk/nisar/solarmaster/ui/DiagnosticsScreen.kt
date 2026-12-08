@@ -32,6 +32,19 @@ fun DiagnosticsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Last settings sync", hms(Store.l("last_settings_sync", 0)))
             RowItem("Inverter input range", if (Store.b("ac_appliance", false)) "Appliance" else "UPS", "Decides where grid loss is detected")
         }
+        Section("Silenced alerts")
+        GCard(Modifier.fillMaxWidth()) {
+            val now = System.currentTimeMillis()
+            val on = pk.nisar.solarmaster.core.AlertEngine.rules.filter { pk.nisar.solarmaster.core.Snooze.isSnoozed(it.id, now) }
+            if (on.isEmpty()) Text("None. Tap \"Snooze 1 h\" on an alert to silence it for an hour.", color = C.dim, fontSize = 13.sp)
+            on.forEach { r ->
+                RowItem(r.title, "Until " + hms(pk.nisar.solarmaster.core.Snooze.until(r.id, now)), "Tap to cancel") { pk.nisar.solarmaster.core.Snooze.clear(r.id) }
+            }
+        }
+        Section("Warning codes on the inverter display")
+        GCard(Modifier.fillMaxWidth()) {
+            pk.nisar.solarmaster.core.FaultInfo.warnings.forEach { (c, t) -> RowItem("W$c", t) }
+        }
         Section("Last 50 calls to the solar provider")
         GCard(Modifier.fillMaxWidth()) {
             val calls = SolarApi.recentCalls()

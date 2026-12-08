@@ -55,6 +55,10 @@ object AlertEngine {
      * Tracks a condition. Returns +1 when it has just become active (after staying true for the
      * rule's sustain time), -1 when it has just cleared, 0 otherwise.
      */
+    private val cleared = mutableListOf<String>()
+    /** Conditions that stay true are mentioned again after this long (only the ones that stay dangerous). */
+    private val repeatEveryMin = mapOf("batt_low" to 120, "temp" to 60, "offline" to 180, "overload" to 60)
+
     private fun edge(id: String, cond: Boolean): Int {
         if (!enabled(id)) {
             if (Store.b("act_$id", false)) Store.quiet("act_$id", false)
@@ -66,11 +70,15 @@ object AlertEngine {
             var since = Store.l("since_$id", 0)
             if (since == 0L) { since = now; Store.quiet("since_$id", now) }
             if (!active && now - since >= (byId[id]?.sustainMin ?: 0) * 60_000L) {
-                Store.quiet("act_$id", true); return 1
+                Store.quiet("act_$id", true); Store.quiet("told_$id", now); return 1
+            }
+            val rep = repeatEveryMin[id]
+            if (active && rep != null && now - Store.l("told_$id", now) >= rep * 60_000L) {
+                Store.quiet("told_$id", now); return 1
             }
         } else {
             if (Store.l("since_$id", 0) != 0L) Store.quiet("since_$id", 0L)
-            if (active) { Store.quiet("act_$id", false); return -1 }
+            if (active) { Store.quiet("act_$id", false); if (id in repeatEveryMin || id == "fault") cleared.add(id); return -1 }
         }
         return 0
     }
@@ -151,6 +159,12 @@ object AlertEngine {
 
         if (edge("batt_full", s.battPct >= 100) > 0) fire(ctx, "batt_full", "Battery is full", "Battery ${s.battVolt} V.")
 
+        for (id in cleared.toList()) {
+            val r = byId[id] ?: continue
+            Notifier.show(ctx, 200 + rules.indexOf(r), Notifier.CH_ALERT, id + "_clear", "Back to normal: ${r.title}", "The condition has cleared.")
+        }
+        cleared.clear()
+
         val lastMode = Store.s("last_mode", "")
         if (s.mode.isNotBlank() && s.mode != lastMode) {
             Store.quiet("last_mode", s.mode)
@@ -194,6 +208,19 @@ object FaultInfo {
         "58" to "Output voltage too low.",
         "59" to "PV voltage is over limitation. Check the number of panels in series."
     )
+    /** Warning codes (shown on the inverter display, not faults). */
+    val warnings = listOf(
+        "01" to "Fan locked",
+        "03" to "Battery over-charged",
+        "04" to "Battery low",
+        "07" to "Overload",
+        "10" to "Output power derating (too hot or too much load)",
+        "15" to "PV energy is low",
+        "E9" to "Battery equalization"
+    )
+    /** Fault codes as (code, meaning) pairs. */
+    val all: List<Pair<String, String>> get() = codes.toList()
+
     fun explain(text: String): String {
         val code = Regex("\\((\\d+)\\)").find(text)?.groupValues?.get(1)
         return codes[code] ?: "Check the inverter display for details."
