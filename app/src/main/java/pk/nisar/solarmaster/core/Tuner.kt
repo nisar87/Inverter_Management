@@ -41,7 +41,10 @@ object Tuner {
     const val MAX_PER_RUN = 3
     const val MIN_DAYS = 10
 
-    private fun num(v: String?) = v?.filter { it.isDigit() || it == '.' }?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+    // Accept a plain non-negative decimal and an optional A/V suffix, never strip signs or arbitrary characters.
+    private val numeric = Regex("""^\s*(\d+(?:\.\d+)?)\s*(?:[aAvV])?\s*$""")
+    private fun num(v: String?) = v?.let { numeric.matchEntire(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+        ?.takeIf { it.isFinite() && it >= 0 }
 
     /** Moves one step from [s]'s value toward [target]: the neighbouring option, never further. Text options are taken as they are. */
     fun oneStep(s: Setting, target: String): String? {
@@ -56,7 +59,8 @@ object Tuner {
 
     /** Inside the system profile's limits? */
     fun withinProfile(key: String, value: String, p: SystemProfile): Boolean {
-        val v = num(value) ?: return true
+        if (key !in setOf("ac_charging_current", "max_charging_current", "battery_cut-off_volt")) return true
+        val v = num(value) ?: return false
         return when (key) {
             "ac_charging_current" -> v >= 0 && v <= p.chargeCeilingA + 0.01 && v <= p.maxChgA
             "max_charging_current" -> v >= 0 && v <= p.maxChgA

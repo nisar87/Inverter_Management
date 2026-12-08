@@ -33,6 +33,16 @@ class FoundationTest {
         assertEquals("9 December 2026", FaultLog.parse(log).first().date)
     }
 
+    @Test fun malformedProtectiveSettingValuesAreRejected() {
+        val p = SystemProfile()
+        for (value in listOf("-10", "invalid", "10abc", "NaN", "Infinity", "1e2", "")) {
+            assertFalse(value, Tuner.withinProfile("ac_charging_current", value, p))
+            assertFalse(value, Tuner.withinProfile("max_charging_current", value, p))
+            assertFalse(value, Tuner.withinProfile("battery_cut-off_volt", value, p))
+        }
+        assertTrue(Tuner.withinProfile("ac_charging_current", "2 A", p))
+    }
+
     @Test fun chargingCurrentMustRespectBothLimits() {
         val p = SystemProfile()                       // ceiling 20% of capacity, maker limit from the profile
         val ceiling = p.chargeCeilingA
