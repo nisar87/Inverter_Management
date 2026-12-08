@@ -40,9 +40,20 @@ class DeviceLinkIntegrationTest {
                     }
                     if (dropIntentReply) throw IOException("reply lost") else reply
                 }
+                "/api/device/shared/event" -> {
+                    val j = org.json.JSONObject(jsonBody!!); val type = j.getString("type"); val pl = j.getJSONObject("payload")
+                    when {
+                        controller != "phone-test" || j.optLong("generation", -1) != generation -> HttpReply(409, """{"ok":false,"reason":"not_controller"}""")
+                        type == "command.begin" && openCommand != null -> HttpReply(409, """{"ok":false,"reason":"command_in_progress"}""")
+                        type == "command.begin" -> { openCommand = pl.getString("commandId"); HttpReply(200, """{"ok":true,"rev":1}""") }
+                        type == "command.finish" -> { finished += pl.getString("outcome"); openCommand = null; HttpReply(200, """{"ok":true,"rev":2}""") }
+                        else -> HttpReply(400, """{"ok":false,"reason":"invalid"}""")
+                    }
+                }
                 else -> HttpReply(404, "{}")
             }
         }
+        var openCommand: String? = null; val finished = mutableListOf<String>()
     }
     private val server = FakeServer()
     private var mono = 1_000_000L
@@ -152,5 +163,15 @@ class DeviceLinkIntegrationTest {
     @Test fun unenrolledPhoneIsNeverAController() {
         DeviceLinkRepository.unlink(); DeviceLinkRepository.sync(mono)
         assertEquals(DeviceRole.UNLINKED, role()); assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertNull(DeviceLinkRepository.sharedIntent(mono))
+    }
+
+    @Test fun manualInverterWritesNeedTheControllerAndTheCommandLease() {
+        DeviceLinkRepository.sync(mono)
+        assertNull(DeviceLinkRepository.beginCommand("c1", "ac_charging_current", "20", "30"))
+        assertNotNull("a second phone-side change while one is open", DeviceLinkRepository.beginCommand("c2", "other", "1", "2"))
+        DeviceLinkRepository.finishCommand("c1", "CONFIRMED"); assertEquals(listOf("CONFIRMED"), server.finished)
+        server.controller = "phone-other"; server.generation++
+        assertNotNull(DeviceLinkRepository.beginCommand("c3", "ac_charging_current", "30", "20"))
+        assertNull("nothing was opened", server.openCommand)
     }
 }

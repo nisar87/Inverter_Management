@@ -96,8 +96,6 @@ object Commands {
         check(active.tryLock()) { "Another change is awaiting confirmation." }
         try {
             val dao = journal()
-            // Cross-phone arbitration: with a server link, only the confirmed controller may write to the inverter.
-            pk.nisar.solarmaster.data.DeviceLinkRepository.manualWriteBlock()?.let { error(it) }
             check(!source.auto && Store.secureOk && generation.isNotBlank() && generation == Store.loadGeneration()) {
                 "Manual review of the current inverter is required."
             }
@@ -109,6 +107,10 @@ object Commands {
                 to !in observed.options -> "The requested value is unavailable."
                 else -> gate(source,status,now,key,to,observed.options,SystemProfile.current())
             }
+            // Cross-phone arbitration: with a server link, only the confirmed controller holding the command lease may write.
+            val shared = "c" + java.util.UUID.randomUUID().toString().replace("-", "").take(30)
+            val linked = pk.nisar.solarmaster.data.DeviceLinkRepository.configured
+            if (block == null) pk.nisar.solarmaster.data.DeviceLinkRepository.beginCommand(shared, key, from, to)?.let { error(it) }
             val id = dao.reserve(InverterOperation(generation=generation,time=now,source=source.name,setting=key,
                 oldValue=from,requested=to,dataAge=status.updateAgeMin,state=if (block==null) "REQUESTED" else "BLOCKED",note=block.orEmpty()))
             check(block==null) { block.orEmpty() }
@@ -121,9 +123,11 @@ object Commands {
                 val settings = SolarApi.settings(generation)
                 val confirmed = generation == Store.loadGeneration() && settings.singleOrNull { it.key==key }?.value == to
                 check(dao.transition(id,phase,if (confirmed) "CONFIRMED" else "UNCONFIRMED","") == 1)
+                if (linked) pk.nisar.solarmaster.data.DeviceLinkRepository.finishCommand(shared, if (confirmed) "CONFIRMED" else "UNCONFIRMED")
                 Receipt(settings,confirmed)
             } catch (e: Exception) {
                 dao.transition(id,phase,"UNCONFIRMED","Outcome uncertain. Check the inverter before any further change.")
+                if (linked) pk.nisar.solarmaster.data.DeviceLinkRepository.finishCommand(shared, "UNCONFIRMED")
                 throw e
             }
         } finally {

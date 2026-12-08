@@ -57,6 +57,15 @@ class DeviceLinkTest {
         assertEquals("over_cap", r.value?.status); assertFalse(r.ok)
     }
 
+    @Test fun sharedEventReturnsRevisionOrReasonAndSendsTheOperationId() {
+        val f = Fake(mutableMapOf("/api/device/shared/event" to HttpReply(200, """{"ok":true,"rev":12}""")))
+        val r = link(f).sharedEvent("command.begin", org.json.JSONObject().put("commandId", "c1"), opId = "begin-c1", generation = 4)
+        assertEquals(12L, r.value); val body = f.calls[0].third!!
+        assertTrue(body.contains("\"opId\":\"begin-c1\"")); assertTrue(body.contains("\"generation\":4"))
+        val refused = link(Fake(mutableMapOf("/api/device/shared/event" to HttpReply(409, """{"ok":false,"reason":"command_in_progress"}""")))).sharedEvent("command.begin", org.json.JSONObject())
+        assertFalse(refused.ok); assertEquals("command_in_progress", refused.reason)
+    }
+
     @Test fun roleRules() {
         val s = AuthorityState("a", 1, "ok", null, true, "AUTO", 1, null, "a", true)
         val now = 1_000_000L

@@ -258,13 +258,34 @@ object DeviceLinkRepository {
         return msg
     }
 
-    /** Before a manual inverter-setting write: only the confirmed controller may write, so two phones cannot change the inverter at once. */
-    fun manualWriteBlock(): String? {
-        if (!configured) return null
+    /**
+     * Cross-phone arbitration for a manual inverter-setting write. Linked phones must be the confirmed controller and must
+     * win the server's single command lease; the result is a plain-words refusal or null (go ahead). Unlinked phones are standalone.
+     */
+    fun beginCommand(commandId: String, key: String, from: String, to: String): String? {
+        val id = identity() ?: return null
+        if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change the inverter."
         sync()
         val s = state.value
-        return if (s.role(monoClock()) == DeviceRole.CONTROLLER) null
-        else "This phone is linked to a server and is not the confirmed controller right now. Change inverter settings from the controller phone, or unlink this phone."
+        val gen = s.status?.generation
+        if (s.role(monoClock()) != DeviceRole.CONTROLLER || gen == null)
+            return "This phone is linked to a server and is not the confirmed controller right now. Change inverter settings from the controller phone, or unlink this phone."
+        val r = link(id).sharedEvent("command.begin", JSONObject().put("commandId", commandId).put("key", key).put("from", from).put("to", to),
+            opId = "begin-$commandId".take(64), generation = gen)
+        return when {
+            r.ok -> null
+            r.unreachable -> "The server could not be reached, so the change was not started."
+            r.reason == "command_in_progress" -> "Another change is in progress from a phone. Wait for it to finish."
+            r.reason == "unconfirmed_command_needs_review" -> "An earlier change to this setting was never confirmed. Check the inverter, then review it before changing it again."
+            r.reason == "not_controller" -> "This phone is no longer the controller."
+            else -> "The server did not allow this change."
+        }
+    }
+
+    /** Best effort: if this cannot be sent the server records the command as unconfirmed after a few minutes, never as done. */
+    fun finishCommand(commandId: String, outcome: String) {
+        val id = identity() ?: return
+        try { link(id).sharedEvent("command.finish", JSONObject().put("commandId", commandId).put("outcome", outcome), opId = "finish-$commandId".take(64), generation = state.value.status?.generation) } catch (e: Exception) { }
     }
 
     private var loop: kotlinx.coroutines.Job? = null

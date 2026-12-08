@@ -101,6 +101,13 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     fun acceptTransfer(nonce: String): LinkResult<Long> = call("POST", "/api/device/transfer/accept", JSONObject().put("nonce", nonce)) { it.getLong("generation") }
     fun cancelTransfer(): LinkResult<Boolean> = call("POST", "/api/device/transfer/cancel", JSONObject()) { it.optBoolean("ok", false).takeIf { ok -> ok } }
 
+    /** One idempotent shared-state write. The same [opId] always yields the original answer, so an uncertain outcome can be retried safely. */
+    fun sharedEvent(type: String, payload: JSONObject, opId: String = newOpId(), generation: Long? = null, expectedRev: Long? = null): LinkResult<Long> {
+        val b = JSONObject().put("opId", opId).put("type", type).put("payload", payload)
+        generation?.let { b.put("generation", it) }; expectedRev?.let { b.put("expectedRev", it) }
+        return call("POST", "/api/device/shared/event", b, parseAlways = true) { j -> if (j.optBoolean("ok", false)) j.getLong("rev") else null }
+    }
+
     fun aiStatus(): LinkResult<AiStatus> = call("GET", "/api/device/ai/status", null) { j ->
         AiStatus(j.getBoolean("enabled"), j.getLong("capMicroUsd"), j.getLong("spentMicroUsd"), j.getLong("remainingMicroUsd"),
             j.text("suspended"))
