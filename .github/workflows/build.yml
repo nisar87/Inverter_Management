@@ -119,12 +119,13 @@ jobs:
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > instrumentation.txt
             cat instrumentation.txt
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/review review || true
             grep -Eq '^OK \([1-9][0-9]* tests?\)' instrumentation.txt
-            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/review review
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: emulator-review
           path: |
             review/*.png
+            review/*.txt
             instrumentation.txt
