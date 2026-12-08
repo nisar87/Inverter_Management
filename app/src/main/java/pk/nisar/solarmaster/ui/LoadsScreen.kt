@@ -7,10 +7,11 @@ import pk.nisar.solarmaster.core.LoadIntelligence
 import pk.nisar.solarmaster.data.LoadRepository
 import pk.nisar.solarmaster.data.Store
 
-/** [clock] and [sourceOverride] exist so tests can fix time and installation identity; production uses the defaults. */
+/** [clock], [sourceOverride] and [snapshotOverride] exist so tests can fix time and installation identity; production uses the defaults. */
 @Composable
-fun LoadsScreen(clock: () -> Long = { System.currentTimeMillis() }, sourceOverride: String? = null) {
-    val snapshot by LoadRepository.state.collectAsState()
+fun LoadsScreen(clock: () -> Long = { System.currentTimeMillis() }, sourceOverride: String? = null, snapshotOverride: pk.nisar.solarmaster.data.LoadSnapshot? = null) {
+    val live by LoadRepository.state.collectAsState()
+    val snapshot = snapshotOverride ?: live
     val version by Store.version.collectAsState()
     val source = remember(version, sourceOverride) { sourceOverride ?: Store.loadGeneration() }
     val confirmed = remember(version) { LoadRepository.comparable() }
