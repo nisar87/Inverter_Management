@@ -89,7 +89,7 @@ object Store {
     val liveEnabled: Boolean get() = b("live", true)
     val rate: Float get() = f("rate", 30f)
     val capacityW: Float get() = f("capacity_w", 3200f)
-    val panelW: Float get() = f("panel_w", 3000f)
+    val panelW: Float get() = f("panel_w", 3200f)
     val lat: Float get() = f("lat", 33.57f)      // Fateh Jang
     val lon: Float get() = f("lon", 72.64f)
 

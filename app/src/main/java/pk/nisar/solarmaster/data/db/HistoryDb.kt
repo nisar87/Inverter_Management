@@ -193,6 +193,10 @@ object History {
         io.execute { try { d.telemetry().insert(listOf(row)) } catch (e: Exception) { } }
     }
 
+    fun forecastSamples(from: Long, to: Long): List<pk.nisar.solarmaster.core.PvMinute> =
+        db?.telemetry()?.range(from,to)?.filter { it.source in setOf("import","live_verified") }
+            ?.map { pk.nisar.solarmaster.core.PvMinute(it.minute,it.pvW) } ?: emptyList()
+
     fun telemetryCount(): Int = try { db?.telemetry()?.count() ?: 0 } catch (e: Exception) { 0 }
     fun telemetrySpan(): Pair<Long, Long>? = try { val d = db?.telemetry(); val a = d?.first(); val b = d?.last(); if (a != null && b != null) a to b else null } catch (e: Exception) { null }
 

@@ -103,6 +103,9 @@ object Engine {
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_sync", ExistingPeriodicWorkPolicy.KEEP, req)
         val tune = PeriodicWorkRequestBuilder<TunerWorker>(6, TimeUnit.HOURS).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_tuner", ExistingPeriodicWorkPolicy.KEEP, tune)
+        val weather = PeriodicWorkRequestBuilder<WeatherWorker>(1, TimeUnit.HOURS)
+            .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_weather", ExistingPeriodicWorkPolicy.KEEP, weather)
         val maintenance = PeriodicWorkRequestBuilder<MaintenanceWorker>(2, TimeUnit.HOURS).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_maintenance", ExistingPeriodicWorkPolicy.KEEP, maintenance)
     }

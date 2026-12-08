@@ -44,6 +44,16 @@ class MaintenanceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     }
 }
 
+class WeatherWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (!pk.nisar.solarmaster.ui.Demo.on) {
+            Store.init(applicationContext)
+            pk.nisar.solarmaster.data.WeatherRepository.refresh()
+        }
+        Result.success()
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Store.init(ctx)
