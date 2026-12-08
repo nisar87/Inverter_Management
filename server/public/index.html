@@ -21,7 +21,8 @@ const api=async p=>{const r=await fetch(p,{headers:{Authorization:'Bearer '+toke
 function show(){$('login').hidden=!!token;$('app').hidden=!token}
 async function refresh(){try{const s=await api('/api/status');const d=s.status&&s.status.data||{};
 const ac=parseFloat(d.AC_Volt)||0;$('grid').textContent=ac>=180?'Grid ON '+Math.round(ac)+' V':'Grid OFF';
-$('batt').textContent=(d.Batt_Status||'-')+'%  '+(d.Batt_Volt||'');$('load').textContent=(d.Output_Load_W||'-')+' W';$('pv').textContent=(d.PV_Watt||'-')+' W';
+const n=(x,u)=>{const v=parseFloat(x);return isNaN(v)?'-':Math.round(v*10)/10+' '+u};
+$('batt').textContent=n(d.Batt_Status,'%')+'  '+n(d.Batt_Volt,'V');$('load').textContent=n(d.Output_Load_W,'W');$('pv').textContent=n(d.PV_Watt,'W');
 $('upd').textContent=d.Last_Update||'';$('problem').hidden=!s.error;$('problem').textContent=s.error||'';
 const m=await api('/api/summary');$('sum').textContent='Solar '+m.solarKwh+' kWh, load '+m.loadKwh+' kWh ('+m.samples+' readings)'}catch(e){}}
 $('go').onclick=async()=>{const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({passcode:$('pass').value})});const j=await r.json();

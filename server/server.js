@@ -22,7 +22,8 @@ function create({ apiKey, passcodeHash, fetchImpl, now }) {
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 
   const server = http.createServer(async (req, res) => {
-    const ip = req.socket.remoteAddress || '';
+    // One owner, one passcode: lock out by account, not by network address (behind a proxy every visitor shares one address).
+    const ip = 'owner';
     if (req.method === 'GET' && req.url === '/') return send(res, 200, page, 'text/html; charset=utf-8');
     if (req.method === 'POST' && req.url === '/api/login') {
       let pass = ''; try { pass = JSON.parse(await readBody(req)).passcode; } catch (e) { /* bad body */ }

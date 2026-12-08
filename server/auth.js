@@ -30,6 +30,7 @@ class Sessions {
     return f ? Math.max(0, f.last + lockMillis(f.count) - now) : 0;
   }
   login(ip, passcode, stored, now = Date.now()) {
+    this.prune(now);
     if (this.waitLeft(ip, now) > 0) return { ok: false, locked: true };
     if (!verifyPasscode(passcode, stored)) {
       const f = this.fails.get(ip) || { count: 0, last: 0 };
@@ -40,6 +41,11 @@ class Sessions {
     const token = crypto.randomBytes(24).toString('hex');
     this.tokens.set(token, now + this.ttl);
     return { ok: true, token };
+  }
+  /** Removes expired sessions and old failed-try records so the maps do not grow forever. */
+  prune(now = Date.now()) {
+    for (const [t, exp] of this.tokens) if (exp < now) this.tokens.delete(t);
+    for (const [k, f] of this.fails) if (now - f.last > 24 * 3600_000) this.fails.delete(k);
   }
   valid(token, now = Date.now()) {
     const exp = this.tokens.get(token);

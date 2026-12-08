@@ -3,7 +3,7 @@
 A small Node.js server (no dependencies) that asks the solar provider for the inverter status once a minute
 and shows it on a web page, so extra viewers never add load on the provider's 30-requests-a-minute limit.
 
-Not deployed yet. To run it on any machine with Node 18 or newer:
+Not deployed yet. Do not run it next to the phone app: both would ask the provider for the status and the requests would double. Use it only if the phone is changed to read from it. To run it on any machine with Node 18 or newer:
 
     node hash.js <passcode of 6 or more characters>      # prints the value for PASSCODE_HASH
     SOLAR_API_KEY=... PASSCODE_HASH=... PORT=8080 node server.js
