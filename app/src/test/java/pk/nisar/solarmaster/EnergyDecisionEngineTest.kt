@@ -7,8 +7,11 @@ import pk.nisar.solarmaster.core.*
 class EnergyDecisionEngineTest {
     private fun snap(closed: Boolean? = true, solar: Double? = 850.0, load: Double? = 650.0, reserve: Double? = 80.0, ext: Double? = 0.0,
                      remaining: Long? = 10_000, baseline: Boolean = true, fault: Boolean = false, sustained: Int = 15, sinceSwitch: Int? = 60,
-                     perHour: Int = 0, inv: Long? = 30, tuya: Long? = 30, mode: Commissioning = Commissioning.AUTO_ENABLED, prepaidLow: Boolean = false, deficit: Int = 15) =
-        Snapshot(inv, tuya, closed, solar, load, reserve, ext, remaining, baseline, fault, prepaidLow, sustained, sinceSwitch, perHour, mode, deficit)
+                     perHour: Int = 0, inv: Long? = 30, tuya: Long? = 30, mode: Commissioning = Commissioning.AUTO_ENABLED, prepaidLow: Boolean = false, deficit: Int = 15,
+                     discharge: Double? = null, shortfall: Shortfall = Shortfall.UNKNOWN, low: Double? = null, unc: Double? = null,
+                     required: Double? = null, pump: PumpEvidence = PumpEvidence.CLEAR) =
+        Snapshot(inv, tuya, closed, solar, load, reserve, ext, remaining, baseline, fault, prepaidLow, sustained, sinceSwitch, perHour, mode, deficit,
+            discharge, shortfall, low, unc, required, pump)
 
     private fun run(s: Snapshot, i: Intent = Intent.AUTO) = EnergyDecisionEngine.evaluate(s, i)
 
@@ -102,5 +105,61 @@ class EnergyDecisionEngineTest {
 
     @Test fun lockedMeterAlertsBeforeAnyWait() {
         assertEquals(Action.ALERT_ONLY, run(snap(closed = false, solar = 350.0, load = 900.0, remaining = 0, deficit = 0)).action)
+    }
+
+    // ---- Checkpoint 2: measured drawdown, reserve handling, pump evidence ----
+    @Test fun measuredDischargeIsADeficitEvenWithStrongSolar() {
+        val d = run(snap(closed = false, solar = 1800.0, load = 2500.0, reserve = 80.0, discharge = 700.0, deficit = 6, shortfall = Shortfall.EXCESSIVE_LOAD))
+        assertEquals(Action.REQUEST_ON, d.action); assertEquals("EXCESSIVE_LOAD", d.reasons.first())
+    }
+    @Test fun drawdownWithoutClassificationIsStillNamed() {
+        val d = run(snap(closed = false, solar = 1200.0, load = 1500.0, reserve = 80.0, discharge = 300.0, deficit = 6, shortfall = Shortfall.UNKNOWN))
+        assertEquals("BATTERY_DRAWDOWN", d.reasons.first())
+    }
+    @Test fun briefDrawdownWaitsAndPassingCloudWaits() {
+        assertEquals("WAITING_FOR_SUSTAINED_DEFICIT", run(snap(closed = false, solar = 1800.0, load = 2500.0, discharge = 700.0, deficit = 2)).reasons.first())
+        assertEquals("WAITING_FOR_SUSTAINED_DEFICIT", run(snap(closed = false, solar = 300.0, load = 900.0, discharge = 600.0, deficit = 30, shortfall = Shortfall.PASSING_CLOUD)).reasons.first())
+    }
+    @Test fun noDischargeAtHighSolarHolds() = assertEquals("SOLAR_IN_BAND", run(snap(closed = false, solar = 1800.0, load = 900.0, discharge = 0.0)).reasons.first())
+    @Test fun curtailedLowSolarDoesNotBringTheGridBack() =
+        assertEquals("LOW_SOLAR_NO_DEFICIT", run(snap(closed = false, solar = 300.0, load = 350.0, discharge = 0.0, deficit = 0)).reasons.first())
+    @Test fun unknownReserveNeverAllowsGridOff() {
+        assertEquals("RESERVE_UNKNOWN", run(snap(reserve = null)).reasons.first())
+        assertEquals("RESERVE_UNKNOWN", run(snap(reserve = Double.NaN)).reasons.first())
+        assertEquals(Action.HOLD, run(snap(reserve = 150.0)).action)
+    }
+    @Test fun unknownReserveWithGridOffWaitsThenRequestsGridWhileDischarging() {
+        assertEquals("RESERVE_UNKNOWN", run(snap(closed = false, solar = 900.0, load = 700.0, reserve = null)).reasons.first())
+        assertEquals("RESERVE_UNKNOWN_WAITING", run(snap(closed = false, solar = 900.0, load = 1500.0, reserve = null, discharge = 600.0, deficit = 2)).reasons.first())
+        val d = run(snap(closed = false, solar = 900.0, load = 1500.0, reserve = null, discharge = 600.0, deficit = 8))
+        assertEquals(Action.REQUEST_ON, d.action); assertEquals("RESERVE_UNKNOWN_DISCHARGING", d.reasons.first())
+    }
+    @Test fun uncertainReserveBlocksOffAndUsesLowerBoundForOn() {
+        assertEquals("RESERVE_UNCERTAIN", run(snap(reserve = 90.0, unc = 40.0)).reasons.first())
+        assertEquals("RESERVE_UNCERTAIN", run(snap(reserve = 90.0, unc = Double.NaN)).reasons.first())
+        // Estimate looks fine but its lower bound is under the requirement: the grid is requested, not refused.
+        assertEquals("RESERVE_NEEDED", run(snap(closed = false, solar = 900.0, reserve = 70.0, low = 40.0)).reasons.first())
+        assertEquals("RESERVE_LOW", run(snap(reserve = 70.0, low = 40.0)).reasons.first())
+    }
+    @Test fun lowerBoundAboveEstimateIsIgnored() = assertEquals("RESERVE_LOW", run(snap(reserve = 30.0, low = 95.0)).reasons.first())
+    @Test fun dynamicRequirementRaisesButNeverLowersTheLevel() {
+        assertEquals("RESERVE_LOW", run(snap(reserve = 60.0, required = 75.0)).reasons.first())
+        assertEquals(Action.REQUEST_OFF, run(snap(reserve = 60.0, required = 20.0)).action)
+        assertEquals("RESERVE_NEEDED", run(snap(closed = false, solar = 900.0, reserve = 60.0, required = 75.0)).reasons.first())
+    }
+    @Test fun gridOffNeedsPositivePumpEvidence() {
+        for (e in PumpEvidence.values().filter { it != PumpEvidence.CLEAR }) {
+            val d = run(snap(pump = e)); assertEquals("PUMP_EVIDENCE_${e.name}", d.reasons.first()); assertEquals(Action.HOLD, d.action)
+        }
+        assertEquals(Action.REQUEST_OFF, run(snap(pump = PumpEvidence.CLEAR)).action)
+    }
+    @Test fun everyPumpReasonHasPlainWords() {
+        for (r in listOf("PUMP_EVIDENCE_UNKNOWN","PUMP_EVIDENCE_NOT_CONFIRMED","PUMP_EVIDENCE_STALE","PUMP_EVIDENCE_PUMP_ACTIVE","PUMP_EVIDENCE_PUMP_RECENT",
+            "RESERVE_UNKNOWN","RESERVE_UNCERTAIN","RESERVE_UNKNOWN_WAITING","RESERVE_UNKNOWN_DISCHARGING","BATTERY_DRAWDOWN","EXCESSIVE_LOAD"))
+            assertNotEquals(r, Reasons.explain(r))
+    }
+    @Test fun manualIntentIgnoresNewEvidenceRules() {
+        assertEquals(Action.HOLD, run(snap(closed = true, pump = PumpEvidence.UNKNOWN, reserve = null), Intent.KEEP_ON).action)
+        assertEquals(Action.REQUEST_OFF, run(snap(closed = true, ext = 100.0, pump = PumpEvidence.UNKNOWN), Intent.KEEP_OFF).action)
     }
 }

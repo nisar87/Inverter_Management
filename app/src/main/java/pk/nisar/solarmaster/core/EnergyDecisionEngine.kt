@@ -15,14 +15,21 @@ data class Snapshot(
     val solarSustainedMin: Int,                  // minutes the current solar band has held
     val minutesSinceSwitch: Int?, val transitionsLastHour: Int,
     val commissioning: Commissioning,
-    val deficitSustainedMin: Int = 0             // minutes solar has been low while the house really draws on the battery
+    val deficitSustainedMin: Int = 0,            // minutes the battery has really been drawn on (measured discharge, or low solar with demand)
+    val batteryDischargeW: Double? = null,       // measured battery discharge power, null = not measured
+    val shortfall: Shortfall = Shortfall.UNKNOWN,
+    val reserveLowPct: Double? = null,           // lower bound of the reserve estimate; the estimate itself when absent
+    val reserveUncertaintyPct: Double? = null,
+    val reserveRequiredPct: Double? = null,      // dynamic requirement (night demand, forecast, battery condition); never below the policy level
+    val pumpEvidence: PumpEvidence = PumpEvidence.UNKNOWN   // disconnection needs CLEAR; the default is deliberately not
 )
 
 data class Policy(
     val solarOffW: Double = 500.0, val solarOnW: Double = 400.0, val dwellMin: Int = 10,
     val maxTransitionsPerHour: Int = 2, val maxDataAgeSec: Long = 180,
     val reservePct: Double = 45.0, val heavyExternalW: Double = 1500.0,
-    val minDeficitW: Double = 150.0, val deficitSustainedMin: Int = 5   // engineering defaults, to be validated in shadow mode
+    val minDeficitW: Double = 150.0, val deficitSustainedMin: Int = 5, val minDischargeW: Double = 150.0,
+    val maxReserveUncertaintyPct: Double = 25.0   // engineering defaults, to be validated in shadow mode
 )
 
 data class Decision(val action: Action, val reasons: List<String>, val actuate: Boolean)
@@ -57,9 +64,15 @@ object EnergyDecisionEngine {
 
         // Automatic control needs fresh inverter data and a full set of numbers.
         val fresh = s.inverterAgeSec != null && s.inverterAgeSec in 0..p.maxDataAgeSec
-        if (!fresh || s.solarW == null || s.loadW == null || s.reservePct == null ||
-            !s.solarW.isFinite() || s.solarW < 0 || !s.loadW.isFinite() || s.loadW < 0 || s.reservePct !in 0.0..100.0)
+        if (!fresh || s.solarW == null || s.loadW == null ||
+            !s.solarW.isFinite() || s.solarW < 0 || !s.loadW.isFinite() || s.loadW < 0)
             return d(Action.HOLD, "DATA_STALE")
+        // A reserve that is missing, out of range or too uncertain is not treated as "fine": estimates use their lower bound.
+        val reserveOk = s.reservePct != null && s.reservePct in 0.0..100.0
+        val low = s.reserveLowPct?.takeIf { it in 0.0..100.0 && reserveOk && it <= s.reservePct!! } ?: s.reservePct.takeIf { reserveOk }
+        val uncertain = s.reserveUncertaintyPct != null && (!s.reserveUncertaintyPct.isFinite() || s.reserveUncertaintyPct > p.maxReserveUncertaintyPct)
+        val needPct = maxOf(p.reservePct, s.reserveRequiredPct?.takeIf { it.isFinite() } ?: 0.0).coerceAtMost(100.0)
+        val draining = s.batteryDischargeW != null && s.batteryDischargeW.isFinite() && s.batteryDischargeW >= p.minDischargeW
         if (s.minutesSinceSwitch != null && s.minutesSinceSwitch < p.dwellMin) return d(Action.HOLD, "DWELL")
         if (s.transitionsLastHour >= p.maxTransitionsPerHour) return d(Action.HOLD, "TRANSITION_LIMIT")
 
@@ -68,21 +81,33 @@ object EnergyDecisionEngine {
             val surplus = s.solarW >= p.solarOffW && s.solarW >= s.loadW
             if (!surplus) return d(Action.HOLD, "SOLAR_NOT_SUFFICIENT")
             if (heavy) return d(Action.HOLD, if (!externalKnown) "EXTERNAL_LOAD_UNKNOWN" else "HEAVY_LOAD_ACTIVE")
-            if (s.reservePct < p.reservePct) return d(Action.HOLD, "RESERVE_LOW")
+            // Positive evidence that the pump is not running is required, not merely the absence of a heavy reading.
+            if (s.pumpEvidence != PumpEvidence.CLEAR) return d(Action.HOLD, "PUMP_EVIDENCE_" + s.pumpEvidence.name)
+            if (!reserveOk || low == null) return d(Action.HOLD, "RESERVE_UNKNOWN")
+            if (uncertain) return d(Action.HOLD, "RESERVE_UNCERTAIN")
+            if (low < needPct) return d(Action.HOLD, "RESERVE_LOW")
             if (s.solarSustainedMin < p.dwellMin) return d(Action.HOLD, "WAITING_FOR_STABLE_SUN")
             return d(Action.REQUEST_OFF, "SOLAR_SUFFICIENT")
         } else {
             // Grid is off. Candidate ON on low sun or a low reserve; the meter must allow it.
-            val reserveNeeded = s.reservePct < p.reservePct
+            val reserveNeeded = reserveOk && low != null && low < needPct
             // Low PV alone is not a deficit: with a full battery and little demand the array is simply curtailed.
             val lowSolar = s.solarW <= p.solarOnW
-            val deficit = lowSolar && s.loadW - s.solarW >= p.minDeficitW
+            // Real drawdown counts at any solar level: a house heavier than the array is a deficit even at 1.5 kW of PV.
+            val deficit = draining || (lowSolar && s.loadW - s.solarW >= p.minDeficitW)
+            if (!reserveOk && !(draining && s.deficitSustainedMin >= p.deficitSustainedMin))
+                return d(Action.HOLD, if (deficit) "RESERVE_UNKNOWN_WAITING" else "RESERVE_UNKNOWN")
             if (!reserveNeeded && !deficit) return d(Action.HOLD, if (lowSolar) "LOW_SOLAR_NO_DEFICIT" else "SOLAR_IN_BAND")
             if (!budgetOk) return d(Action.ALERT_ONLY, "METER_LOCKED")
             if (reserveNeeded) return d(Action.REQUEST_ON, "RESERVE_NEEDED")
             // A passing cloud must not bring the grid back: the shortfall has to persist.
-            if (s.deficitSustainedMin < p.deficitSustainedMin) return d(Action.HOLD, "WAITING_FOR_SUSTAINED_DEFICIT")
-            return d(Action.REQUEST_ON, "LOW_SOLAR")
+            if (s.shortfall == Shortfall.PASSING_CLOUD || s.deficitSustainedMin < p.deficitSustainedMin) return d(Action.HOLD, "WAITING_FOR_SUSTAINED_DEFICIT")
+            if (!reserveOk) return d(Action.REQUEST_ON, "RESERVE_UNKNOWN_DISCHARGING")
+            return d(Action.REQUEST_ON, when {
+                s.shortfall == Shortfall.EXCESSIVE_LOAD -> "EXCESSIVE_LOAD"
+                !lowSolar -> "BATTERY_DRAWDOWN"
+                else -> "LOW_SOLAR"
+            })
         }
     }
 }

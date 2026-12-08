@@ -24,6 +24,17 @@ object Reasons {
         "RESERVE_NEEDED" to "The battery reserve is low, so the grid is needed.",
         "LOW_SOLAR" to "Solar has stayed low while the house draws on the battery, so the grid is needed.",
         "LOW_SOLAR_NO_DEFICIT" to "Solar is low, but the battery is not being drawn down much, so the grid is not needed yet.",
+        "PUMP_EVIDENCE_UNKNOWN" to "There is no reliable reading of the grid-only load, so the grid stays on to protect the pump.",
+        "PUMP_EVIDENCE_NOT_CONFIRMED" to "The two energy meters are not confirmed as the same installation, so the pump cannot be ruled out.",
+        "PUMP_EVIDENCE_STALE" to "The pump check is out of date, so the grid stays on.",
+        "PUMP_EVIDENCE_PUMP_ACTIVE" to "The pump looks active, so the grid stays on.",
+        "PUMP_EVIDENCE_PUMP_RECENT" to "The pump ran a few minutes ago and may start again, so the grid stays on.",
+        "RESERVE_UNKNOWN" to "The battery reserve cannot be estimated right now, so the grid is left as it is.",
+        "RESERVE_UNCERTAIN" to "The battery reserve estimate is too uncertain to switch the grid off.",
+        "RESERVE_UNKNOWN_WAITING" to "The reserve is unknown and the battery is being used. Waiting to confirm before asking for the grid.",
+        "RESERVE_UNKNOWN_DISCHARGING" to "The reserve is unknown and the battery keeps discharging, so the grid is needed.",
+        "BATTERY_DRAWDOWN" to "The house keeps drawing on the battery even though solar is producing, so the grid is needed.",
+        "EXCESSIVE_LOAD" to "Demand is higher than solar can carry and the battery is draining, so the grid is needed.",
         "WAITING_FOR_SUSTAINED_DEFICIT" to "Solar is low and the battery is being used, but it may be a passing cloud. Waiting to be sure."
     )
     fun explain(code: String) = text[code] ?: code

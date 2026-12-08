@@ -79,6 +79,13 @@ object BatteryRepository {
         return snapshot
     }
 
+    /** Simulation only: the estimate with its bounds, or null when unknown, stale, changed-profile or too uncertain. */
+    fun simulationEstimate(now: Long): ReserveEstimate? {
+        val s=state.value
+        if(!s.loaded || s.profileKey!=profileKey()) return null
+        return s.reserve?.takeIf { now/60_000L-it.minute in 0..2 && it.uncertaintyPct <= 30.0 }
+    }
+
     /** Simulation only. Unknown, stale, changed-profile or widely uncertain reserve stays unavailable. */
     fun simulationReserve(now: Long): Double? {
         val s=state.value

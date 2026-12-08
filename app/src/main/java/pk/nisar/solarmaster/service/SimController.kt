@@ -13,6 +13,8 @@ import java.time.LocalDate
 object SimController {
     private val band = SolarBand(Policy().solarOffW)
     private val deficitBand = ConditionBand()
+    private val solarPeaks = ArrayDeque<Pair<Long, Double>>()
+    private var loadAvgW: Double? = null     // slow average of whole-house demand, used as the expected overnight load
     val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
     @Volatile private var last = 0L
     private var lastClosed: Boolean? = null
@@ -54,19 +56,53 @@ object SimController {
         val base = Policy()
         val liveSolar = st?.observedPvW?.takeIf { ageSec != null && ageSec in 0..180 }
         val liveLoad = st?.observedLoadW?.takeIf { ageSec != null && ageSec in 0..180 }
+        val fresh = ageSec != null && ageSec in 0..180
+        val dischargeW = if (!fresh) null else st?.let { x ->
+            val a = x.observedDischargeA; val v = x.observedBattV
+            if (a != null && v != null && a in 0.0..500.0 && v in 5.0..80.0) a * v else null
+        }
+        // Real drawdown counts at any solar level; low solar with demand still counts when discharge is not measured.
         val deficitMin = deficitBand.update(now, if (liveSolar == null || liveLoad == null) null
-            else liveSolar <= base.solarOnW && liveLoad - liveSolar >= base.minDeficitW)
+            else (dischargeW != null && dischargeW >= base.minDischargeW) || (liveSolar <= base.solarOnW && liveLoad - liveSolar >= base.minDeficitW))
+        liveSolar?.let { solarPeaks.addLast(now to it) }
+        while (solarPeaks.isNotEmpty() && now - solarPeaks.first().first > 15 * 60_000L) solarPeaks.removeFirst()
+        val shortfall = ShortfallClassifier.classify(liveSolar, liveLoad, dischargeW, solarPeaks.maxOfOrNull { it.second }, deficitMin, base)
+        liveLoad?.let { loadAvgW = loadAvgW?.let { avg -> avg + 0.02 * (it - avg) } ?: it }
+        val profile = SystemProfile.current()
+        val est = pk.nisar.solarmaster.data.BatteryRepository.simulationEstimate(now)
+        // Dynamic reserve from sunset, expected demand, tomorrow's forecast and recent battery stress.
+        val site = pk.nisar.solarmaster.data.WeatherRepository.site()
+        val zone = MeterAccounting.zone
+        val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val sun = site?.let { SunTimes.of(today, it.latitude, it.longitude) }
+        val nowLocal = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalTime()
+        val minToSunset = sun?.let { java.time.Duration.between(nowLocal, it.second).toMinutes().toInt() }
+        val minToSunrise = sun?.let { val m = java.time.Duration.between(nowLocal, it.first).toMinutes().toInt(); if (m > 0) m else m + 1440 }
+        val predictions = pk.nisar.solarmaster.data.WeatherRepository.state.value.predictions
+        fun kwh(p: SolarPrediction) = (p.harvestKwh ?: p.referenceKwh)?.takeIf { it.isFinite() }
+        val tomorrow = predictions.firstOrNull { it.date == today.plusDays(1) }?.let(::kwh)
+        val typical = predictions.mapNotNull(::kwh).takeIf { it.size >= 3 }?.average()
+        val lowVolt = pk.nisar.solarmaster.data.BatteryRepository.state.value.days.takeLast(3).sumOf { it.lowVoltageMinutes }
+        val required = DynamicReserve.required(profile.reservePct, minToSunset, minToSunrise, loadAvgW, profile.bankWh, tomorrow, typical, lowVolt)
+        // Pump protection: positive evidence only, from the confirmed load comparison.
+        val ls = pk.nisar.solarmaster.data.LoadRepository.state.value
+        val comparable = pk.nisar.solarmaster.data.LoadRepository.comparable() && ls.source == pk.nisar.solarmaster.data.Store.loadGeneration()
+        val external = ls.external.takeIf { comparable }
+        val pumpEvidence = PumpProtection.evaluate(external?.watts, external?.toleranceW, external?.let { (now - it.atMs) / 1000 }, comparable,
+            ls.episodes.maxOfOrNull { it.throughMs }?.let { ((now - it) / 60_000L).toInt() })
         val snap = Snapshot(
             inverterAgeSec = ageSec, tuyaAgeSec = tuyaAge, breakerClosed = closed,
             solarW = st?.observedPvW, loadW = st?.observedLoadW,
-            reservePct = pk.nisar.solarmaster.data.BatteryRepository.simulationReserve(now), // conservative scenario estimate, simulation only
-            externalLoadW = null,                      // whether the inverter's AC power matches the breaker's power is not verified, so it stays unknown
+            reservePct = est?.percent,                 // scenario estimate from inverter current, simulation only
+            externalLoadW = external?.watts,
             remainingHundredths = remaining, baselineKnown = remaining != null,
             faultOrTrip = (r?.faultBits ?: 0L) != 0L, prepaidLow = r?.prepaidOn == true && (r.prepaidKwh ?: 0.0) < 10.0,
             solarSustainedMin = sustained, minutesSinceSwitch = sinceSwitch, transitionsLastHour = perHour,
-            commissioning = Commissioning.SIMULATION, deficitSustainedMin = deficitMin
+            commissioning = Commissioning.SIMULATION, deficitSustainedMin = deficitMin,
+            batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
+            reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence
         )
-        val d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = SystemProfile.current().reservePct))
+        val d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = profile.reservePct))
         record(now, d, snap)
         latest.value = d
         return d
@@ -77,6 +113,7 @@ object SimController {
         if (key == Store.s("sim_last_key", "") && now - Store.l("sim_last_ms", 0) < 15 * 60_000L) return
         Store.quiet("sim_last_key", key); Store.quiet("sim_last_ms", now)
         val inputs = "solar=${s.solarW?.toInt() ?: "-"}W load=${s.loadW?.toInt() ?: "-"}W reserve=${s.reservePct?.toInt() ?: "-"}% " +
+            "discharge=${s.batteryDischargeW?.toInt() ?: "-"}W need=${s.reserveRequiredPct?.toInt() ?: "-"}% pump=${s.pumpEvidence} shortfall=${s.shortfall} " +
             "breaker=${s.breakerClosed ?: "unknown"} inverterAge=${s.inverterAgeSec ?: "-"}s tuyaAge=${s.tuyaAgeSec ?: "-"}s " +
             "meterLeft=${s.remainingHundredths?.let { it / 100.0 } ?: "unknown"}kWh"
         History.addDecision(DecisionRow(0, now, intent.name, d.action.name, d.reasons.joinToString(","), false, "SIMULATION", inputs))
