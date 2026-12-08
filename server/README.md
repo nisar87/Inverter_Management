@@ -13,3 +13,18 @@ Not deployed yet. Do not run it next to the phone app: both would ask the provid
 * After a 403 from the provider nothing is sent for 65 minutes.
 * Put it behind HTTPS (for example a reverse proxy) before exposing it to the internet.
 * The web page is read-only. Changing inverter settings stays in the phone app.
+
+## Optional Solar Intelligence (read-only AI)
+
+Off by default. It explains measurements; it cannot see credentials, identifiers or addresses and has no path to equipment or inverter/breaker settings. Monitoring, metering, forecasting and safety never depend on it.
+
+    AI_ENABLED=1 OPENAI_API_KEY=... AI_MODEL=<model id> \
+    AI_INPUT_USD_PER_MTOK=<price> AI_OUTPUT_USD_PER_MTOK=<price> [AI_CAP_MICRO_USD=500000] node server.js
+
+* Every value is required; there is no default model or price. Read the current model and prices from the provider's official pages before setting them.
+* The key lives only in the server environment. It is not in the APK, the repository or any response.
+* Monthly cap defaults to US$0.50 (500000 micro-dollars, Asia/Karachi calendar month). A worst-case reservation is journaled to `ai-ledger.jsonl` before each call; a timeout or crash keeps the charge. The ledger is the application's cap, not the provider's balance or invoice.
+* One paid attempt per report period (`daily:2026-12-08`). Repeats and requests from other phones are served from the cache or refused, never re-sent.
+* Only allowlisted numeric/boolean evidence is forwarded. Output must match a strict schema (no links, bounded length) or it is discarded.
+* `GET /api/ai/status`, `POST /api/ai/report {kind, period, evidence}`, `POST /api/ai/cap {capMicroUsd}` all need a signed-in session.
+* The provider adapter has only been exercised with a fake `fetch`. The first real call needs your approval and supervision.

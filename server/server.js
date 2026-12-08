@@ -8,8 +8,11 @@ const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
+const { AiBudget } = require('./ai-budget');
+const { AiAdvisor } = require('./ai-advisor');
+const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -36,6 +39,21 @@ function create({ apiKey, passcodeHash, fetchImpl, now }) {
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
+    if (req.url.startsWith('/api/ai/')) {
+      // Optional, read-only advisor. It never receives or returns anything that can drive equipment.
+      if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
+      if (req.method === 'GET' && req.url === '/api/ai/status')
+        return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), note: 'Application ledger, not the provider balance.' });
+      if (req.method === 'POST' && req.url === '/api/ai/report') {
+        let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+        const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
+        return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' ? 400 : 409, r);
+      }
+      if (req.method === 'POST' && req.url === '/api/ai/cap') {
+        try { ai.budget.setCap(JSON.parse(await readBody(req)).capMicroUsd); return send(res, 200, { capMicroUsd: ai.budget.cap }); }
+        catch (e) { return send(res, 400, { error: 'Invalid cap' }); }
+      }
+    }
     return send(res, 404, { error: 'Not found' });
   });
   return { server, poller, sessions };
@@ -44,7 +62,18 @@ function create({ apiKey, passcodeHash, fetchImpl, now }) {
 if (require.main === module) {
   const apiKey = process.env.SOLAR_API_KEY, hash = process.env.PASSCODE_HASH;
   if (!apiKey || !hash) { console.error('Set SOLAR_API_KEY and PASSCODE_HASH.'); process.exit(1); }
-  const { server, poller } = create({ apiKey, passcodeHash: hash });
+  const e = process.env;
+  let ai;
+  if (e.AI_ENABLED === '1') {
+    // Fail closed: every value is required and nothing has a default price or model.
+    const prices = { inputUsdPerMTok: Number(e.AI_INPUT_USD_PER_MTOK), outputUsdPerMTok: Number(e.AI_OUTPUT_USD_PER_MTOK) };
+    if (!e.OPENAI_API_KEY || !e.AI_MODEL || !(prices.inputUsdPerMTok >= 0) || !(prices.outputUsdPerMTok >= 0) || e.AI_INPUT_USD_PER_MTOK === '' || e.AI_OUTPUT_USD_PER_MTOK === '') {
+      console.error('AI_ENABLED needs OPENAI_API_KEY, AI_MODEL, AI_INPUT_USD_PER_MTOK and AI_OUTPUT_USD_PER_MTOK.'); process.exit(1);
+    }
+    const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: Number(e.AI_CAP_MICRO_USD) || undefined });
+    ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
+  }
+  const { server, poller } = create({ apiKey, passcodeHash: hash, ai });
   setInterval(() => poller.tick(), 15_000); // tick() itself keeps to one request a minute
   poller.tick();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));

@@ -5,3 +5,4 @@ local.properties
 .idea/
 captures/
 *.apk
+server/ai-ledger.jsonl
