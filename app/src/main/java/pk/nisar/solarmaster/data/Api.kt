@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit
 
 class ApiException(val code: Int, message: String) : Exception(message)
 
+/** One entry of the call log shown on the Diagnostics page. The API key is never recorded. */
+data class ApiCall(val time: Long, val what: String, val result: String, val ms: Long)
+
 /**
  * Client for the Smart Solar API.
  * The provider disables a device that sends more than 30 requests a minute, so this
@@ -22,11 +25,21 @@ class ApiException(val code: Int, message: String) : Exception(message)
  */
 object SolarApi {
     private const val BASE = "https://smartsolar.net.pk/api/inverter/"
-    const val MAX_PER_MIN = 12
+    const val MAX_PER_MIN = 8
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private val stamps = ArrayDeque<Long>()
+    private val callLog = ArrayDeque<ApiCall>()
+
+    @Synchronized
+    fun recentCalls(): List<ApiCall> = callLog.toList().asReversed()
+
+    @Synchronized
+    private fun record(what: String, result: String, t0: Long) {
+        callLog.addLast(ApiCall(t0, what, result, System.currentTimeMillis() - t0))
+        while (callLog.size > 50) callLog.removeFirst()
+    }
 
     val requestsLastMinute: Int
         @Synchronized get() {
@@ -50,7 +63,23 @@ object SolarApi {
         val key = Store.apiKey
         if (key.isEmpty()) throw ApiException(401, "API key is not set")
         permit()
-        client.newCall(req.header("X-API-KEY", key).header("Accept", "application/json").build()).execute().use { r ->
+        val built = req.header("X-API-KEY", key).header("Accept", "application/json").build()
+        val what = built.method + " " + built.url.encodedPath.removePrefix("/api/inverter/") +
+            (built.url.encodedQuery?.let { "?$it" } ?: "")
+        val t0 = System.currentTimeMillis()
+        try {
+            val o = run(built)
+            record(what, "OK", t0)
+            return o
+        } catch (e: ApiException) {
+            record(what, "${e.code} ${e.message}", t0); throw e
+        } catch (e: Exception) {
+            record(what, e.javaClass.simpleName, t0); throw e
+        }
+    }
+
+    private fun run(built: Request): JSONObject {
+        client.newCall(built).execute().use { r ->
             val body = r.body?.string() ?: ""
             if (r.code == 403) {
                 Store.quiet("paused_until", System.currentTimeMillis() + 65 * 60_000L)

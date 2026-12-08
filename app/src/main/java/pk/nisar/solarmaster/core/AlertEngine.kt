@@ -22,10 +22,10 @@ object AlertEngine {
         Rule("temp", "Inverter temperature high", "Inverter is running hot", true, 65f, "°C"),
         Rule("fault", "Inverter fault or error", "Any error reported by the inverter", true),
         Rule("offline", "Device offline", "No fresh data from the WiFi module", true, 15f, "min"),
-        Rule("pv_volt", "Solar voltage near limit", "Panel voltage close to the inverter's maximum", true, 490f, "V"),
+        Rule("pv_volt", "Solar voltage near limit", "Panel voltage reached the top of the inverter's working range (120 to 450 V; 500 V is the absolute maximum)", true, 450f, "V"),
         Rule("batt_over", "Battery over-voltage", "Battery voltage above the bulk charging level", true, 29.8f, "V", 2),
         Rule("grid_hi", "Grid voltage too high", "Grid voltage above a safe level", true, 265f, "V", 2),
-        Rule("grid_lo", "Grid voltage too low", "Grid voltage below a useful level", true, 170f, "V", 2),
+        Rule("grid_lo", "Grid voltage too low", "Grid voltage below a useful level", true, 180f, "V", 2),
         Rule("no_solar", "No solar in daylight", "Panels produce almost nothing in the middle of the day", true, 20f, "W", 45),
         Rule("pv_power", "Solar power near maximum", "Solar input close to the inverter's limit", false, 3900f, "W"),
         Rule("batt_pct", "Battery charge low", "Battery percentage below level", false, 30f, "%", 1),
@@ -37,6 +37,7 @@ object AlertEngine {
         Rule("m_warn", "Unit limit warnings", "At the warning levels set for each meter", true, group = "Meters"),
         Rule("m_change", "Meter change reminder", "On the switch dates until you confirm", true, group = "Meters"),
         Rule("m_forecast", "Forecast: will cross limit", "Once per cycle when the current rate will pass the limit", true, group = "Meters"),
+        Rule("m_total", "Both meters: cycle total too high", "Together the two meters are on course to pass twice the limit in this cycle", true, group = "Meters"),
         Rule("m_read", "Meter reading reminder", "The day before the reading date", false, group = "Meters"),
     )
     private val byId = rules.associateBy { it.id }
@@ -96,7 +97,7 @@ object AlertEngine {
 
         if (edge("overload", s.loadW >= thr("overload")) > 0)
             fire(ctx, "overload", "Load is very high: ${s.loadW.toInt()} W",
-                "The inverter capacity is ${Store.capacityW.toInt()} W (${s.loadPct.toInt()}% used). Turn something off to avoid an overload fault.")
+                "The inverter capacity is ${Store.capacityW.toInt()} W (${s.loadPct.toInt()}% used). Above ${(Store.capacityW * 1.1).toInt()} W (110%) the inverter stops after 10 seconds. Turn something off.")
 
         if (edge("batt_low", s.battVolt > 5 && s.battVolt <= thr("batt_low") && s.chgW <= 0) > 0)
             fire(ctx, "batt_low", "Battery low: ${s.battVolt} V",
@@ -189,9 +190,9 @@ object FaultInfo {
         "52" to "Bus voltage too low.",
         "53" to "Inverter soft start failed.",
         "55" to "DC voltage in AC output.",
-        "56" to "Battery connection is open. Check battery cables and breaker.",
         "57" to "Current sensor failed.",
-        "58" to "Output voltage too low."
+        "58" to "Output voltage too low.",
+        "59" to "PV voltage is over limitation. Check the number of panels in series."
     )
     fun explain(text: String): String {
         val code = Regex("\\((\\d+)\\)").find(text)?.groupValues?.get(1)

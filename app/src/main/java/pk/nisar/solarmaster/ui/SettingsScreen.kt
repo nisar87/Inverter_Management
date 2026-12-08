@@ -10,7 +10,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import pk.nisar.solarmaster.BuildConfigLite
+import pk.nisar.solarmaster.data.UpdateState
+import pk.nisar.solarmaster.data.Updater
 import pk.nisar.solarmaster.core.MeterEngine
 import pk.nisar.solarmaster.data.SolarApi
 import pk.nisar.solarmaster.data.Store
@@ -34,7 +37,42 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         edit = Edit(title, cur, hint, KeyboardType.Text) { if (it.isNotBlank()) Store.set(key, it) }
     }
 
+    var diag by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val upd by Updater.state.collectAsState()
+    if (diag) { DiagnosticsScreen(v) { diag = false }; return }
+
     Screen("Settings", "Everything here stays on this phone", action = { Pill("✕ Close", C.dim, onClick = onBack) }) {
+        Section("App updates")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Installed version", BuildConfigLite.version(ctx))
+            when (val u = upd) {
+                is UpdateState.Idle -> RowItem("Check for updates", "Check") { scope.launch { Updater.check(ctx) } }
+                is UpdateState.Checking -> Text("Checking…", color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(vertical = 10.dp))
+                is UpdateState.UpToDate -> RowItem("You have the newest version", "Check again") { scope.launch { Updater.check(ctx) } }
+                is UpdateState.Available -> {
+                    Text("Version 1.0.${u.rel.build} is available", color = C.batt, fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text(u.rel.notes.lineSequence().filter { !it.startsWith("sha256") }.joinToString("\n").trim(), color = C.dim, fontSize = 12.sp)
+                    Button(onClick = { scope.launch { Updater.download(ctx, u.rel) } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("Update now") }
+                }
+                is UpdateState.Downloading -> {
+                    Text("Downloading… ${(u.progress * 100).toInt()}%", color = C.text, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                    LinearProgressIndicator(progress = { u.progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                }
+                is UpdateState.Ready -> {
+                    val allowed = Updater.canInstall(ctx)
+                    Text(if (allowed) "Ready to install. Android will ask you to confirm." else "Android needs your one-time approval to let this app install updates.",
+                        color = C.text, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                    Button(onClick = { if (allowed) Updater.install(ctx, u.file) else Updater.openInstallPermission(ctx) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text(if (allowed) "Install" else "Allow installs") }
+                }
+                is UpdateState.Failed -> {
+                    Text(u.message, color = C.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                    RowItem("Try again", "Check") { scope.launch { Updater.check(ctx) } }
+                }
+            }
+        }
+
         Section("Meters")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Unit limit per meter", "${Store.limit.toInt()}") { num("Unit limit per meter", "limit", Store.limit, min = 1f) }
@@ -82,6 +120,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             }
         }
 
+        Section("Help")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Diagnostics", "Open", "Last calls to the provider, service state, sync times") { diag = true }
+        }
+
         Section("Security")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Passcode for inverter changes", if (Store.pin.isEmpty()) "Not set" else "Change") {
@@ -95,7 +138,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 }
             }
         }
-        Text("Solar Master ${BuildConfigLite.version(ctx)}", color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp, start = 4.dp))
+        
     }
 
     edit?.let { e ->

@@ -187,6 +187,16 @@ object MeterEngine {
             }
         }
 
+        if (AlertEngine.enabled("m_total")) {
+            val k = "$cs|total"
+            val proj = forecast(0).projected + forecast(1).projected
+            if (proj > 2 * limit && k !in fired) {
+                fired.add(k); changed = true
+                Notifier.show(ctx, 65, Notifier.CH_METER, "m_total", "Both meters will pass the limit",
+                    "Together the meters are on course for about %.0f units this cycle, but only %d are allowed. Switching meters cannot fix this; only less grid use can.".format(proj, (2 * limit).toInt()))
+            }
+        }
+
         if (AlertEngine.enabled("m_read")) {
             val nr = nextReading(today)
             val k = "$cs|read|$today"

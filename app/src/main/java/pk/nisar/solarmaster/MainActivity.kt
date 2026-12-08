@@ -42,6 +42,7 @@ fun Root() {
     LaunchedEffect(hasKey) {
         if (!hasKey) return@LaunchedEffect
         Engine.startService(ctx)
+        pk.nisar.solarmaster.data.Updater.autoCheck(ctx)
         Engine.pollStatus(ctx)
         Engine.syncUsage(ctx)
         while (true) {

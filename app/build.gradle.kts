@@ -19,10 +19,20 @@ android {
     }
     signingConfigs {
         create("app") {
-            storeFile = rootProject.file("keystore/app.keystore")
-            storePassword = "android"
-            keyAlias = "solarmaster"
-            keyPassword = "android"
+            // The release key comes from GitHub secrets (the workflow exports these variables).
+            // Without them the old public key is used so that builds still work and update over v1.0.1.
+            val ksPath = System.getenv("KEYSTORE_FILE")
+            if (ksPath != null && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            } else {
+                storeFile = rootProject.file("keystore/app.keystore")
+                storePassword = "android"
+                keyAlias = "solarmaster"
+                keyPassword = "android"
+            }
         }
     }
     buildTypes {
@@ -39,6 +49,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     lint { abortOnError = false; checkReleaseBuilds = false }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 dependencies {
@@ -53,4 +64,5 @@ dependencies {
     implementation("androidx.security:security-crypto:1.0.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    testImplementation("junit:junit:4.13.2")
 }

@@ -13,5 +13,6 @@ class App : Application() {
         MeterEngine.ensureInit()
         Notifier.channels(this)
         Engine.schedule(this)
+        pk.nisar.solarmaster.data.Updater.cleanup(this)
     }
 }

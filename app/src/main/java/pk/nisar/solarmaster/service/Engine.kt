@@ -60,6 +60,12 @@ object Engine {
                     AlertEngine.checkFaults(ctx, SolarApi.faults("this_month", true))
                     Store.quiet("last_fault_sync", now)
                 }
+                if (force || now - Store.l("last_settings_sync", 0) > 6 * 3600_000L) {
+                    // the "AC Input Range" setting decides where the inverter drops the grid
+                    val r = SolarApi.settings().firstOrNull { it.key == "ac_input_range" }?.value ?: ""
+                    if (r.isNotBlank()) Store.quiet("ac_appliance", r.contains("appliance", true))
+                    Store.quiet("last_settings_sync", now)
+                }
             } catch (e: Exception) {
                 error.value = e.message ?: "Connection problem"
             }

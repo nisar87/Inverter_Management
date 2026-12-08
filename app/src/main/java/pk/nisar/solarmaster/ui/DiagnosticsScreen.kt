@@ -1,0 +1,48 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package pk.nisar.solarmaster.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import pk.nisar.solarmaster.data.SolarApi
+import pk.nisar.solarmaster.data.Store
+import pk.nisar.solarmaster.service.Engine
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun hms(ms: Long) = if (ms <= 0) "never" else SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(Date(ms))
+
+@Composable
+fun DiagnosticsScreen(v: Int, onBack: () -> Unit) {
+    val paused = Store.l("paused_until", 0)
+    Screen("Diagnostics", "What the app has been doing", action = { Pill("← Back", C.dim, onClick = onBack) }) {
+        Section("State")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Live monitoring service", if (Engine.serviceRunning) "Running" else "Not running")
+            RowItem("Requests in the last minute", "${SolarApi.requestsLastMinute} of ${SolarApi.MAX_PER_MIN}")
+            RowItem("Safety pause", if (System.currentTimeMillis() < paused) "Until ${hms(paused)}" else "None")
+            RowItem("Last usage sync", hms(Store.l("last_usage_sync", 0)))
+            RowItem("Last fault sync", hms(Store.l("last_fault_sync", 0)))
+            RowItem("Last settings sync", hms(Store.l("last_settings_sync", 0)))
+            RowItem("Inverter input range", if (Store.b("ac_appliance", false)) "Appliance" else "UPS", "Decides where grid loss is detected")
+        }
+        Section("Last 50 calls to the solar provider")
+        GCard(Modifier.fillMaxWidth()) {
+            val calls = SolarApi.recentCalls()
+            if (calls.isEmpty()) Text("No calls yet.", color = C.dim, fontSize = 13.sp)
+            calls.forEach { c ->
+                Column(Modifier.padding(vertical = 5.dp)) {
+                    Text("${hms(c.time)}  ·  ${c.ms} ms", color = C.dim, fontSize = 11.sp)
+                    Text(c.what, color = C.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    Text(c.result, color = if (c.result == "OK") C.batt else C.danger, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}

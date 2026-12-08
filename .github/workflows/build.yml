@@ -1,7 +1,7 @@
 name: Build APK
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 permissions:
   contents: write
@@ -17,16 +17,50 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.10.2
+      - name: Prepare signing key
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_AL: ${{ secrets.KEY_ALIAS }}
+          KEY_PW: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_AL" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+            echo "::notice::Signing with the key from GitHub secrets"
+          else
+            echo "::warning::Signing with the old public key. Add the KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD secrets."
+          fi
+      - name: Unit tests
+        shell: bash
+        run: gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
       - name: Build
-        run: gradle assembleRelease --no-daemon --stacktrace
+        shell: bash
+        run: gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+      - name: Show errors as annotations
+        if: failure()
+        shell: bash
+        run: |
+          cat test.log build.log 2>/dev/null | grep -E "^e: |^w: .*error|FAILED|AssertionError|error:|Exception|What went wrong" | head -40 | while IFS= read -r l; do echo "::error::${l:0:380}"; done
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk SolarMaster-1.0.${{ github.run_number }}.apk
+      - name: Checksum
+        id: sha
+        run: echo "sha=$(sha256sum SolarMaster-1.0.${{ github.run_number }}.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: SolarMaster-apk
           path: SolarMaster-*.apk
       - uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Solar Master 1.0.${{ github.run_number }}
+          body: |
+            Solar Master 1.0.${{ github.run_number }}
+            sha256: ${{ steps.sha.outputs.sha }}
           files: SolarMaster-*.apk

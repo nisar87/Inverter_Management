@@ -11,7 +11,12 @@ data class Status(
     val mode: String, val error: String, val chargeMode: String,
     val lastUpdate: String, val updateAgeMin: Long, val fetchedAt: Long
 ) {
-    val gridOn: Boolean get() = acVolt > 90
+    /** Follows the inverter's own grid limits and its "AC Input Range" setting (see GridDetector). */
+    val gridOn: Boolean get() = pk.nisar.solarmaster.core.GridDetector.isOn(
+        acVolt,
+        if (Store.ready) Store.b("grid_on", true) else true,
+        if (Store.ready) Store.b("ac_appliance", false) else false
+    )
     val maxTemp: Double get() = maxOf(temp1, temp2)
 }
 
