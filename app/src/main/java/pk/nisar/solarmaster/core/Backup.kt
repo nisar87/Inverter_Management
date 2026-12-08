@@ -7,7 +7,18 @@ import java.util.Locale
 object Backup {
     const val HEADER = "SOLARMASTER-BACKUP 1"
     private const val F = '\u001f'
-    private val skipPrefixes = listOf("act_", "since_", "told_", "snooze_", "meter_fired", "paused_until", "pin_", "update_", "days", "alert_log", "auto_", "tuner_apply", "api_stamps", "cmd_journal", "sim_", "intent_", "tuya_", "ledger_log", "breaker_", "weather_", "lat", "lon", "battery_anchor_", "load_")
+    private val portableKeys = setOf("meter_name_0","meter_name_1","name_a","name_b","live",
+        "poll_sec","rate","reading_day","switch_a","switch_b","pump_month","limit")
+
+    fun portableValue(key: String, value: Any?): Boolean = when(key) {
+        "meter_name_0","meter_name_1","name_a","name_b" -> value is String &&
+            value.length in 1..80 && value.none { it.isISOControl() }
+        "live" -> value is Boolean
+        "poll_sec" -> value is Int && value in 30..600
+        "reading_day","switch_a","switch_b" -> value is Int && value in 1..31
+        "rate","pump_month","limit" -> value is Float && value.isFinite() && value >= 0
+        else -> false
+    }
 
     fun csv(days: List<DayUsage>): String {
         val sb = StringBuilder("date,solar_units,solar_to_battery,grid_to_battery,battery_to_load,grid_to_load,total_load,peak_solar_w,peak_load_w,grid_units\n")
@@ -19,13 +30,13 @@ object Backup {
         return sb.toString()
     }
 
-    fun includePref(key: String) = skipPrefixes.none { key.startsWith(it) }
+    fun includePref(key: String) = key in portableKeys
 
     /** Typed line: P<F>key<F>type<F>value, type S=string I=int L=long F=float B=boolean. */
     fun encode(prefs: Map<String, Any?>, days: List<DayUsage>): String {
         val sb = StringBuilder(HEADER).append('\n')
         for ((k, v) in prefs.toSortedMap()) {
-            if (!includePref(k) || v == null) continue
+            if (!portableValue(k,v) || v == null) continue
             val (t, s) = when (v) {
                 is Boolean -> "B" to v.toString()
                 is Int -> "I" to v.toString()
@@ -64,7 +75,7 @@ object Backup {
                     "S" -> v.replace('\u001e', '\n')
                     else -> null
                 }
-                if (value != null) prefs[k] = value
+                if (value != null && portableValue(k,value)) prefs[k] = value
             } else if (p[0] == "D" && p.size >= 3) {
                 val n = p[2].split(",").mapNotNull { it.toDoubleOrNull() }
                 if (n.size == 8) days += DayUsage(p[1], n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7])

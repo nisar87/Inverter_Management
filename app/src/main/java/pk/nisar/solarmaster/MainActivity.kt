@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.service.Engine
 import pk.nisar.solarmaster.ui.*
@@ -61,6 +62,22 @@ fun Root(startTab: Int = 0) {
     }
 
     Surface(Modifier.fillMaxSize(), color = C.bg) {
+        if (!Store.secureOk) {
+            val scope = rememberCoroutineScope()
+            var retrying by remember { mutableStateOf(false) }
+            Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.Center) {
+                Text("Secure storage unavailable",style=MaterialTheme.typography.titleLarge)
+                Text("Unlock your phone and retry to access saved connections. Solar Master has paused credential access.")
+                Button(enabled=!retrying,onClick={
+                    retrying=true
+                    scope.launch {
+                        try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Store.openSecureStorage(ctx) } }
+                        finally { retrying=false }
+                    }
+                }) { Text(if (retrying) "Checking…" else "Retry secure storage") }
+            }
+            return@Surface
+        }
         if (!shown) { Onboarding(); return@Surface }
         Scaffold(
             containerColor = C.bg,

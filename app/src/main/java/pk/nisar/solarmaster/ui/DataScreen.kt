@@ -97,7 +97,7 @@ fun DataScreen(onBack: () -> Unit) {
             RowItem("Export history as CSV", "Share", "${all.size} days, opens in Excel or Sheets") {
                 share(ctx, "solar-history-${LocalDate.now()}.csv", Backup.csv(all), "text/csv")
             }
-            RowItem("Back up settings and history", "Share", "A text file. The API key and passcode are left out on purpose.") {
+            RowItem("Back up settings and history", "Share", "Includes daily energy history, meter labels, billing days, rate and monitoring preferences. Keep the file private.") {
                 share(ctx, "solar-master-backup-${LocalDate.now()}.txt", Backup.encode(Store.allPrefs(), all), "text/plain")
             }
             RowItem("Restore from a backup", "Choose file", "Asks for your passcode. Automation settings are never restored.") { gate(true) { picker.launch(arrayOf("*/*")) } }

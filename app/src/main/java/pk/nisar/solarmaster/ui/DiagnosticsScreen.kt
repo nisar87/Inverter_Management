@@ -55,7 +55,7 @@ fun DiagnosticsScreen(v: Int, onBack: () -> Unit) {
         }
         if (!Store.secureOk) {
             Section("Storage")
-            GCard(Modifier.fillMaxWidth(), glow = C.danger) { Text("This phone could not give the app encrypted storage, so the API key and passcode are kept without encryption.", color = C.danger, fontSize = 13.sp) }
+            GCard(Modifier.fillMaxWidth(), glow = C.danger) { Text("Encrypted storage is unavailable. Credential access is paused.", color = C.danger, fontSize = 13.sp) }
         }
         Section("Silenced alerts")
         GCard(Modifier.fillMaxWidth()) {

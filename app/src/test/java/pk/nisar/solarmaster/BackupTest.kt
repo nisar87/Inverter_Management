@@ -24,7 +24,7 @@ class BackupTest {
         val prefs = mapOf<String, Any?>("limit" to 150f, "pump_month" to 18f, "live" to true, "reading_day" to 28, "name_a" to "Meter A", "t" to 5L)
         val dec = Backup.decode(Backup.encode(prefs, listOf(d)))!!
         assertEquals(150f, dec.prefs["limit"]); assertEquals(true, dec.prefs["live"]); assertEquals(28, dec.prefs["reading_day"])
-        assertEquals("Meter A", dec.prefs["name_a"]); assertEquals(5L, dec.prefs["t"])
+        assertEquals("Meter A", dec.prefs["name_a"]); assertNull(dec.prefs["t"])
         assertEquals(listOf(d), dec.days)
     }
 
@@ -36,6 +36,16 @@ class BackupTest {
         assertFalse(Backup.includePref("auto_on"))
         assertFalse(Backup.includePref("tuner_apply"))
         assertFalse(Backup.includePref("auto_t_batt_grid"))
+    }
+
+    @Test fun unknownAndMalformedKeysAreRejectedInBothDirections() {
+        val prefs = mapOf("future_secret" to "fixture", "api_key" to "fixture",
+            "load_generation" to "sample", "poll_sec" to "60", "rate" to Float.NaN)
+        assertTrue(Backup.decode(Backup.encode(prefs, emptyList()))!!.prefs.isEmpty())
+        val f = 31.toChar()
+        val raw = listOf(Backup.HEADER, "P${f}api_key${f}S${f}fixture",
+            "P${f}poll_sec${f}S${f}60", "P${f}reading_day${f}I${f}55")
+        assertTrue(Backup.decode(raw.joinToString("\n"))!!.prefs.isEmpty())
     }
 
     @Test fun rejectsOtherFiles() {

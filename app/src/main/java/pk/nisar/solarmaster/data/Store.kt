@@ -12,7 +12,7 @@ import java.time.LocalDate
 /** All persistent state of the app. Simple key/value storage, no database needed. */
 object Store {
     private lateinit var p: SharedPreferences
-    private lateinit var sec: SharedPreferences
+    @Volatile private var sec: SharedPreferences? = null
 
     /** Incremented on every change so the UI refreshes. */
     val version = MutableStateFlow(0)
@@ -20,51 +20,66 @@ object Store {
 
     val ready: Boolean get() = ::p.isInitialized
 
-    /** False only when the phone could not provide encrypted storage; then the key and passcode are kept unencrypted and the app says so. */
-    @Volatile var secureOk = true
+    val secureOk: Boolean get() = sec != null
 
     @Synchronized
     fun init(ctx: Context) {
         if (ready) return
         val app = ctx.applicationContext
         p = app.getSharedPreferences("solar", Context.MODE_PRIVATE)
-        fun open() = EncryptedSharedPreferences.create(
-            "solar_secure", MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), app,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-        sec = try { open() } catch (e: Exception) {
-            // The encrypted file cannot be read (for example after a restore to another phone). It holds only the API key,
-            // the passcode and the update token, which the owner can enter again, so start it fresh instead of storing them in the clear.
-            try { app.deleteSharedPreferences("solar_secure"); open() } catch (e2: Exception) {
-                secureOk = false
-                app.getSharedPreferences("solar_secure_fallback", Context.MODE_PRIVATE)
-            }
-        }
+        openSecureStorage(app)
         loadDays()
         pk.nisar.solarmaster.data.db.History.init(app)
         pk.nisar.solarmaster.data.db.History.save(days.values.toList())
+    }
+
+    /** Keep existing encrypted records intact on failure. The legacy plaintext file is read only for migration. */
+    @Synchronized fun openSecureStorage(ctx: Context) {
+        if (secureOk) return
+        val app = ctx.applicationContext
+        try {
+            val encrypted = EncryptedSharedPreferences.create(
+                "solar_secure", MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), app,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+            val legacy = app.getSharedPreferences("solar_secure_fallback", Context.MODE_PRIVATE)
+            val oldValues = legacy.all
+            val saved = encrypted.all
+            if (oldValues.isNotEmpty()) {
+                val additions = SecretMigration.missing(saved,oldValues)
+                val editor = encrypted.edit()
+                for ((k,v) in additions) editor.putString(k,v)
+                check(editor.commit())
+                check(additions.all { (k,v) -> encrypted.getString(k,null) == v })
+                check(legacy.edit().clear().commit())
+            }
+            sec = encrypted
+        } catch (_: Exception) {
+            sec = null
+        }
+        bump()
     }
 
     fun bump() { version.value = version.value + 1 }
 
     // ---- secrets
     var apiKey: String
-        get() = sec.getString("api_key", "") ?: ""
+        get() = sec?.getString("api_key", "") ?: ""
         set(v) { setLoadCredential("api_key", v.trim()) }
     /** Optional GitHub token for updates when the repository is private. */
     var ghToken: String
-        get() = sec.getString("gh_token", "") ?: ""
-        set(v) { sec.edit().putString("gh_token", v.trim()).apply(); bump() }
+        get() = sec?.getString("gh_token", "") ?: ""
+        set(v) { checkNotNull(sec).edit().putString("gh_token", v.trim()).apply(); bump() }
     /** Whole-house breaker identity and local key. They stay in encrypted storage, out of backups, logs and diagnostics. */
     var tuyaKey: String
-        get() = sec.getString("tuya_key", "") ?: ""
+        get() = sec?.getString("tuya_key", "") ?: ""
         set(v) { setLoadCredential("tuya_key", v.trim()) }
     var tuyaId: String
-        get() = sec.getString("tuya_id", "") ?: ""
+        get() = sec?.getString("tuya_id", "") ?: ""
         set(v) { setLoadCredential("tuya_id", v.trim()) }
     /** Opaque local configuration generation. Credentials and generation change together. */
     @Synchronized private fun setLoadCredential(key: String, value: String) {
+        val sec = checkNotNull(sec)
         if (sec.getString(key, "") == value) return
         sec.edit().putString(key, value)
             .putString("load_generation", java.util.UUID.randomUUID().toString()).apply()
@@ -72,6 +87,7 @@ object Store {
     }
 
     @Synchronized fun loadGeneration(): String {
+        val sec = sec ?: return ""
         sec.getString("load_generation", null)?.let { return it }
         val id = java.util.UUID.randomUUID().toString()
         sec.edit().putString("load_generation", id).apply()
@@ -79,8 +95,8 @@ object Store {
     }
 
     var pin: String
-        get() = sec.getString("pin", "") ?: ""
-        set(v) { sec.edit().putString("pin", v).apply(); bump() }
+        get() = sec?.getString("pin", "") ?: ""
+        set(v) { checkNotNull(sec).edit().putString("pin", v).apply(); bump() }
 
     // ---- generic typed access
     fun f(k: String, d: Float): Float = p.getFloat(k, d)
@@ -160,7 +176,7 @@ object Store {
 
     fun restorePrefs(m: Map<String, Any>) {
         val e = p.edit()
-        for ((k, v) in m) when (v) {
+        for ((k, v) in m) if (pk.nisar.solarmaster.core.Backup.portableValue(k,v)) when (v) {
             is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v); is Long -> e.putLong(k, v)
             is Float -> e.putFloat(k, v); is String -> e.putString(k, v)
         }
