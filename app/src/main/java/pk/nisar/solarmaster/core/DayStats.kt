@@ -53,11 +53,14 @@ object DayStats {
         return lines.take(KEEP).joinToString("\n")
     }
 
-    fun parse(log: String): List<DayStat> = log.lines().mapNotNull {
-        val p = it.split("|")
-        if (p.size < 9) return@mapNotNull null
-        fun d(i: Int) = p[i].toDoubleOrNull() ?: return@mapNotNull null
-        DayStat(p[0], d(1), d(2), d(3), d(4), d(5), d(6), d(7), p[8].toIntOrNull() ?: 0)
+    fun parse(log: String): List<DayStat> = log.lines().mapNotNull { line ->
+        val p = line.split("|")
+        if (p.size < 9) null
+        else {
+            val n = (1..7).map { p[it].toDoubleOrNull() }
+            if (n.any { it == null }) null
+            else DayStat(p[0], n[0]!!, n[1]!!, n[2]!!, n[3]!!, n[4]!!, n[5]!!, n[6]!!, p[8].toIntOrNull() ?: 0)
+        }
     }
 
     /** Days from [days] (newest first) that fall inside the last [n] calendar days up to and including [today], today excluded. */
