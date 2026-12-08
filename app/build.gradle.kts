@@ -13,6 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "pk.nisar.solarmaster"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 35
         versionCode = buildNumber
@@ -28,13 +29,11 @@ android {
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
-            } else {
-                throw GradleException("Signing key missing: set the KEYSTORE_* secrets (see the workflow).")
             }
         }
     }
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("app") }
+        // Debug and instrumentation use the Android debug key.
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("app")
@@ -75,4 +74,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
