@@ -81,3 +81,27 @@ class ActionReceiver : BroadcastReceiver() {
         }
     }
 }
+
+/**
+ * Optional scheduled analysis. Does nothing unless the owner switched it on in Reports, and only asks for periods that are
+ * already complete. The server answers from its cache when a report exists and enforces the monthly cost limit itself.
+ */
+class AiReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
+        Store.init(applicationContext)
+        if (!Store.b("ai_auto", false) || !pk.nisar.solarmaster.data.DeviceLinkRepository.configured) return@withContext Result.success()
+        try {
+            val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))
+            // Daily and weekly only; a monthly report is requested by hand. At most one attempt per period per phone.
+            pk.nisar.solarmaster.core.AiEvidence.latestPeriods(today).filter { it.kind != "monthly" }.forEach { r ->
+                val k = "ai_asked_${r.kind}"
+                if (Store.s(k, "") != r.period) {
+                    Store.set(k, r.period)
+                    pk.nisar.solarmaster.data.DeviceLinkRepository.requestReport(r)
+                }
+            }
+            Result.success()
+        } catch (e: Exception) { Result.success() }
+    }
+}

@@ -112,6 +112,9 @@ object Engine {
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_weather", ExistingPeriodicWorkPolicy.KEEP, weather)
         val maintenance = PeriodicWorkRequestBuilder<MaintenanceWorker>(2, TimeUnit.HOURS).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_maintenance", ExistingPeriodicWorkPolicy.KEEP, maintenance)
+        val ai = PeriodicWorkRequestBuilder<AiReportWorker>(12, TimeUnit.HOURS)
+            .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_ai_reports", ExistingPeriodicWorkPolicy.KEEP, ai)
     }
 
     fun startService(ctx: Context) {

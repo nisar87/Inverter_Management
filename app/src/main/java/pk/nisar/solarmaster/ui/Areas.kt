@@ -23,8 +23,8 @@ fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
 
 @Composable
 fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
-    AreaScaffold("Activity", listOf("Decisions", "Alerts", "Changes", "Maintenance"), onGear, startTab) { i ->
-        when (i) { 0 -> DecisionsScreen(v); 1 -> AlertsScreen(v); 2 -> ChangesScreen(v); else -> MaintenanceScreen() }
+    AreaScaffold("Activity", listOf("Decisions", "Alerts", "Changes", "Maintenance", "Reports", "Phones"), onGear, startTab) { i ->
+        when (i) { 0 -> DecisionsScreen(v); 1 -> AlertsScreen(v); 2 -> ChangesScreen(v); 3 -> MaintenanceScreen(); 4 -> ReportsScreen(); else -> PhonesScreen() }
     }
 
 private val stamp = SimpleDateFormat("d MMM HH:mm", Locale.US)
