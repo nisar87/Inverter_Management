@@ -81,10 +81,11 @@ class DeviceLinkTest {
 
     @Test fun serverUrlRules() {
         assertEquals("https://solar.example.com", ServerUrl.normalize(" https://solar.example.com/ "))
-        assertEquals("http://192.168.1.20:8080", ServerUrl.normalize("http://192.168.1.20:8080"))
-        assertEquals("http://localhost:3000", ServerUrl.normalize("http://localhost:3000"))
-        assertNull(ServerUrl.normalize("http://example.com")); assertNull(ServerUrl.normalize("http://8.8.8.8"))
-        assertNull(ServerUrl.normalize("http://172.32.0.1")); assertNull(ServerUrl.normalize("https://x.com/path"))
-        assertNull(ServerUrl.normalize("ftp://x.com")); assertNull(ServerUrl.normalize("https://x.com:99999"))
+        assertEquals("https://solar.example.com:8443", ServerUrl.normalize("https://Solar.Example.com:8443"))
+        // Plain http is never accepted, on any network: credentials are bound to a TLS origin.
+        assertNull(ServerUrl.normalize("http://192.168.1.20:8080")); assertNull(ServerUrl.normalize("http://localhost:3000"))
+        assertNull(ServerUrl.normalize("http://example.com"))
+        assertNull(ServerUrl.normalize("https://x.com/path")); assertNull(ServerUrl.normalize("https://user:pw@x.com"))
+        assertNull(ServerUrl.normalize("ftp://x.com")); assertNull(ServerUrl.normalize("https://x.com:99999")); assertNull(ServerUrl.normalize("https://"))
     }
 }

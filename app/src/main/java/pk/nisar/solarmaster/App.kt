@@ -12,6 +12,7 @@ class App : Application() {
         Store.init(this)
         Notifier.channels(this)
         Engine.schedule(this)
+        pk.nisar.solarmaster.data.DeviceLinkRepository.startLoop()
         pk.nisar.solarmaster.data.Updater.cleanup(this)
     }
 }

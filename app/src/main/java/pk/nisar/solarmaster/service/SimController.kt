@@ -104,11 +104,30 @@ object SimController {
             batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
             reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence
         )
-        // With a server link the shared instruction applies (it never expires); without one, this phone's own choice.
-        val mode = pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent(now) ?: intent
-        val link = pk.nisar.solarmaster.data.DeviceLinkRepository.state.value
-        val d = EnergyDecisionEngine.evaluate(snap, mode, Policy(reservePct = profile.reservePct))
-        record(now, d, snap, mode, link.role.name + if (pk.nisar.solarmaster.data.DeviceLinkRepository.automationAllowed(now)) "+authorized" else "")
+        // Linked phones never fall back to acting alone: without a fresh server confirmation they hold. Unlinked phones use their own choice.
+        val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
+        val mono = repo.monoClock()
+        val link = repo.state.value
+        val d: Decision; val mode: Intent; val roleText: String
+        if (repo.configured) {
+            val shared = repo.sharedIntent(mono)
+            val role = link.role(mono)
+            mode = shared ?: Intent.AUTO
+            roleText = role.name
+            d = when {
+                shared == null -> Decision(Action.HOLD, listOf("LINK_NOT_CONFIRMED"), false)
+                role != pk.nisar.solarmaster.core.DeviceRole.CONTROLLER -> Decision(Action.HOLD, listOf("NOT_CONTROLLER"), false)
+                else -> EnergyDecisionEngine.evaluate(snap, shared, Policy(reservePct = profile.reservePct)).let { e ->
+                    // A request needs a live approval for this exact operation; the cached cycle approval is not enough.
+                    if ((e.action == Action.REQUEST_ON || e.action == Action.REQUEST_OFF) && !repo.authorizeFor("sim:${now}:${e.action}", mono))
+                        Decision(Action.HOLD, listOf("SERVER_APPROVAL_REFUSED") + e.reasons, false) else e
+                }
+            }
+        } else {
+            mode = intent; roleText = "STANDALONE"
+            d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = profile.reservePct))
+        }
+        record(now, d, snap, mode, roleText)
         latest.value = d
         return d
     }

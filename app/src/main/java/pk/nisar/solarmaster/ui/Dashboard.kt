@@ -256,9 +256,9 @@ fun GridControl() {
     val d by pk.nisar.solarmaster.service.SimController.latest.collectAsState()
     val link by pk.nisar.solarmaster.data.DeviceLinkRepository.state.collectAsState()
     // With a server link the shared instruction is shown, so every phone agrees on what the owner chose.
-    LaunchedEffect(link.status?.intentGen, link.role) {
+    LaunchedEffect(link.status?.intentGen, link.lastOkMono) {
         pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent()?.let { shared ->
-            if (shared != intent) { intent = shared; pk.nisar.solarmaster.service.SimController.intent = shared }
+            if (shared != intent) intent = shared
         }
     }
     val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
@@ -273,9 +273,12 @@ fun GridControl() {
                 val on = i == intent
                 Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else androidx.compose.ui.graphics.Color.Transparent)
                     .clickable {
-                        intent = i; pk.nisar.solarmaster.service.SimController.intent = i
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            pk.nisar.solarmaster.data.DeviceLinkRepository.pushIntent(i)
+                            if (pk.nisar.solarmaster.data.DeviceLinkRepository.configured) {
+                                // Linked: the choice takes effect only once the server confirms it; the screen then follows the shared state.
+                                pk.nisar.solarmaster.data.DeviceLinkRepository.pushIntent(i)
+                                pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent()?.let { intent = it }
+                            } else { intent = i; pk.nisar.solarmaster.service.SimController.intent = i }
                             pk.nisar.solarmaster.service.SimController.evaluate(force = true)
                         }
                     }, contentAlignment = Alignment.Center) {
@@ -295,7 +298,7 @@ fun GridControl() {
             color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
         link.notice?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
-        if (link.linked) Text(roleText(link.role), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        if (link.linked) Text(roleText(link.role(pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock())), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
     }
 }
 

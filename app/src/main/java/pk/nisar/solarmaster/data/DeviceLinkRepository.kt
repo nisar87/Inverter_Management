@@ -27,20 +27,44 @@ class OkHttpTransport(private val base: String) : Transport {
     }
 }
 
+/** A server approval for one automatic operation. It is bound to everything that could make it wrong. */
+data class Approval(val origin: String, val credential: String, val controllerGeneration: Long, val intentGen: Long, val atMono: Long, val operation: String)
+
+/** An intent submission whose outcome is not known yet. Kept so it is reconciled by its operation id, never blindly repeated. */
+data class PendingIntent(val opId: String, val mode: String, val expectedGen: Long, val origin: String, val createdWallMs: Long)
+
 data class LinkState(
-    val linked: Boolean = false, val status: AuthorityState? = null, val lastOkMs: Long? = null, val error: String? = null,
-    val role: DeviceRole = DeviceRole.UNLINKED, val authorizedAtMs: Long? = null, val authorizedGeneration: Long? = null,
-    val ai: AiStatus? = null, val reports: List<AiReport> = emptyList(), val aiError: String? = null, val notice: String? = null
-)
+    val linked: Boolean = false, val status: AuthorityState? = null, val lastOkMono: Long? = null, val error: String? = null,
+    val approval: Approval? = null, val ai: AiStatus? = null, val reports: List<AiReport> = emptyList(), val aiError: String? = null,
+    val notice: String? = null, val pending: PendingIntent? = null
+) {
+    /** Role at the moment of asking. Never cached: it depends on how old the last confirmed answer is. */
+    fun role(mono: Long): DeviceRole = DeviceRoles.of(linked, status, lastOkMono, mono)
+}
 
 /**
- * Optional multi-phone link. Nothing here is needed for monitoring, metering or the simulated decisions; when the link is
- * absent or unreachable the phone simply has no shared state and is NOT a controller. Nothing here can switch equipment.
+ * Optional multi-phone link. Nothing here is needed for monitoring, metering or the simulated decisions. When the link is
+ * configured, a phone that cannot be confirmed by the server is NOT a controller and does not fall back to acting alone;
+ * only unlinking this phone returns it to standalone use. Nothing here can switch equipment.
+ *
+ * Time: every freshness test uses the monotonic clock, so wall-clock changes cannot extend an approval.
  */
 object DeviceLinkRepository {
     val state = MutableStateFlow(LinkState())
     /** Replaced only by tests, so the real repository logic can be driven without a network. */
     @Volatile internal var transportFactory: (String) -> Transport = { OkHttpTransport(it) }
+    @Volatile internal var monoClock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+    @Volatile internal var wallClock: () -> Long = { System.currentTimeMillis() }
+
+    const val INTENT_FRESH_MS = 30_000L
+    const val PENDING_MAX_AGE_MS = 10 * 60_000L
+
+    /** Bumped by anything that changes who this phone is talking to or as whom; results of earlier requests are then discarded. */
+    private val epoch = java.util.concurrent.atomic.AtomicLong()
+    private val syncLock = Any()
+    private val applyLock = Any()
+
+    private data class Identity(val origin: String, val credential: String)
 
     fun deviceId(): String {
         val saved = Store.s("device_id", "")
@@ -50,18 +74,27 @@ object DeviceLinkRepository {
         return id
     }
 
-    private fun base(): String? = ServerUrl.normalize(Store.s("server_url", ""))
-    private fun link(): DeviceLink? = base()?.let { b -> Store.deviceToken.takeIf { it.isNotEmpty() }?.let { DeviceLink(transportFactory(b), token = { Store.deviceToken.ifEmpty { null } }) } }
-    val configured: Boolean get() = link() != null
+    private fun fingerprint(token: String) = java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+
+    /** The credential counts only for the origin it was issued by. A changed address means "not linked" until the owner enrols again. */
+    private fun identity(): Identity? {
+        val origin = ServerUrl.normalize(Store.s("server_url", "")) ?: return null
+        val token = Store.deviceToken.takeIf { it.isNotEmpty() } ?: return null
+        if (Store.s("device_token_origin", "") != origin) return null
+        return Identity(origin, fingerprint(token))
+    }
+    private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { Store.deviceToken.ifEmpty { null } })
+    val configured: Boolean get() = identity() != null
 
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false
+        if (n != ServerUrl.normalize(Store.s("server_url", ""))) { epoch.incrementAndGet(); state.value = LinkState() }
         Store.set("server_url", n); return true
     }
 
     /** The owner's passcode is used once to enroll this phone and is not kept. Returns null on success or a plain-words problem. */
     fun enroll(url: String, passcode: String, name: String): String? {
-        val b = ServerUrl.normalize(url) ?: return "Use an https address, or http only on your own network."
+        val b = ServerUrl.normalize(url) ?: return "Use the https address of your server."
         val t = OkHttpTransport(b)
         return try {
             val login = t.call("POST", "/api/login", null, JSONObject().put("passcode", passcode).toString())
@@ -79,79 +112,191 @@ object DeviceLinkRepository {
             var r = owner("/api/authority/enroll", JSONObject().put("deviceId", id).put("name", name.take(40)))
             if (r.code != 200 && JSONObject(r.body).optString("reason") == "already_enrolled") r = owner("/api/authority/rotate", JSONObject().put("deviceId", id))
             if (r.code != 200) return "The server refused enrolment (${JSONObject(r.body).optString("reason", "error")})."
-            Store.set("server_url", b)
-            Store.deviceToken = JSONObject(r.body).getString("token")
+            val token = JSONObject(r.body).getString("token")
+            synchronized(applyLock) {
+                epoch.incrementAndGet()
+                clearPending()
+                Store.set("server_url", b); Store.set("device_token_origin", b); Store.deviceToken = token
+                state.value = LinkState()
+            }
             null
         } catch (e: IOException) { "The server could not be reached." } catch (e: Exception) { "The server gave an unexpected answer." }
     }
 
     fun unlink() {
-        Store.deviceToken = ""; state.value = LinkState()
+        synchronized(applyLock) {
+            epoch.incrementAndGet(); clearPending()
+            Store.deviceToken = ""; Store.set("device_token_origin", "")
+            state.value = LinkState()
+        }
     }
 
-    /** Called from the monitoring loop and the Phones screen. IO only. Never throws. */
-    @Synchronized fun sync(now: Long = System.currentTimeMillis()) {
-        val l = link()
-        if (l == null) { state.value = LinkState(); return }
+    // ---- uncertain intent submissions, persisted so a restart cannot lose or double them ----
+    private fun savePending(p: PendingIntent) = Store.set("intent_pending", listOf(p.opId, p.mode, p.expectedGen, p.origin, p.createdWallMs).joinToString("|"))
+    private fun clearPending() = Store.set("intent_pending", "")
+    fun loadPending(): PendingIntent? {
+        val f = Store.s("intent_pending", "").split("|")
+        if (f.size != 5) return null
+        return PendingIntent(f[0], f[1], f[2].toLongOrNull() ?: return null, f[3], f[4].toLongOrNull() ?: return null)
+    }
+
+    /**
+     * Called from the heartbeat loop and the Phones screen. IO only; never throws. Any failure withdraws the approval
+     * at once. A result that arrives after unlink, re-enrolment or an address change is discarded.
+     */
+    fun sync(mono: Long = monoClock()) = synchronized(syncLock) {
+        val id = identity()
+        if (id == null) { synchronized(applyLock) { if (state.value.linked) state.value = LinkState() }; return@synchronized }
+        val startEpoch = epoch.get()
+        val l = link(id)
         val prev = state.value
         val st = l.status()
-        var authAt = prev.authorizedAtMs; var authGen = prev.authorizedGeneration
-        var last = prev.lastOkMs; var status = prev.status
+        var approval: Approval? = null
+        var pending = loadPending()
+        var notice: String? = null
         if (st.ok) {
-            last = now; status = st.value
             val s = st.value!!
+            pending = reconcile(l, pending, id, s)
             if (s.youAreController) {
-                // Announce, then ask. A heartbeat or approval from an earlier generation never carries over.
+                // Announce, then ask. Only a complete success gives an approval; anything less leaves none.
                 val hb = l.heartbeat(s.generation)
                 val a = if (hb.ok) l.authorize(s.generation, s.intentGen) else null
-                if (a != null && a.ok) { authAt = now; authGen = s.generation } else { authAt = null; authGen = null }
-            } else { authAt = null; authGen = null }
-        } else if (st.code == 401) { status = null; last = null; authAt = null; authGen = null }
-        val role = DeviceRoles.of(true, status, last, now)
-        state.value = prev.copy(linked = true, status = status, lastOkMs = last, role = role, authorizedAtMs = authAt, authorizedGeneration = authGen,
-            error = when { st.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 401 -> "This phone is no longer enrolled."; else -> "The server answered with an error." })
+                if (a != null && a.ok) approval = Approval(id.origin, id.credential, s.generation, s.intentGen, mono, "cycle")
+            }
+        }
+        synchronized(applyLock) {
+            if (epoch.get() != startEpoch || identity() != id) return@synchronized      // the world changed while the request was in flight
+            state.value = prev.copy(linked = true,
+                status = if (st.ok) st.value else if (st.code == 401) null else prev.status,
+                lastOkMono = if (st.ok) mono else if (st.code == 401) null else prev.lastOkMono,
+                approval = approval, pending = pending,
+                error = when { st.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 401 -> "This phone is no longer enrolled."; else -> "The server answered with an error." },
+                notice = prev.notice)
+        }
     }
 
-    /** The shared instruction, only while the link is current. Keep ON / Keep OFF do not expire on the server. */
-    fun sharedIntent(now: Long = System.currentTimeMillis()): Intent? {
+    /** Resolve an earlier uncertain submission by repeating the SAME operation id: the server answers with what it already did. */
+    private fun reconcile(l: DeviceLink, p: PendingIntent?, id: Identity, s: AuthorityState): PendingIntent? {
+        if (p == null) return null
+        if (p.origin != id.origin || wallClock() - p.createdWallMs !in 0..PENDING_MAX_AGE_MS) { clearPending(); return null }
+        val r = l.submitIntent(p.mode, p.expectedGen, p.opId)
+        return when {
+            r.ok -> { clearPending(); null }                             // applied (now or earlier)
+            r.unreachable || r.code >= 500 || r.code == 429 -> p         // still unknown; keep and try again
+            else -> { clearPending(); null }                             // refused (for example stale): definitely not applied
+        }
+    }
+
+    /** The shared instruction, only while the server confirmed it recently. Offline or unconfirmed means no shared instruction. */
+    fun sharedIntent(mono: Long = monoClock()): Intent? {
         val s = state.value
-        if (!s.linked || s.role == DeviceRole.OFFLINE || s.role == DeviceRole.UNLINKED) return null
+        if (!s.linked || s.lastOkMono == null || mono - s.lastOkMono !in 0..INTENT_FRESH_MS) return null
+        if (s.role(mono) == DeviceRole.OFFLINE) return null
         return s.status?.let { runCatching { Intent.valueOf(it.intentMode) }.getOrNull() }
     }
 
-    fun automationAllowed(now: Long = System.currentTimeMillis()): Boolean {
+    /** Cached check: every binding must still hold. Display and gating of cheap decisions only; an action asks [authorizeFor]. */
+    fun automationAllowed(mono: Long = monoClock(), operation: String? = null): Boolean {
         val s = state.value
-        return DeviceRoles.mayAutomate(s.role, s.authorizedAtMs, s.authorizedGeneration, s.status?.generation, now)
+        val a = s.approval ?: return false
+        val id = identity() ?: return false
+        val st = s.status ?: return false
+        return DeviceRoles.mayAutomate(s.role(mono), a.atMono, a.controllerGeneration, st.generation, mono) &&
+            a.intentGen == st.intentGen && a.origin == id.origin && a.credential == id.credential &&
+            (operation == null || a.operation == operation)
     }
 
-    /** Sends the owner's choice with the generation this phone last saw. A newer instruction from another phone wins. */
+    /** Live server approval for ONE operation, immediately before it would run. Fails closed on any doubt. */
+    fun authorizeFor(operation: String, mono: Long = monoClock()): Boolean = synchronized(syncLock) {
+        val id = identity() ?: return@synchronized false
+        val startEpoch = epoch.get()
+        val l = link(id)
+        val st = l.status()
+        val s = st.value ?: return@synchronized false.also { withdraw(startEpoch) }
+        if (!s.youAreController) return@synchronized false.also { withdraw(startEpoch) }
+        val a = l.authorize(s.generation, s.intentGen)
+        val ok = st.ok && a.ok
+        val applied = synchronized(applyLock) {
+            if (epoch.get() != startEpoch || identity() != id) false
+            else {
+                state.value = state.value.copy(status = s, lastOkMono = mono,
+                    approval = if (ok) Approval(id.origin, id.credential, s.generation, s.intentGen, mono, operation) else null)
+                true
+            }
+        }
+        ok && applied
+    }
+
+    private fun withdraw(startEpoch: Long) = synchronized(applyLock) { if (epoch.get() == startEpoch) state.value = state.value.copy(approval = null) }
+
+    /**
+     * Sends the owner's choice against the instruction generation this phone last saw. The result is applied only after the
+     * server confirms it; a refusal or an unknown outcome never becomes the effective instruction.
+     */
     fun pushIntent(mode: Intent): String? {
-        val l = link() ?: return null
-        val seen = state.value.status?.intentGen ?: return "Not synced yet."
-        val r = l.submitIntent(mode.name, seen)
+        val id = identity() ?: return null
+        val l = link(id)
+        val seen = state.value.status?.intentGen
+        if (seen == null || sharedIntent() == null) {
+            state.value = state.value.copy(notice = "The server has not confirmed this phone just now, so nothing was changed. Try again when it is connected.")
+            return state.value.notice
+        }
+        val existing = loadPending()
+        val p = if (existing != null && existing.mode == mode.name && existing.expectedGen == seen && existing.origin == id.origin) existing
+                else PendingIntent(java.util.UUID.randomUUID().toString(), mode.name, seen, id.origin, wallClock())
+        savePending(p)                                                    // written before sending, so a crash cannot lose the operation id
+        val r = l.submitIntent(p.mode, p.expectedGen, p.opId)
         val msg = when {
-            r.ok -> null
-            r.unreachable -> "The server could not be reached, so other phones were not told."
-            r.reason == "stale_generation" -> "Another phone changed this first. Showing the newer choice."
-            else -> "The server did not accept this choice."
+            r.ok -> { clearPending(); null }
+            r.unreachable || r.code >= 500 || r.code == 429 -> "The server did not confirm the change. It will be checked again; other phones may not have it yet."
+            r.reason == "stale_generation" -> { clearPending(); "Another phone changed this first. Showing the newer choice." }
+            else -> { clearPending(); "The server did not accept this choice." }
         }
         sync()
         state.value = state.value.copy(notice = msg)
         return msg
     }
 
+    /** Before a manual inverter-setting write: only the confirmed controller may write, so two phones cannot change the inverter at once. */
+    fun manualWriteBlock(): String? {
+        if (!configured) return null
+        sync()
+        val s = state.value
+        return if (s.role(monoClock()) == DeviceRole.CONTROLLER) null
+        else "This phone is linked to a server and is not the confirmed controller right now. Change inverter settings from the controller phone, or unlink this phone."
+    }
+
+    private var loop: kotlinx.coroutines.Job? = null
+    /** Heartbeats on their own schedule, independent of inverter polling and database work. */
+    @Synchronized fun startLoop() {
+        if (loop?.isActive == true) return
+        loop = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            while (true) {
+                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) sync() } catch (e: Exception) { }
+                kotlinx.coroutines.delay(10_000)
+            }
+        }
+    }
+
     fun refreshAi() {
-        val l = link() ?: return
+        val id = identity() ?: return
+        if (pk.nisar.solarmaster.ui.Demo.on) return
+        val l = link(id)
+        val startEpoch = epoch.get()
         val st = l.aiStatus(); val rep = l.aiReports()
-        state.value = state.value.copy(ai = st.value, reports = rep.value ?: state.value.reports,
-            aiError = when { st.ok && rep.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 404 -> "The server has no AI advisor configured."; else -> "Reports could not be loaded." })
+        synchronized(applyLock) {
+            if (epoch.get() != startEpoch || identity() != id) return
+            state.value = state.value.copy(ai = st.value, reports = rep.value ?: state.value.reports,
+                aiError = when { st.ok && rep.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 404 -> "The server has no AI advisor configured."; else -> "Reports could not be loaded." })
+        }
     }
 
     /** One paid attempt per period at most; the server answers from its cache when a report already exists. */
     fun requestReport(r: ReportRequest, ctx: AiEvidence.Context = AiEvidence.Context()): String {
-        val l = link() ?: return "This phone is not linked to a server."
+        val id = identity() ?: return "This phone is not linked to a server."
+        if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not request reports."
         val ev = AiEvidence.forRequest(r, Store.daysSnapshot(), ctx) ?: return "That period is not complete yet, or there are no usable numbers for it."
-        val out = l.aiReport(r.kind, r.period, ev)
+        val out = link(id).aiReport(r.kind, r.period, ev)
         refreshAi()
         val o = out.value
         return when {

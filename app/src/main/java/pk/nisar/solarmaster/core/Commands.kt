@@ -96,6 +96,8 @@ object Commands {
         check(active.tryLock()) { "Another change is awaiting confirmation." }
         try {
             val dao = journal()
+            // Cross-phone arbitration: with a server link, only the confirmed controller may write to the inverter.
+            pk.nisar.solarmaster.data.DeviceLinkRepository.manualWriteBlock()?.let { error(it) }
             check(!source.auto && Store.secureOk && generation.isNotBlank() && generation == Store.loadGeneration()) {
                 "Manual review of the current inverter is required."
             }

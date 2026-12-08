@@ -50,18 +50,13 @@ object DeviceRoles {
 }
 
 object ServerUrl {
-    /** https anywhere; plain http only for this machine or a private network address. Anything else is refused. */
+    /** https only, origin only (no path, no credentials). Plain http is never accepted: credentials are bound to a TLS origin. */
     fun normalize(text: String): String? {
         val t = text.trim().trimEnd('/')
-        val m = Regex("^(https?)://([A-Za-z0-9.-]+)(:[0-9]{1,5})?$").matchEntire(t) ?: return null
-        val (scheme, host, port) = m.destructured
+        val m = Regex("^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?$").matchEntire(t) ?: return null
+        val port = m.groupValues[5]
         if (port.isNotEmpty() && port.drop(1).toInt() !in 1..65535) return null
-        if (scheme == "https") return t
-        val h = host.lowercase()
-        val octets = h.split(".").mapNotNull { it.toIntOrNull() }
-        val privateIp = octets.size == 4 && h.split(".").size == 4 && octets.all { it in 0..255 } &&
-            (octets[0] == 10 || octets[0] == 127 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] in 16..31))
-        return if (h == "localhost" || h.endsWith(".local") || privateIp) t else null
+        return t.lowercase()
     }
 }
 

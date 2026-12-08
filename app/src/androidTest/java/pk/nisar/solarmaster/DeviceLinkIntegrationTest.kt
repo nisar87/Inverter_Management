@@ -12,93 +12,145 @@ import java.io.IOException
 
 /**
  * Drives the real repository (real Store, real DeviceLink parsing, real role and gate logic) against an in-memory server
- * that follows the server's documented behaviour. Nothing is injected into the UI; this checks state moves through the
- * repository the way the app uses it.
+ * that follows the server's documented behaviour. Nothing is injected into the UI. The monotonic clock is injected so
+ * freshness can be tested without sleeping.
  */
 class DeviceLinkIntegrationTest {
     private class FakeServer : Transport {
         var generation = 3L; var controller: String? = "phone-test"; var intentMode = "AUTO"; var intentGen = 1L
-        var down = false; var authorizeOk = true
+        var down = false; var authorizeOk = true; var dropIntentReply = false
+        var duringStatus: (() -> Unit)? = null
+        val ops = mutableMapOf<String, String>()
         override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {
             if (down) throw IOException("down")
-            if (deviceToken != "tok") return HttpReply(401, """{"reason":"bad_token"}""")
+            if (deviceToken != "tok" && deviceToken != "tok2") return HttpReply(401, """{"reason":"bad_token"}""")
             return when (path) {
-                "/api/device/status" -> HttpReply(200, """{"controllerId":${controller?.let { "\"$it\"" } ?: "null"},"generation":$generation,"state":"ok","heartbeatAgeMs":null,
-                    "controllerHealthy":true,"intent":{"mode":"$intentMode","gen":$intentGen,"by":null},"you":"phone-test","youAreController":${controller == "phone-test"}}""")
+                "/api/device/status" -> {
+                    val reply = HttpReply(200, """{"controllerId":${controller?.let { "\"$it\"" } ?: "null"},"generation":$generation,"state":"ok","heartbeatAgeMs":null,
+                        "controllerHealthy":true,"intent":{"mode":"$intentMode","gen":$intentGen,"by":null},"you":"phone-test","youAreController":${controller == "phone-test"}}""")
+                    duringStatus?.invoke(); reply
+                }
                 "/api/device/heartbeat" -> HttpReply(200, """{"ok":true}""")
                 "/api/device/authorize" -> HttpReply(200, """{"allowed":$authorizeOk}""")
                 "/api/device/intent" -> {
-                    val j = org.json.JSONObject(jsonBody!!)
-                    if (j.getLong("expectedGen") != intentGen) HttpReply(409, """{"ok":false,"reason":"stale_generation"}""")
-                    else { intentMode = j.getString("mode"); intentGen++; HttpReply(200, """{"ok":true,"duplicate":false,"intent":{"mode":"$intentMode","gen":$intentGen}}""") }
+                    val j = org.json.JSONObject(jsonBody!!); val op = j.getString("opId")
+                    val reply = ops[op]?.let { HttpReply(200, """{"ok":true,"duplicate":true,"intent":$it}""") } ?: run {
+                        if (j.getLong("expectedGen") != intentGen) HttpReply(409, """{"ok":false,"reason":"stale_generation"}""")
+                        else { intentMode = j.getString("mode"); intentGen++; val i = """{"mode":"$intentMode","gen":$intentGen}"""; ops[op] = i; HttpReply(200, """{"ok":true,"duplicate":false,"intent":$i}""") }
+                    }
+                    if (dropIntentReply) throw IOException("reply lost") else reply
                 }
                 else -> HttpReply(404, "{}")
             }
         }
     }
     private val server = FakeServer()
+    private var mono = 1_000_000L
 
     @Before fun setUp() {
         Store.init(InstrumentationRegistry.getInstrumentation().targetContext)
-        Store.set("server_url", "https://solar.example.com"); Store.deviceToken = "tok"
+        Store.set("server_url", "https://solar.example.com"); Store.set("device_token_origin", "https://solar.example.com"); Store.deviceToken = "tok"
+        Store.set("intent_pending", "")
         DeviceLinkRepository.transportFactory = { server }
+        DeviceLinkRepository.monoClock = { mono }
         DeviceLinkRepository.state.value = pk.nisar.solarmaster.data.LinkState()
     }
     @After fun tearDown() {
         DeviceLinkRepository.unlink(); Store.set("server_url", "")
         DeviceLinkRepository.transportFactory = { pk.nisar.solarmaster.data.OkHttpTransport(it) }
+        DeviceLinkRepository.monoClock = { android.os.SystemClock.elapsedRealtime() }
     }
+    private fun role() = DeviceLinkRepository.state.value.role(mono)
 
     @Test fun controllerGetsFreshApprovalAndSharedIntent() {
-        DeviceLinkRepository.sync()
-        assertEquals(DeviceRole.CONTROLLER, DeviceLinkRepository.state.value.role)
-        assertTrue(DeviceLinkRepository.automationAllowed())
-        assertEquals(Intent.AUTO, DeviceLinkRepository.sharedIntent())
+        DeviceLinkRepository.sync(mono)
+        assertEquals(DeviceRole.CONTROLLER, role()); assertTrue(DeviceLinkRepository.automationAllowed(mono)); assertEquals(Intent.AUTO, DeviceLinkRepository.sharedIntent(mono))
     }
 
-    @Test fun serverRefusalOrOutageRemovesAutomation() {
-        server.authorizeOk = false; DeviceLinkRepository.sync()
-        assertFalse(DeviceLinkRepository.automationAllowed())
-        server.authorizeOk = true; DeviceLinkRepository.sync(); assertTrue(DeviceLinkRepository.automationAllowed())
-        server.down = true
-        // An outage after a successful sync: the approval is not carried on for ever.
-        val later = System.currentTimeMillis() + 25_000
-        DeviceLinkRepository.sync(later)
-        assertFalse(DeviceLinkRepository.automationAllowed(later))
-        assertEquals(DeviceRole.CONTROLLER, DeviceLinkRepository.state.value.role)   // last state still recent, but approval is stale
-        val muchLater = System.currentTimeMillis() + 200_000
-        DeviceLinkRepository.sync(muchLater)
-        assertEquals(DeviceRole.OFFLINE, DeviceLinkRepository.state.value.role); assertNull(DeviceLinkRepository.sharedIntent(muchLater))
+    @Test fun anyFailedSyncWithdrawsApprovalAtOnce() {
+        DeviceLinkRepository.sync(mono); assertTrue(DeviceLinkRepository.automationAllowed(mono))
+        mono += 1_000; server.authorizeOk = false; DeviceLinkRepository.sync(mono)
+        assertFalse(DeviceLinkRepository.automationAllowed(mono))
+        mono += 1_000; server.authorizeOk = true; DeviceLinkRepository.sync(mono); assertTrue(DeviceLinkRepository.automationAllowed(mono))
+        mono += 1_000; server.down = true; DeviceLinkRepository.sync(mono)
+        assertFalse("an unreachable server must not leave a 20 s window", DeviceLinkRepository.automationAllowed(mono))
     }
 
-    @Test fun anotherPhoneBeingControllerMakesThisOneAViewer() {
-        server.controller = "phone-other"; DeviceLinkRepository.sync()
-        assertEquals(DeviceRole.VIEWER, DeviceLinkRepository.state.value.role); assertFalse(DeviceLinkRepository.automationAllowed())
+    @Test fun approvalAndSharedIntentExpireByTheMonotonicClock() {
+        DeviceLinkRepository.sync(mono)
+        mono += 21_000; assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertNotNull(DeviceLinkRepository.sharedIntent(mono))
+        mono += 10_000; assertNull(DeviceLinkRepository.sharedIntent(mono))                     // 31 s without confirmation
+        mono += 70_000; assertEquals(DeviceRole.OFFLINE, role())
     }
 
-    @Test fun generationChangeInvalidatesEarlierApproval() {
-        DeviceLinkRepository.sync(); assertTrue(DeviceLinkRepository.automationAllowed())
-        server.generation++; server.controller = "phone-other"
-        DeviceLinkRepository.sync()
-        assertFalse(DeviceLinkRepository.automationAllowed())
+    @Test fun approvalIsBoundToOperationGenerationAndIntent() {
+        assertTrue(DeviceLinkRepository.authorizeFor("op-a", mono))
+        assertTrue(DeviceLinkRepository.automationAllowed(mono, "op-a")); assertFalse(DeviceLinkRepository.automationAllowed(mono, "op-b"))
+        server.intentGen++                                       // someone changed the instruction
+        DeviceLinkRepository.state.value = DeviceLinkRepository.state.value.copy(status = DeviceLinkRepository.state.value.status!!.copy(intentGen = server.intentGen))
+        assertFalse(DeviceLinkRepository.automationAllowed(mono, "op-a"))
     }
 
-    @Test fun pushedIntentIsSharedAndStaleOneIsRefused() {
-        DeviceLinkRepository.sync()
-        assertNull(DeviceLinkRepository.pushIntent(Intent.KEEP_ON))
-        assertEquals(Intent.KEEP_ON, DeviceLinkRepository.sharedIntent()); assertEquals(2L, server.intentGen)
-        // Another phone changes it first; this phone still holds the older generation.
+    @Test fun generationChangeAndAnotherControllerInvalidateApproval() {
+        DeviceLinkRepository.sync(mono); assertTrue(DeviceLinkRepository.automationAllowed(mono))
+        server.generation++; server.controller = "phone-other"; mono += 1_000; DeviceLinkRepository.sync(mono)
+        assertEquals(DeviceRole.VIEWER, role()); assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertFalse(DeviceLinkRepository.authorizeFor("x", mono))
+    }
+
+    @Test fun anInFlightSyncCannotRestoreAuthorizationAfterUnlink() {
+        server.duringStatus = { DeviceLinkRepository.unlink() }
+        DeviceLinkRepository.sync(mono)
+        assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertFalse(DeviceLinkRepository.state.value.linked)
+        assertNull(DeviceLinkRepository.sharedIntent(mono))
+    }
+
+    @Test fun anInFlightSyncCannotApplyAfterCredentialRotation() {
+        server.duringStatus = { Store.deviceToken = "tok2" }       // the identity changes while the request is in flight
+        DeviceLinkRepository.sync(mono)
+        assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertFalse(DeviceLinkRepository.state.value.linked)
+    }
+
+    @Test fun aChangedServerAddressMeansNotLinkedUntilEnrolledAgain() {
+        DeviceLinkRepository.sync(mono); assertTrue(DeviceLinkRepository.configured)
+        assertTrue(DeviceLinkRepository.saveServer("https://other.example.com"))
+        assertFalse(DeviceLinkRepository.configured); assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertNull(DeviceLinkRepository.sharedIntent(mono))
+    }
+
+    @Test fun confirmedIntentOnlyAndStaleIsRefused() {
+        DeviceLinkRepository.sync(mono)
+        assertNull(DeviceLinkRepository.pushIntent(Intent.KEEP_ON)); assertEquals(Intent.KEEP_ON, DeviceLinkRepository.sharedIntent(mono)); assertEquals(2L, server.intentGen)
         server.intentMode = "KEEP_OFF"; server.intentGen = 5
         val saved = DeviceLinkRepository.state.value
         DeviceLinkRepository.state.value = saved.copy(status = saved.status!!.copy(intentGen = 2))
-        val msg = DeviceLinkRepository.pushIntent(Intent.AUTO)
-        assertNotNull(msg); assertEquals("KEEP_OFF", server.intentMode)
-        assertEquals(Intent.KEEP_OFF, DeviceLinkRepository.sharedIntent())
+        assertNotNull(DeviceLinkRepository.pushIntent(Intent.AUTO))
+        assertEquals("KEEP_OFF", server.intentMode); assertEquals(Intent.KEEP_OFF, DeviceLinkRepository.sharedIntent(mono)); assertNull(DeviceLinkRepository.loadPending())
+    }
+
+    @Test fun noRequestIsSentWhileTheServerHasNotConfirmedThisPhone() {
+        DeviceLinkRepository.sync(mono); mono += 40_000
+        assertNotNull(DeviceLinkRepository.pushIntent(Intent.KEEP_OFF)); assertEquals("AUTO", server.intentMode)
+    }
+
+    @Test fun anUncertainSubmissionIsReconciledByItsOperationIdNotRepeated() {
+        DeviceLinkRepository.sync(mono)
+        server.dropIntentReply = true                                   // the server applied it but the answer was lost
+        assertNotNull(DeviceLinkRepository.pushIntent(Intent.KEEP_ON))
+        assertEquals("KEEP_ON", server.intentMode); assertEquals(2L, server.intentGen)
+        val pending = DeviceLinkRepository.loadPending(); assertNotNull(pending)
+        server.dropIntentReply = false; mono += 1_000
+        DeviceLinkRepository.sync(mono)                                   // reconciles with the same operation id
+        assertEquals(2L, server.intentGen)                                // not applied a second time
+        assertNull(DeviceLinkRepository.loadPending()); assertEquals(Intent.KEEP_ON, DeviceLinkRepository.sharedIntent(mono))
+    }
+
+    @Test fun aLinkedPhoneThatLosesTheServerDoesNotActAlone() {
+        DeviceLinkRepository.sync(mono); server.down = true; mono += 100_000; DeviceLinkRepository.sync(mono)
+        assertTrue(DeviceLinkRepository.configured); assertNull(DeviceLinkRepository.sharedIntent(mono)); assertFalse(DeviceLinkRepository.automationAllowed(mono))
+        assertNotNull(DeviceLinkRepository.manualWriteBlock())
     }
 
     @Test fun unenrolledPhoneIsNeverAController() {
-        DeviceLinkRepository.unlink(); DeviceLinkRepository.sync()
-        assertEquals(DeviceRole.UNLINKED, DeviceLinkRepository.state.value.role)
-        assertFalse(DeviceLinkRepository.automationAllowed()); assertNull(DeviceLinkRepository.sharedIntent())
+        DeviceLinkRepository.unlink(); DeviceLinkRepository.sync(mono)
+        assertEquals(DeviceRole.UNLINKED, role()); assertFalse(DeviceLinkRepository.automationAllowed(mono)); assertNull(DeviceLinkRepository.sharedIntent(mono))
     }
 }

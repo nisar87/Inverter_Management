@@ -29,7 +29,7 @@ fun PhonesScreen() {
         StatusBanner(Kind.Info, "Optional", "Everything works on one phone without this. Linking is only for sharing your choice between phones. Nothing is switched yet.", modifier = Modifier.padding(bottom = 12.dp))
         GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Text("This phone", color = C.dim, fontSize = T.cap)
-            Text(roleText(link.role), color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            Text(roleText(link.role(DeviceLinkRepository.monoClock())), color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             link.error?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
             link.status?.let { s ->
                 Text("Shared choice: ${intentText(s.intentMode)}", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
