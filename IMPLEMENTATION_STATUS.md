@@ -44,8 +44,32 @@ There is no way to tell scheduled isolation from real load shedding in this mont
 - No credentials, device IDs or raw telemetry are committed.
 - Tuner stays report-only (spec 4, 9.1).
 
-## Next
-1. Write-path audit and `CommandCoordinator` with a journal (spec 4).
-2. Wire the import into Settings and show the coverage report.
-3. Room tables for samples, grid events and the command journal.
-4. Tuya adapter interfaces and decoder with the observed DPS fixtures.
+## Integration status (dev branch, CI green at 524dcce; later commits build the screenshots)
+
+Levels: **Core** = tested logic only. **Integrated** = wired into the running app. **Simulated** = exercised against fake devices or recorded fixtures. **Live** = verified on real hardware.
+
+| Area | Core | Integrated | Simulated | Live |
+|---|---|---|---|---|
+| Command door, stale-data gate, cooldown, read-back | yes | yes (all inverter writes) | unit tests | no |
+| API rate limit persisted across restarts | yes | yes | unit tests | no |
+| History import (ZIP, no duplicates, unknown faults kept) | yes | yes (Settings, Data) | fixture tests | not on phone |
+| Room v2 migration | yes | yes | real SQLite test | on-device upgrade not run |
+| Tuya 3.4 read-only client, DPS 106 refresh | yes | yes (monitor service, Settings) | fake breaker | **no** |
+| Meter ledger | yes | yes (starting readings, ledger log) | unit tests | no |
+| Decision engine in simulation | yes | yes (records decisions, Home shows them) | unit tests | no, nothing actuates |
+| Three tabs, day and night themes, Auto / Keep ON / Keep OFF | n/a | yes | emulator screenshots | not on your phone |
+
+## Limitations and blockers
+- Nothing has been run on your phone since v1.0.37; the dev work has only been seen on an emulator with invented readings.
+- The Tuya client follows public protocol notes and has never talked to the real breaker. No breaker command exists in the app.
+- Pump and external load stay unknown, so Auto always answers Hold while the breaker is closed.
+- Reserve uses the inverter's battery percentage until the battery estimator is wired in.
+- Screenshots come from a demo mode that only fills in fake readings; it never touches the network.
+
+## Next (in order)
+1. Meters screen on the ledger (active meter budget, simple meter switch) and the guided meter-change flow.
+2. Wire the battery estimator into the reserve; battery coverage and tuner defects.
+3. Loading, offline, stale and error states on every screen; reduce-motion everywhere.
+4. Strict timestamp parsing and nullable measurements across the model.
+5. Weather (Open-Meteo, free), adaptive battery, appliance learning, predictive budgeting.
+6. Live breaker observation test, only with your approval; no actuation before the commissioning gates.
