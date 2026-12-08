@@ -25,17 +25,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         super.onCreate(savedInstanceState)
         Store.init(this)
         pk.nisar.solarmaster.core.Commands.reconcileAfterRestart()
-        setContent { SolarTheme { Root() } }
+        val demo = intent?.getBooleanExtra("demo", false) == true
+        if (demo) Demo.enter()
+        val dark = if (intent?.hasExtra("dark") == true) intent.getBooleanExtra("dark", true) else null
+        val start = intent?.getIntExtra("tab", 0) ?: 0
+        setContent { if (dark != null) SolarTheme(dark) { Root(start) } else SolarTheme { Root(start) } }
     }
 }
 
 @Composable
-fun Root() {
+fun Root(startTab: Int = 0) {
     val ctx = LocalContext.current
     val v by Store.version.collectAsState()
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(startTab) }
     var settingsOpen by remember { mutableStateOf(false) }
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
+    val shown = hasKey || Demo.on
 
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
@@ -54,7 +59,7 @@ fun Root() {
     }
 
     Surface(Modifier.fillMaxSize(), color = C.bg) {
-        if (!hasKey) { Onboarding(); return@Surface }
+        if (!shown) { Onboarding(); return@Surface }
         Scaffold(
             containerColor = C.bg,
             bottomBar = {
