@@ -12,7 +12,7 @@ object UpdateLogic {
 
     /** The workflow writes a line "sha256: <64 hex digits>" into the release notes. */
     fun parseSha(notes: String): String? =
-        Regex("""sha256:\s*([0-9a-fA-F]{64})""").find(notes)?.groupValues?.get(1)?.lowercase()
+        Regex("""sha256:\s*([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE).find(notes)?.groupValues?.get(1)?.lowercase()
 
     fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
