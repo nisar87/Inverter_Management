@@ -89,15 +89,6 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             Text("No fresh data", color = C.warn, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text("The inverter's WiFi module last reported ${st.updateAgeMin} minutes ago (${st.lastUpdate}). The numbers below are old.", color = C.text, fontSize = 13.sp)
         }
-        if (!st.gridOn) {
-            val since = Store.l("grid_changed", 0)
-            GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.danger) {
-                Text("GRID IS OFF", color = C.danger, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text("Running on ${if (st.pvWatt > 50) "solar + battery" else "battery"}" +
-                        (if (since > 0) " since " + java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(since)) else ""),
-                    color = C.text, fontSize = 13.sp)
-            }
-        }
         if (MeterEngine.pendingSwitch()) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.solar, onClick = onMeters) {
             Text("Time to change to ${Store.meterName(MeterEngine.scheduledMeter(LocalDate.now()))}", color = C.solar, fontWeight = FontWeight.Bold)
             Text("Tap to open Meters and confirm after switching.", color = C.text, fontSize = 13.sp)
@@ -105,7 +96,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
 
         val sentence = when {
             !st.gridOn && st.battPct < 30 -> "Grid is off and the battery is at ${st.battPct.f0()}%."
-            !st.gridOn -> "Grid is off. The house runs on " + (if (st.pvWatt > 50) "solar and battery." else "battery.")
+            !st.gridOn -> "Grid is off. The house runs on " + (if (st.pvWatt > 50) "solar and battery" else "battery") + Store.l("grid_changed", 0).let { if (it > 0) " since " + java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(it)) + "." else "." }
             st.pvWatt > 50 && st.chgW > 5 -> "The sun is charging the battery."
             st.pvWatt > 50 -> "The sun is powering the house."
             else -> "The house runs on the grid."
@@ -113,9 +104,9 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
         Text(sentence, color = C.text, fontSize = T.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
         GridControl()
         Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GCard(Modifier.weight(1f)) { Text("Battery", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.battPct).f0()}%", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold) }
-            GCard(Modifier.weight(1f)) { Text("Solar", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.pvWatt).f0()} W", color = C.solar, fontSize = T.title, fontWeight = FontWeight.Bold) }
-            GCard(Modifier.weight(1f)) { Text("Home", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.loadW).f0()} W", color = C.load, fontSize = T.title, fontWeight = FontWeight.Bold) }
+            GCard(Modifier.weight(1f)) { Text("Battery", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.battPct).f0()}%", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+            GCard(Modifier.weight(1f)) { Text("Solar", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.pvWatt).f0()} W", color = C.solar, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+            GCard(Modifier.weight(1f)) { Text("Home", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.loadW).f0()} W", color = C.load, fontSize = T.title, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
         }
         GCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
