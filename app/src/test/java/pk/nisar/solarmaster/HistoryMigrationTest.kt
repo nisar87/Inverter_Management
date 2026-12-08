@@ -1,0 +1,43 @@
+package pk.nisar.solarmaster
+
+import org.junit.Assert.*
+import org.junit.Test
+import pk.nisar.solarmaster.data.db.HistoryMigrations
+import java.sql.DriverManager
+
+/** Runs the real version 1 to 2 migration statements on a real SQLite database that already holds version 1 data. */
+class HistoryMigrationTest {
+    // CREATE statements exactly as Room generated them in CI for schema version 2 (table name filled in).
+    private val roomSql = mapOf(
+        "telemetry" to "CREATE TABLE IF NOT EXISTS `telemetry` (`minute` INTEGER NOT NULL, `source` TEXT NOT NULL, `acV` REAL, `acHz` REAL, `outV` REAL, `loadVA` REAL, `loadW` REAL, `loadPct` REAL, `battV` REAL, `chargeA` REAL, `dischargeA` REAL, `reportedSoc` REAL, `pvV` REAL, `pvW` REAL, `temps` TEXT NOT NULL, `mode` TEXT NOT NULL, `faultCode` TEXT NOT NULL, PRIMARY KEY(`minute`))",
+        "breaker" to "CREATE TABLE IF NOT EXISTS `breaker` (`epochSec` INTEGER NOT NULL, `importRaw` INTEGER, `closed` INTEGER, `watts` REAL, `volts` REAL, `amps` REAL, `powerFactor` REAL, `faultBits` INTEGER, `prepaidDeci` INTEGER, `quality` TEXT NOT NULL, PRIMARY KEY(`epochSec`))",
+        "decision" to "CREATE TABLE IF NOT EXISTS `decision` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `time` INTEGER NOT NULL, `intent` TEXT NOT NULL, `action` TEXT NOT NULL, `reasons` TEXT NOT NULL, `actuate` INTEGER NOT NULL, `commissioning` TEXT NOT NULL, `inputs` TEXT NOT NULL)"
+    )
+
+    @Test fun migrationMatchesRoomAndKeepsOldData() {
+        assertEquals(roomSql.values.toSet(), HistoryMigrations.V1_V2.toSet())
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            val st = c.createStatement()
+            st.execute("CREATE TABLE IF NOT EXISTS `day_usage` (`date` TEXT NOT NULL, `pv` REAL NOT NULL, `pvBatt` REAL NOT NULL, `gridBatt` REAL NOT NULL, `battLoad` REAL NOT NULL, `gridLoad` REAL NOT NULL, `outLoad` REAL NOT NULL, `peakPv` REAL NOT NULL, `peakLoad` REAL NOT NULL, PRIMARY KEY(`date`))")
+            st.execute("INSERT INTO day_usage VALUES ('2026-11-29', 12.5, 1, 2, 3, 4, 5, 6, 7)")
+            for (q in HistoryMigrations.V1_V2) st.execute(q)
+            val rs = st.executeQuery("SELECT pv FROM day_usage WHERE date = '2026-11-29'")
+            assertTrue(rs.next()); assertEquals(12.5, rs.getDouble(1), 0.0)
+            val names = mutableSetOf<String>()
+            val t = st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'")
+            while (t.next()) names.add(t.getString(1))
+            assertTrue(names.containsAll(listOf("day_usage", "telemetry", "breaker", "decision")))
+            // Running it twice is harmless.
+            for (q in HistoryMigrations.V1_V2) st.execute(q)
+        }
+    }
+
+    @Test fun sameMinuteIsStoredOnce() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            val st = c.createStatement()
+            st.execute(HistoryMigrations.V1_V2[0])
+            val ins = "INSERT OR IGNORE INTO telemetry (minute, source, temps, mode, faultCode) VALUES (100, 'import', '', 'L', '0')"
+            assertEquals(1, st.executeUpdate(ins)); assertEquals(0, st.executeUpdate(ins))
+        }
+    }
+}

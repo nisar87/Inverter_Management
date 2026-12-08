@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.Backup
+import pk.nisar.solarmaster.core.ImportReport
+import pk.nisar.solarmaster.core.TelemetryImport
 import pk.nisar.solarmaster.data.DayUsage
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.db.History
@@ -41,6 +43,8 @@ fun DataScreen(onBack: () -> Unit) {
     var all by remember { mutableStateOf<List<DayUsage>>(emptyList()) }
     var open by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
+    var imp by remember { mutableStateOf<ImportResult?>(null) }
+    var importing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { all = withContext(Dispatchers.IO) { History.all() } }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -57,8 +61,37 @@ fun DataScreen(onBack: () -> Unit) {
         }
     }
 
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importing = true; imp = null
+        scope.launch {
+            imp = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext ImportResult(null, null, "The file could not be opened.")
+                    val texts = if (bytes.size > 3 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) TelemetryImport.readZip(bytes.inputStream())
+                        else listOf(String(bytes, Charsets.UTF_8))
+                    val (samples, report) = TelemetryImport.parse(texts)
+                    if (samples.isEmpty()) ImportResult(report, null, null)
+                    else ImportResult(report, History.storeSamples(samples, "import") to TelemetryImport.codeCounts(samples), null)
+                } catch (e: Exception) { ImportResult(null, null, e.message ?: "The file could not be read.") }
+            }
+            importing = false
+        }
+    }
+
     Screen("Data", "History, export and backup", action = { Pill("Back", C.dim, onClick = onBack) }) {
         note?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.batt) { Text(it, color = C.text, fontSize = 13.sp) } }
+        Section("Import inverter data")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Import a Smart Solar export", if (importing) "Reading…" else "Choose file",
+                "A .zip of daily files, or one day's .xls (it is tab-separated text). Importing twice adds nothing twice.") { if (!importing) importPicker.launch(arrayOf("*/*")) }
+            imp?.let { r -> ImportSummary(r) }
+        }
+        val have = History.telemetryCount()
+        if (have > 0) GCard(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            val span = History.telemetrySpan()
+            RowItem("Minutes stored on this phone", "$have", span?.let { (a, b) -> "${fmtMinute(a)} to ${fmtMinute(b)}" })
+        }
         Section("Export and backup")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Export history as CSV", "Share", "${all.size} days, opens in Excel or Sheets") {
@@ -82,5 +115,32 @@ fun DataScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+data class ImportResult(val report: ImportReport?, val stored: Pair<History.Stored, Pair<Map<String, Int>, Map<String, Int>>>?, val error: String?)
+
+private fun fmtMinute(m: Long): String =
+    java.time.Instant.ofEpochSecond(m * 60).atZone(java.time.ZoneId.of("Asia/Karachi")).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy HH:mm"))
+
+@Composable
+private fun ImportSummary(r: ImportResult) {
+    if (r.error != null) { Text(r.error, color = C.danger, fontSize = T.cap, modifier = Modifier.padding(top = 8.dp)); return }
+    val rep = r.report ?: return
+    Column(Modifier.padding(top = 8.dp)) {
+        Text("Import summary", color = C.text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        val st = r.stored
+        RowItem("Files read", "${rep.files}")
+        RowItem("Rows read", "${rep.rows}")
+        RowItem("Rejected rows", "${rep.invalidRows}", if (rep.invalidRows > 0) "They could not be read and were left out" else null)
+        RowItem("Repeated minutes", "${rep.duplicates}", "Same minute twice in the files; the first is kept")
+        RowItem("Missing minutes", "${rep.missingMinutes}", "Longest gap ${rep.longestGapMin} min. Gaps are never filled in.")
+        if (st != null) {
+            RowItem("New minutes saved", "${st.first.added}")
+            RowItem("Already on this phone", "${st.first.alreadyThere}", "Not saved again")
+            RowItem("Modes seen", st.second.first.entries.joinToString("  ") { "${it.key}: ${it.value}" })
+            RowItem("Fault codes seen", st.second.second.entries.joinToString("  ") { "${it.key}: ${it.value}" }, "Shown as sent. No meaning is assumed for a code.")
+        }
+        rep.problems.take(5).forEach { Text(it, color = C.warn, fontSize = T.cap) }
     }
 }

@@ -77,6 +77,10 @@ object TelemetryImport {
         return list to ImportReport(texts.size, rows, invalid, dupes, missing, longest, list.firstOrNull()?.time, list.lastOrNull()?.time, problems)
     }
 
+    /** How often each mode and fault code appears. Codes are kept as the provider wrote them; none is given a meaning here. */
+    fun codeCounts(samples: List<TelemetrySample>): Pair<Map<String, Int>, Map<String, Int>> =
+        samples.groupingBy { it.mode }.eachCount() to samples.groupingBy { it.faultCode }.eachCount()
+
     /** Reads a zip stream into texts without writing any file. Entry names are never used as paths. Limits stop zip bombs. */
     fun readZip(input: InputStream): List<String> {
         val out = ArrayList<String>()
