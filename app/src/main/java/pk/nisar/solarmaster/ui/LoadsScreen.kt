@@ -47,6 +47,17 @@ fun LoadsScreen() {
                     TextButton(onClick={action=label},enabled=external!=null) { Text(label) }
                 }
             }
+            if (snapshot.source == source && snapshot.episodes.isNotEmpty()) {
+                Text("Recent pump-like demand", color=C.text)
+                snapshot.episodes.forEach { event ->
+                    val duration = (event.throughMs-event.fromMs)/60_000
+                    val day = java.time.Instant.ofEpochMilli(event.fromMs)
+                        .atZone(pk.nisar.solarmaster.core.MeterAccounting.zone)
+                        .format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
+                    Text("$day · $duration min observed · ${"%.3f".format(event.energyWh/1000)} kWh estimated", color=C.dim)
+                }
+                Text("Estimates cover sampled intervals and are already included in whole-house consumption.", color=C.dim)
+            }
             snapshot.error?.let { Text(it,color=C.warn) }
             if (notice.isNotEmpty()) Text(notice,color=C.dim)
         }

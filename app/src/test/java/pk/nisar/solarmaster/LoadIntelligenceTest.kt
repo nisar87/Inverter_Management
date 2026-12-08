@@ -42,6 +42,22 @@ class LoadIntelligenceTest {
         assertTrue(LoadIntelligence.episodes(trace(1200.0).mapIndexed { index,p -> if(index==2) p.copy(watts=600.0) else p },s).isEmpty())
         assertTrue(LoadIntelligence.episodes(trace(1200.0).filterIndexed { i,_ -> i==0 || i==4 },s).isEmpty())
     }
+    @Test fun persistedEpisodesSplitAtUnknownSamplesRevisionChangesAndDeviceReplacement() {
+        val s = PumpSignature(100.0,1200.0,200.0)
+        val p = ExternalPower(now,1200.0,100.0)
+        fun append(at: Long, previousSample: Long?, previous: pk.nisar.solarmaster.data.db.PumpEpisode?,
+                   source: String = "a", revision: String = "1") =
+            pk.nisar.solarmaster.data.db.PumpEpisode.observe(source,revision,s,p.copy(atMs=at),previousSample,previous)!!
+        val first = append(now,null,null)
+        val next = append(now+60_000,now,first)
+        assertEquals(1100.0/60,next.energyWh,1e-8)
+        assertEquals(2,next.samples)
+        assertEquals(1,append(now+80_000,now+70_000,next).samples)
+        assertEquals(1,append(now+120_000,next.throughMs,next,source="b").samples)
+        assertEquals(1,append(now+120_000,next.throughMs,next,revision="2").samples)
+        assertEquals(1,append(now+200_000,next.throughMs,next).samples)
+    }
+
     @Test fun unusualDemandNeedsDistinctCoveredReferenceDaysAndSustainedLoad() {
         val base=(1L..10L).flatMap { d -> (0..24).map { minute -> grid(MeterAccounting.startOf(day.minusDays(d))+12*3600_000L+minute*60_000L,500.0) } }
         val recent=(0..5).map { grid(now-(5-it)*60_000L,1800.0) }

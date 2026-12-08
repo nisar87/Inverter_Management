@@ -47,6 +47,16 @@ jobs:
         shell: bash
         run: |
           for f in app/schemas/*/*.json; do echo "=== $f"; grep -o '"createSql": "[^"]*"' "$f"; done
+      - name: Debug build and lint
+        run: gradle assembleDebug lintDebug --no-daemon --stacktrace
+      - name: Preserve lint and unit test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-verification
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/test-results/testDebugUnitTest/*.xml
       - name: Build
         shell: bash
         run: |

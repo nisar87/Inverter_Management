@@ -3,6 +3,7 @@ package pk.nisar.solarmaster.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
+import pk.nisar.solarmaster.data.db.PumpEpisode
 import pk.nisar.solarmaster.data.db.PumpTraining
 import pk.nisar.solarmaster.data.db.LoadSampleDao
 import pk.nisar.solarmaster.data.db.LoadSample
@@ -11,7 +12,8 @@ import pk.nisar.solarmaster.service.TuyaMonitor
 
 data class LoadSnapshot(val grid: GridPowerPoint?=null, val external: ExternalPower?=null,
     val anomaly: LoadAnomaly?=null, val comparable: Boolean=false, val error: String?=null,
-    val source: String="", val pattern: Boolean?=null, val inputW: Double?=null, val trained: Boolean=false)
+    val source: String="", val pattern: Boolean?=null, val inputW: Double?=null, val trained: Boolean=false,
+    val episodes: List<PumpEpisode> = emptyList())
 
 object LoadRepository {
     val state=MutableStateFlow(LoadSnapshot())
@@ -33,8 +35,7 @@ object LoadRepository {
         return ExternalPower(atMs, w, toleranceW ?: return null)
     }
 
-    private fun signature(dao: LoadSampleDao, source: String, now: Long): PumpSignature? {
-        val sessions = dao.sessions(source)
+    private fun signature(dao: LoadSampleDao, source: String, now: Long, sessions: List<PumpTraining>): PumpSignature? {
         fun samples(label: String): List<ExternalPower> {
             val session = sessions.singleOrNull { it.label == label } ?: return emptyList()
             if (now-session.throughMs !in 0..30L*86_400_000) return emptyList()
@@ -77,25 +78,33 @@ object LoadRepository {
         val residual=if(grid!=null && st!=null && at!=null && st.acKnown && st.fetchedAt in at..now)
             LoadIntelligence.residual(grid,InputPowerPoint(at,st.observedAcW,st.acVolt),confirmed,now) else null
         val snapshot=try {
+            val database = History.meterDatabase() ?: error("Storage unavailable")
+            val dao = database.loads()
+            val sessions = if (current && confirmed) dao.sessions(generation) else emptyList()
+            val learned = signature(dao,generation,now,sessions)
             val anomaly = if (current && b.attemptedAt > 0 && now-b.attemptedAt in 0..LoadIntelligence.MAX_GAP_MS) {
-                val db = History.meterDatabase() ?: error("Storage unavailable")
                 val local = Instant.ofEpochMilli(b.attemptedAt).atZone(MeterAccounting.zone)
                 val row = LoadSample(generation,b.attemptedAt,local.hour,b.freshness.name,grid?.watts,
                     grid?.volts,grid?.amps,grid?.pf,at.takeIf { residual != null },
                     st?.observedAcW.takeIf { residual != null },st?.acVolt.takeIf { residual != null },residual?.watts,residual?.toleranceW)
-                val dao = db.loads()
                 val latest = dao.latest(generation) ?: 0L
-                if (row.atMs > latest) dao.insert(row)
+                if (row.atMs > latest) database.runInTransaction {
+                    if (dao.insert(row) != -1L && learned != null && residual != null) {
+                        val revision = sessions.sortedBy { it.label }.joinToString("/") { "${it.label}-${it.fromMs}-${it.throughMs}" }
+                        PumpEpisode.observe(generation,revision,learned,residual,latest,dao.latestEpisode(generation))
+                            ?.let { dao.saveEpisode(it) }
+                    }
+                }
                 if (grid == null || row.atMs < latest) null else {
                     val start = local.toLocalDate().minusDays(21).atStartOfDay(MeterAccounting.zone).toInstant().toEpochMilli()
                     val history = dao.comparableHour(generation,local.hour,start,now)
                     LoadIntelligence.anomaly(history.map { it.gridPoint() },now)
                 }
             } else null
-            val learned = if (current && confirmed) History.meterDatabase()?.loads()?.let { signature(it,generation,now) } else null
             LoadSnapshot(grid,residual,anomaly,confirmed,source=generation,
                 pattern=residual?.let { LoadIntelligence.possiblePump(it,learned) },
-                inputW=st?.observedAcW.takeIf { residual!=null }, trained=learned!=null)
+                inputW=st?.observedAcW.takeIf { residual!=null }, trained=learned!=null,
+                episodes=if (current) dao.recentEpisodes(generation) else emptyList())
         } catch(e:Exception) { LoadSnapshot(grid,residual,null,confirmed,"Load history unavailable") }
         state.value=snapshot
         return snapshot

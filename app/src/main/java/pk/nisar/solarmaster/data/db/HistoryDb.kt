@@ -125,6 +125,10 @@ object HistoryMigrations {
         "CREATE TABLE IF NOT EXISTS load_sample (source TEXT NOT NULL, atMs INTEGER NOT NULL, localHour INTEGER NOT NULL, quality TEXT NOT NULL, gridW REAL, volts REAL, amps REAL, pf REAL, inputAt INTEGER, inputW REAL, inputV REAL, residualW REAL, toleranceW REAL, PRIMARY KEY(source,atMs))",
         "CREATE INDEX IF NOT EXISTS index_load_sample_source_localHour_atMs ON load_sample(source,localHour,atMs)"
     )
+    val V5_V6 = "CREATE TABLE IF NOT EXISTS pump_episode (source TEXT NOT NULL, fromMs INTEGER NOT NULL, throughMs INTEGER NOT NULL, revision TEXT NOT NULL, lastW REAL NOT NULL, energyWh REAL NOT NULL, samples INTEGER NOT NULL, PRIMARY KEY(source,fromMs))"
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) { db.execSQL(V5_V6) }
+    }
     val MIGRATION_4_5 = object : Migration(4, 5) {
         override fun migrate(db: SupportSQLiteDatabase) { V4_V5.forEach { db.execSQL(it) } }
     }
@@ -139,7 +143,7 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class], version = 5, exportSchema = true)
+@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class], version = 6, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun loads(): LoadSampleDao
     abstract fun days(): DayDao
@@ -158,7 +162,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db

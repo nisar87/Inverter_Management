@@ -52,15 +52,15 @@ object LoadIntelligence {
     }
 
     fun stableInterval(points: List<ExternalPower>): Pair<Double,Double>? {
-            val p=points.sortedBy { it.atMs }
-            if(p.size !in 3..10 || p.last().atMs-p.first().atMs !in 90_000L..600_000L ||
-                p.zipWithNext().any { (a,b) -> b.atMs-a.atMs !in 1..MAX_GAP_MS } ||
-                p.any { it.watts !in 0.0..25000.0 || it.toleranceW !in 0.0..25000.0 }) return null
-            val center=median(p.map { it.watts })
-            val tolerance=maxOf(75.0,p.maxOf { it.toleranceW },center*0.15)
-            if(p.any { abs(it.watts-center)>tolerance }) return null
-            return center to tolerance
-        }
+        val p=points.sortedBy { it.atMs }
+        if(p.size !in 3..10 || p.last().atMs-p.first().atMs !in 90_000L..600_000L ||
+            p.zipWithNext().any { (a,b) -> b.atMs-a.atMs !in 1..MAX_GAP_MS } ||
+            p.any { it.watts !in 0.0..25000.0 || it.toleranceW !in 0.0..25000.0 }) return null
+        val center=median(p.map { it.watts })
+        val tolerance=maxOf(75.0,p.maxOf { it.toleranceW },center*0.15)
+        if(p.any { abs(it.watts-center)>tolerance }) return null
+        return center to tolerance
+    }
 
     /** Both training intervals must be explicitly labelled by the owner during observation.
      * A signature is an approximate pattern, not appliance identification proof.
@@ -87,6 +87,12 @@ object LoadIntelligence {
         }
     }
 
+    /** Trapezoidal integration of the observed increment over labelled background demand. */
+    fun incrementalWh(firstW: Double, lastW: Double, baselineW: Double, elapsedMs: Long): Double {
+        require(elapsedMs in 1..MAX_GAP_MS)
+        return ((firstW + lastW) / 2 - baselineW).coerceAtLeast(0.0) * elapsedMs / 3_600_000.0
+    }
+
     /** Unknown observations and sampling gaps terminate the episode. No energy is invented in gaps. */
     fun episodes(points: List<ExternalPower>,signature: PumpSignature?): List<LoadEpisode> {
         val baseline = signature?.offW ?: return emptyList()
@@ -107,7 +113,7 @@ object LoadIntelligence {
             val last=prev
             if(last!=null && p.atMs-last.atMs !in 1..MAX_GAP_MS) finish()
             val previous=prev
-            if(previous==null) start=p else energyWh+=((previous.watts+p.watts)/2-baseline).coerceAtLeast(0.0)*(p.atMs-previous.atMs)/3600_000.0
+            if(previous==null) start=p else energyWh+=incrementalWh(previous.watts,p.watts,baseline,p.atMs-previous.atMs)
             prev=p
         }
         finish()

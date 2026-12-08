@@ -1,7 +1,7 @@
 package pk.nisar.solarmaster.data.db
 
 import androidx.room.*
-import pk.nisar.solarmaster.core.GridPowerPoint
+import pk.nisar.solarmaster.core.*
 
 @Entity(tableName = "load_sample", primaryKeys = ["source", "atMs"],
     indices = [Index(value = ["source", "localHour", "atMs"])])
@@ -16,6 +16,23 @@ data class LoadSample(val source: String, val atMs: Long, val localHour: Int, va
 @Entity(tableName = "pump_training", primaryKeys = ["source", "label"])
 data class PumpTraining(val source: String, val label: String, val fromMs: Long, val throughMs: Long)
 
+@Entity(tableName = "pump_episode", primaryKeys = ["source", "fromMs"])
+data class PumpEpisode(val source: String, val fromMs: Long, val throughMs: Long, val revision: String,
+    val lastW: Double, val energyWh: Double, val samples: Int) {
+    companion object {
+        fun observe(source: String, revision: String, signature: PumpSignature, point: ExternalPower,
+                    previousSampleMs: Long?, previous: PumpEpisode?): PumpEpisode? {
+            if (LoadIntelligence.possiblePump(point,signature) != true) return null
+            if (previous != null && previous.source == source && previous.revision == revision &&
+                previous.throughMs == previousSampleMs && point.atMs-previous.throughMs in 1..LoadIntelligence.MAX_GAP_MS) {
+                val extra = LoadIntelligence.incrementalWh(previous.lastW,point.watts,signature.offW,point.atMs-previous.throughMs)
+                return previous.copy(throughMs=point.atMs,lastW=point.watts,energyWh=previous.energyWh+extra,samples=previous.samples+1)
+            }
+            return PumpEpisode(source,point.atMs,point.atMs,revision,point.watts,0.0,1)
+        }
+    }
+}
+
 @Dao
 interface LoadSampleDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -29,6 +46,15 @@ interface LoadSampleDao {
 
     @Query("SELECT * FROM load_sample WHERE source = :source AND atMs BETWEEN :start AND :end ORDER BY atMs LIMIT 2048")
     fun interval(source: String, start: Long, end: Long): List<LoadSample>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun saveEpisode(episode: PumpEpisode)
+
+    @Query("SELECT * FROM pump_episode WHERE source = :source ORDER BY fromMs DESC LIMIT 1")
+    fun latestEpisode(source: String): PumpEpisode?
+
+    @Query("SELECT * FROM pump_episode WHERE source = :source AND throughMs-fromMs >= 120000 ORDER BY fromMs DESC LIMIT 5")
+    fun recentEpisodes(source: String): List<PumpEpisode>
 
     @Query("DELETE FROM pump_training WHERE source = :source")
     fun forget(source: String)
