@@ -69,7 +69,7 @@ fun Onboarding() {
 }
 
 @Composable
-fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
+fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMaintenance: () -> Unit = {}) {
     val s by Engine.status.collectAsState()
     val err by Engine.error.collectAsState()
     val st = s
@@ -84,6 +84,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
         if (st == null) {
             Text("Inverter data unavailable. Whole-house metering can still be checked.", color = C.dim, fontSize = T.cap)
             MeterSummary(onMeters)
+            MaintenanceSummary(onMaintenance)
             return@Screen
         }
         if (st.stale) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
@@ -161,6 +162,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
         }
 
         MeterSummary(onMeters)
+        MaintenanceSummary(onMaintenance)
 
     }
 }

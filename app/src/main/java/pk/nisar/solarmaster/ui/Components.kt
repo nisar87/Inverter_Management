@@ -315,7 +315,7 @@ fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.u
         .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         tabs.forEachIndexed { i, t ->
             val on = i == selected
-            Box(Modifier.heightIn(min = 48.dp).then(if (tabs.size <= 4) Modifier.weight(1f, fill = true).widthIn(min = 72.dp) else Modifier)
+            Box(Modifier.heightIn(min = 48.dp).then(if (tabs.size <= 3) Modifier.weight(1f, fill = true).widthIn(min = 72.dp) else Modifier)
                 .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
                 .clickable { onSelect(i) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
                 Text(t, color = if (on) Color.White else C.dim, fontSize = T.cap, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)

@@ -32,6 +32,18 @@ class TunerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
     }
 }
 
+/** Independent of API credentials, live monitoring and internet connectivity. */
+class MaintenanceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
+        Store.init(applicationContext)
+        try {
+            if (pk.nisar.solarmaster.data.db.MaintenanceRepository.notifyDue(applicationContext)) Result.success()
+            else Result.retry()
+        } catch (e: Exception) { Result.retry() }
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Store.init(ctx)

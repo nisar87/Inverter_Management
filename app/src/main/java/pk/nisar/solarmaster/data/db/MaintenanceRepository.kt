@@ -48,7 +48,9 @@ object MaintenanceRepository {
         val signature = profile(task, p)
         val today = MeterAccounting.date(now)
         if (old != null && old.profile == signature) return old.plan()
-        val plan = MaintenancePolicy.initial(task, if (old == null) today.plusDays(1) else today)
+        // Installation-specific owner-selected initial date; never shift it just because installation is delayed.
+        val initialDate = LocalDate.of(2026, 12, 10)
+        val plan = MaintenancePolicy.initial(task, if (old == null) initialDate else today)
         dao.insert(row(plan, now, if (old == null) "initial" else "equipment_changed", signature))
         return plan
     }
@@ -128,13 +130,16 @@ object MaintenanceRepository {
         val snapshot = refresh(now)
         if (!snapshot.loaded) return false
         val today = MeterAccounting.date(now)
+        val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val allowed = manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(Notifier.CH_MAINTENANCE)?.importance != android.app.NotificationManager.IMPORTANCE_NONE
         snapshot.plans.forEach { plan ->
             val id = 200 + plan.task.ordinal
             if (plan.due.isAfter(today)) {
                 Notifier.cancel(ctx, id)
             } else {
                 val key = "maintenance_notice_${plan.task.name}"
-                if (Store.s(key, "") != today.toString()) {
+                if (allowed && Store.s(key, "") != today.toString()) {
                     Notifier.show(ctx, id, Notifier.CH_MAINTENANCE, "maintenance_${plan.task.name}",
                         plan.task.title + if (plan.due.isBefore(today)) " overdue" else " due",
                         plan.reason + ". Open Activity → Maintenance to record the result.")
