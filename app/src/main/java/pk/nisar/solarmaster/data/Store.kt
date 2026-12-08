@@ -1,0 +1,145 @@
+package pk.nisar.solarmaster.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+/** All persistent state of the app. Simple key/value storage, no database needed. */
+object Store {
+    private lateinit var p: SharedPreferences
+    private lateinit var sec: SharedPreferences
+
+    /** Incremented on every change so the UI refreshes. */
+    val version = MutableStateFlow(0)
+    val days = java.util.concurrent.ConcurrentSkipListMap<String, DayUsage>()
+
+    val ready: Boolean get() = ::p.isInitialized
+
+    @Synchronized
+    fun init(ctx: Context) {
+        if (ready) return
+        val app = ctx.applicationContext
+        p = app.getSharedPreferences("solar", Context.MODE_PRIVATE)
+        sec = try {
+            EncryptedSharedPreferences.create(
+                "solar_secure", MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC), app,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (e: Exception) {
+            app.getSharedPreferences("solar_secure_fallback", Context.MODE_PRIVATE)
+        }
+        loadDays()
+    }
+
+    fun bump() { version.value = version.value + 1 }
+
+    // ---- secrets
+    var apiKey: String
+        get() = sec.getString("api_key", "") ?: ""
+        set(v) { sec.edit().putString("api_key", v.trim()).apply(); bump() }
+    var pin: String
+        get() = sec.getString("pin", "") ?: ""
+        set(v) { sec.edit().putString("pin", v).apply(); bump() }
+
+    // ---- generic typed access
+    fun f(k: String, d: Float): Float = p.getFloat(k, d)
+    fun i(k: String, d: Int): Int = p.getInt(k, d)
+    fun l(k: String, d: Long): Long = p.getLong(k, d)
+    fun s(k: String, d: String): String = p.getString(k, d) ?: d
+    fun b(k: String, d: Boolean): Boolean = p.getBoolean(k, d)
+    fun set(k: String, v: Float) { p.edit().putFloat(k, v).apply(); bump() }
+    fun set(k: String, v: Int) { p.edit().putInt(k, v).apply(); bump() }
+    fun set(k: String, v: Long) { p.edit().putLong(k, v).apply(); bump() }
+    fun set(k: String, v: String) { p.edit().putString(k, v).apply(); bump() }
+    fun set(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply(); bump() }
+    /** Set without notifying the UI (for high-frequency bookkeeping). */
+    fun quiet(k: String, v: Long) { p.edit().putLong(k, v).apply() }
+    fun quiet(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply() }
+    fun quiet(k: String, v: String) { p.edit().putString(k, v).apply() }
+
+    // ---- general config
+    val pollSec: Int get() = i("poll_sec", 60).coerceIn(30, 600)
+    val liveEnabled: Boolean get() = b("live", true)
+    val rate: Float get() = f("rate", 30f)
+    val capacityW: Float get() = f("capacity_w", 3200f)
+    val panelW: Float get() = f("panel_w", 3000f)
+    val lat: Float get() = f("lat", 33.57f)      // Fateh Jang
+    val lon: Float get() = f("lon", 72.64f)
+
+    // ---- meters
+    fun meterName(m: Int): String = s("meter_name_$m", if (m == 0) "Meter A" else "Meter B")
+    val limit: Float get() = f("limit", 150f)
+    val readingDay: Int get() = i("reading_day", 28)
+    val switchDayA: Int get() = i("switch_a", 1)
+    val switchDayB: Int get() = i("switch_b", 15)
+    val pumpPerMonth: Float get() = f("pump_month", 18f)
+    val reminderTimes: String get() = s("reminder_times", "17:00,21:00,01:00")
+    val warnLevels: String get() = s("warn_levels", "120,140,150")
+    val activeMeter: Int get() = i("active_meter", -1)
+
+    fun switchLog(): List<Pair<Long, Int>> {
+        val a = JSONArray(s("switch_log", "[]"))
+        return (0 until a.length()).map { a.getJSONArray(it).let { e -> e.getLong(0) to e.getInt(1) } }
+    }
+    fun addSwitch(ts: Long, meter: Int) {
+        val a = JSONArray(s("switch_log", "[]"))
+        a.put(JSONArray().put(ts).put(meter))
+        p.edit().putString("switch_log", a.toString()).putInt("active_meter", meter).apply()
+        bump()
+    }
+
+    // ---- day usage cache
+    private fun loadDays() {
+        days.clear()
+        val o = JSONObject(s("days", "{}"))
+        for (k in o.keys()) {
+            val a = o.getJSONArray(k)
+            days[k] = DayUsage(k, a.getDouble(0), a.getDouble(1), a.getDouble(2), a.getDouble(3),
+                a.getDouble(4), a.getDouble(5), a.getDouble(6), a.getDouble(7))
+        }
+    }
+    @Synchronized
+    fun putDays(list: List<DayUsage>) {
+        if (list.isEmpty()) return
+        for (d in list) days[d.date] = d
+        // keep roughly 400 days
+        val cutoff = LocalDate.now().minusDays(400).toString()
+        while (days.isNotEmpty() && days.firstKey() < cutoff) days.remove(days.firstKey())
+        val o = JSONObject()
+        for ((k, d) in days) o.put(k, JSONArray().put(d.pv).put(d.pvBatt).put(d.gridBatt).put(d.battLoad)
+            .put(d.gridLoad).put(d.outLoad).put(d.peakPv).put(d.peakLoad))
+        p.edit().putString("days", o.toString()).apply()
+        bump()
+    }
+    @Synchronized
+    fun daysSnapshot(): List<DayUsage> = days.values.toList()
+
+    // ---- alert log
+    @Synchronized
+    fun addAlert(e: AlertEntry) {
+        val a = JSONArray(s("alert_log", "[]"))
+        val n = JSONArray()
+        n.put(JSONArray().put(e.time).put(e.rule).put(e.title).put(e.text))
+        for (x in 0 until minOf(a.length(), 299)) n.put(a.get(x))
+        p.edit().putString("alert_log", n.toString()).apply()
+        bump()
+    }
+    fun alerts(): List<AlertEntry> {
+        val a = JSONArray(s("alert_log", "[]"))
+        return (0 until a.length()).map {
+            val e = a.getJSONArray(it)
+            AlertEntry(e.getLong(0), e.getString(1), e.getString(2), e.getString(3))
+        }
+    }
+    fun clearAlerts() { set("alert_log", "[]") }
+
+    // ---- string sets (seen faults, fired warnings)
+    fun setOf(k: String): MutableSet<String> = HashSet(p.getStringSet(k, emptySet()) ?: emptySet())
+    fun putSet(k: String, v: Set<String>) { p.edit().putStringSet(k, HashSet(v)).apply() }
+}

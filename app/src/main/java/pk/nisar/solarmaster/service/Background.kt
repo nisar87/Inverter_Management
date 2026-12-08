@@ -1,0 +1,42 @@
+package pk.nisar.solarmaster.service
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import pk.nisar.solarmaster.core.MeterEngine
+import pk.nisar.solarmaster.core.Notifier
+import pk.nisar.solarmaster.data.Store
+
+/** Fallback when live monitoring is off or was stopped by the system: checks about every 15 minutes. */
+class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        Store.init(applicationContext)
+        if (!Engine.serviceRunning) {
+            Engine.pollStatus(applicationContext)
+            Engine.syncUsage(applicationContext)
+            Engine.startService(applicationContext)
+        }
+        return Result.success()
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        Store.init(ctx)
+        Engine.schedule(ctx)
+        Engine.startService(ctx)
+    }
+}
+
+class ActionReceiver : BroadcastReceiver() {
+    companion object { const val METER_CHANGED = "pk.nisar.solarmaster.METER_CHANGED" }
+    override fun onReceive(ctx: Context, intent: Intent) {
+        Store.init(ctx)
+        if (intent.action == METER_CHANGED) {
+            MeterEngine.confirmSwitch(MeterEngine.scheduledMeter(java.time.LocalDate.now()))
+            Notifier.cancel(ctx, Notifier.ID_METER_CHANGE)
+        }
+    }
+}

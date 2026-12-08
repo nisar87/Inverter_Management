@@ -1,0 +1,174 @@
+package pk.nisar.solarmaster.data
+
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+class ApiException(val code: Int, message: String) : Exception(message)
+
+/**
+ * Client for the Smart Solar API.
+ * The provider disables a device that sends more than 30 requests a minute, so this
+ * client refuses to send more than [MAX_PER_MIN] and stops completely for an hour
+ * if the server ever answers 403.
+ */
+object SolarApi {
+    private const val BASE = "https://smartsolar.net.pk/api/inverter/"
+    const val MAX_PER_MIN = 12
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    private val stamps = ArrayDeque<Long>()
+
+    val requestsLastMinute: Int
+        @Synchronized get() {
+            val now = System.currentTimeMillis()
+            while (stamps.isNotEmpty() && now - stamps.first() > 60_000) stamps.removeFirst()
+            return stamps.size
+        }
+
+    @Synchronized
+    private fun permit() {
+        val now = System.currentTimeMillis()
+        val paused = Store.l("paused_until", 0)
+        if (now < paused) throw ApiException(-2, "API paused for safety until " +
+                java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(paused)))
+        while (stamps.isNotEmpty() && now - stamps.first() > 60_000) stamps.removeFirst()
+        if (stamps.size >= MAX_PER_MIN) throw ApiException(-1, "Safety limit: too many requests, wait a minute")
+        stamps.addLast(now)
+    }
+
+    private fun exec(req: Request.Builder): JSONObject {
+        val key = Store.apiKey
+        if (key.isEmpty()) throw ApiException(401, "API key is not set")
+        permit()
+        client.newCall(req.header("X-API-KEY", key).header("Accept", "application/json").build()).execute().use { r ->
+            val body = r.body?.string() ?: ""
+            if (r.code == 403) {
+                Store.quiet("paused_until", System.currentTimeMillis() + 65 * 60_000L)
+                throw ApiException(403, "Access denied or rate-limited. Requests paused for 1 hour.")
+            }
+            if (r.code == 401) throw ApiException(401, "API key rejected (401)")
+            val o = try { JSONObject(body) } catch (e: Exception) {
+                throw ApiException(r.code, "Unexpected response (${r.code})")
+            }
+            if (r.code !in 200..299) throw ApiException(r.code, o.optString("message", "HTTP ${r.code}"))
+            return o
+        }
+    }
+
+    private fun get(path: String) = exec(Request.Builder().url(BASE + path).get())
+
+    private val numRe = Regex("-?\\d+(\\.\\d+)?")
+    fun num(s: String?): Double = s?.let { numRe.find(it)?.value?.toDoubleOrNull() } ?: 0.0
+    private fun nums(s: String?): List<Double> = s?.let { numRe.findAll(it).mapNotNull { m -> m.value.toDoubleOrNull() }.toList() } ?: emptyList()
+
+    private fun JSONObject.str(vararg keys: String): String {
+        for (k in keys) if (has(k) && !isNull(k)) return optString(k, "")
+        return ""
+    }
+
+    fun status(): Status {
+        val d = get("status.php").getJSONObject("data")
+        val temps = nums(d.str("Inv_Temp"))
+        val upd = d.str("Last_Update")
+        return Status(
+            acVolt = num(d.str("AC_Volt")), acFreq = num(d.str("AC_Freq")),
+            acWatt = num(d.str("AC_Watt")), acAmp = num(d.str("AC_Amp")),
+            outVolt = num(d.str("Output_Volt")), outFreq = num(d.str("Output_Freq")),
+            pvVolt = num(d.str("PV_Volt")), pvWatt = num(d.str("PV_Watt")),
+            pvAmp = num(d.str("PV_Amp")), pvEff = num(d.str("PV_Efi")),
+            temp1 = temps.getOrElse(0) { 0.0 }, temp2 = temps.getOrElse(1) { temps.getOrElse(0) { 0.0 } },
+            fan = num(d.str("Inv_Fan")),
+            loadW = num(d.str("Output_Load_W")), loadVA = num(d.str("Output_Load_VA")),
+            loadPct = num(d.str("Output_Load_P")), loadA = num(d.str("Output_Load_A")),
+            battVolt = num(d.str("Batt_Volt")), battPct = num(d.str("Batt_Status")),
+            chgA = num(d.str("Batt_Charge_A")), chgW = num(d.str("Batt_Charge_W")),
+            disA = num(d.str("Batt_Discharge_A")), disW = num(d.str("Batt_Discharge_W")),
+            mode = d.str("In_Mode", "Inv_Mode"), error = d.str("Dev_Error"),
+            chargeMode = d.str("Batt_Charg_Mode"),
+            lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
+            fetchedAt = System.currentTimeMillis()
+        )
+    }
+
+    /** "Update: 06:06 8-Dec-26" -> minutes since then, or -1 when it cannot be parsed. */
+    private fun ageMinutes(s: String): Long = try {
+        val t = LocalDateTime.parse(s.removePrefix("Update:").trim(),
+            DateTimeFormatter.ofPattern("HH:mm d-MMM-yy", Locale.ENGLISH))
+        ChronoUnit.MINUTES.between(t, LocalDateTime.now())
+    } catch (e: Exception) { -1 }
+
+    private fun day(o: JSONObject, date: String, prefix: String) = DayUsage(
+        date, num(o.str(prefix + "PV_Watt")), num(o.str(prefix + "PV_Batt_Charge")),
+        num(o.str(prefix + "Grid_Batt_Charge")), num(o.str(prefix + "Battery_Load")),
+        num(o.str(prefix + "Grid_Load")), num(o.str(prefix + "Output_Load")),
+        num(o.str(prefix + "Peak_PV")), num(o.str(prefix + "Peak_Load"))
+    )
+
+    private fun dayList(d: JSONObject): List<DayUsage> {
+        val a = d.optJSONArray("Day_Data") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.has("Date") }
+            .map { day(it, it.getString("Date"), "") }
+    }
+
+    fun usageToday(): DayUsage = day(get("usage.php?period=today").getJSONObject("data"), LocalDate.now().toString(), "T_")
+
+    fun usageRange(from: LocalDate, to: LocalDate): List<DayUsage> {
+        val out = ArrayList<DayUsage>()
+        var a = from
+        while (!a.isAfter(to)) {            // API allows at most 60 days per call
+            val b = minOf(a.plusDays(55), to)
+            out += dayList(get("usage.php?period=custom&from=$a&to=$b").getJSONObject("data"))
+            a = b.plusDays(1)
+        }
+        return out
+    }
+
+    fun faults(period: String, hideGrid: Boolean): List<Fault> {
+        val d = get("fault.php?period=$period" + if (hideGrid) "&hide_grid=true" else "").optJSONObject("data")
+            ?: return emptyList()
+        val a = d.optJSONArray("dev_fault") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it) }.map {
+            Fault(it.optString("f_date"), it.optString("f_t_start"), it.optString("f_t_end"), it.optString("f_fault"))
+        }
+    }
+
+    fun settings(): List<Setting> {
+        val a = get("isetting.php").optJSONArray("data") ?: JSONArray()
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            val opts = o.optJSONArray("options") ?: JSONArray()
+            Setting(o.optString("key"), o.optString("label"), o.optString("value"),
+                (0 until opts.length()).map { opts.optString(it) })
+        }
+    }
+
+    /** Sends one setting to the inverter. Returns the server message; throws when the inverter rejects it. */
+    fun setSetting(key: String, value: String): String {
+        val body = FormBody.Builder().add("key", key).add("value", value).build()
+        val o = exec(Request.Builder().url(BASE + "isetting.php").post(body))
+        val notice = o.str("dev_notice", "Dev_Notice")
+        if (notice.isNotBlank() && notice != "null") throw ApiException(200, notice)
+        val msg = o.optString("message", "Done")
+        val st = o.optInt("status", 200)
+        if (st != 200) throw ApiException(st, msg)
+        return msg
+    }
+
+    fun chart(minutes: Int): List<ChartPoint> {
+        val a = get("chart.php?duration=${minutes.coerceIn(15, 1440)}").optJSONArray("data") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it) }.map {
+            ChartPoint(it.optString("timestamp"), num(it.optString("output_load_w")).toFloat(),
+                num(it.optString("pv_watt")).toFloat(), num(it.optString("battery_volt")).toFloat(),
+                num(it.optString("ac_volt")).toFloat())
+        }.sortedBy { it.time }
+    }
+}

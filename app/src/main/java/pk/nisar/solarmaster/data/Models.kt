@@ -1,0 +1,36 @@
+package pk.nisar.solarmaster.data
+
+data class Status(
+    val acVolt: Double, val acFreq: Double, val acWatt: Double, val acAmp: Double,
+    val outVolt: Double, val outFreq: Double,
+    val pvVolt: Double, val pvWatt: Double, val pvAmp: Double, val pvEff: Double,
+    val temp1: Double, val temp2: Double, val fan: Double,
+    val loadW: Double, val loadVA: Double, val loadPct: Double, val loadA: Double,
+    val battVolt: Double, val battPct: Double,
+    val chgA: Double, val chgW: Double, val disA: Double, val disW: Double,
+    val mode: String, val error: String, val chargeMode: String,
+    val lastUpdate: String, val updateAgeMin: Long, val fetchedAt: Long
+) {
+    val gridOn: Boolean get() = acVolt > 90
+    val maxTemp: Double get() = maxOf(temp1, temp2)
+}
+
+data class DayUsage(
+    val date: String, val pv: Double, val pvBatt: Double, val gridBatt: Double,
+    val battLoad: Double, val gridLoad: Double, val outLoad: Double,
+    val peakPv: Double, val peakLoad: Double
+) {
+    /** Units drawn from the grid through the inverter (what the electricity meter sees, minus the pump). */
+    val gridUnits: Double get() = gridLoad + gridBatt
+}
+
+data class Fault(val date: String, val start: String, val end: String, val text: String) {
+    val key: String get() = "$date|$start|$text"
+    val isGridFail: Boolean get() = text.contains("Grid Line Fail", true)
+}
+
+data class Setting(val key: String, val label: String, val value: String, val options: List<String>)
+
+data class ChartPoint(val time: String, val loadW: Float, val pvW: Float, val battV: Float, val acVolt: Float)
+
+data class AlertEntry(val time: Long, val rule: String, val title: String, val text: String)

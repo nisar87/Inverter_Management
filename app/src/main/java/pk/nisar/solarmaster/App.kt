@@ -1,0 +1,17 @@
+package pk.nisar.solarmaster
+
+import android.app.Application
+import pk.nisar.solarmaster.core.MeterEngine
+import pk.nisar.solarmaster.core.Notifier
+import pk.nisar.solarmaster.data.Store
+import pk.nisar.solarmaster.service.Engine
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Store.init(this)
+        MeterEngine.ensureInit()
+        Notifier.channels(this)
+        Engine.schedule(this)
+    }
+}

@@ -1,0 +1,84 @@
+package pk.nisar.solarmaster.service
+
+import android.content.Context
+import android.content.Intent
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import pk.nisar.solarmaster.core.AlertEngine
+import pk.nisar.solarmaster.core.MeterEngine
+import pk.nisar.solarmaster.data.SolarApi
+import pk.nisar.solarmaster.data.Status
+import pk.nisar.solarmaster.data.Store
+import java.time.LocalDate
+import java.util.concurrent.TimeUnit
+
+/** The shared "brain": fetches data, keeps the latest state, and runs all checks. */
+object Engine {
+    val status = MutableStateFlow<Status?>(null)
+    val error = MutableStateFlow<String?>(null)
+    @Volatile var serviceRunning = false
+    private val mutex = Mutex()
+
+    suspend fun pollStatus(ctx: Context): Status? = withContext(Dispatchers.IO) {
+        if (Store.apiKey.isEmpty()) return@withContext null
+        try {
+            val s = SolarApi.status()
+            status.value = s
+            error.value = null
+            AlertEngine.evaluate(ctx, s)
+            s
+        } catch (e: Exception) {
+            error.value = e.message ?: "Connection problem"
+            null
+        }
+    }
+
+    /** Daily usage (for the meters) and the fault report. Runs at most every 14 minutes unless forced. */
+    suspend fun syncUsage(ctx: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (Store.apiKey.isEmpty()) return@withContext
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            try {
+                if (force || now - Store.l("last_usage_sync", 0) > 14 * 60_000L) {
+                    val today = LocalDate.now()
+                    val needRange = Store.s("range_synced", "") != today.toString()
+                    if (needRange) {
+                        val from = minOf(MeterEngine.cycleStart(today), today.withDayOfMonth(1)).minusDays(1)
+                        Store.putDays(SolarApi.usageRange(from, today))
+                        Store.quiet("range_synced", today.toString())
+                    }
+                    Store.putDays(listOf(SolarApi.usageToday()))
+                    Store.quiet("last_usage_sync", now)
+                }
+                if (force || now - Store.l("last_fault_sync", 0) > 30 * 60_000L) {
+                    AlertEngine.checkFaults(ctx, SolarApi.faults("this_month", true))
+                    Store.quiet("last_fault_sync", now)
+                }
+            } catch (e: Exception) {
+                error.value = e.message ?: "Connection problem"
+            }
+            try { MeterEngine.check(ctx) } catch (e: Exception) { }
+            Store.bump()
+        }
+    }
+
+    fun schedule(ctx: Context) {
+        val req = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_sync", ExistingPeriodicWorkPolicy.KEEP, req)
+    }
+
+    fun startService(ctx: Context) {
+        if (!Store.liveEnabled || Store.apiKey.isEmpty()) return
+        try { ctx.startForegroundService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { }
+    }
+
+    fun stopService(ctx: Context) {
+        try { ctx.stopService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { }
+    }
+}

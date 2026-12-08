@@ -1,0 +1,84 @@
+package pk.nisar.solarmaster
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import pk.nisar.solarmaster.data.Store
+import pk.nisar.solarmaster.service.Engine
+import pk.nisar.solarmaster.ui.*
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Store.init(this)
+        setContent { SolarTheme { Root() } }
+    }
+}
+
+@Composable
+fun Root() {
+    val ctx = LocalContext.current
+    val v by Store.version.collectAsState()
+    var tab by remember { mutableIntStateOf(0) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
+
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33) perm.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    LaunchedEffect(hasKey) {
+        if (!hasKey) return@LaunchedEffect
+        Engine.startService(ctx)
+        Engine.pollStatus(ctx)
+        Engine.syncUsage(ctx)
+        while (true) {
+            delay(Store.pollSec * 1000L)
+            if (!Engine.serviceRunning) { Engine.pollStatus(ctx); Engine.syncUsage(ctx) }
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = C.bg) {
+        if (!hasKey) { Onboarding(); return@Surface }
+        Scaffold(
+            containerColor = C.bg,
+            bottomBar = {
+                NavigationBar(containerColor = C.card) {
+                    listOf("⚡" to "Home", "🔢" to "Meters", "📊" to "History", "🔔" to "Alerts", "🎛" to "Control")
+                        .forEachIndexed { i, (icon, label) ->
+                            NavigationBarItem(
+                                selected = tab == i && !settingsOpen,
+                                onClick = { tab = i; settingsOpen = false },
+                                icon = { Text(icon, fontSize = 20.sp) },
+                                label = { Text(label, fontSize = 11.sp) },
+                                colors = NavigationBarItemDefaults.colors(indicatorColor = C.card2)
+                            )
+                        }
+                }
+            }
+        ) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize().background(C.bg)) {
+                if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
+                else when (tab) {
+                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { tab = 1 })
+                    1 -> MetersScreen(v)
+                    2 -> HistoryScreen(v)
+                    3 -> AlertsScreen(v)
+                    else -> ControlScreen(v)
+                }
+            }
+        }
+    }
+}
