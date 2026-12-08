@@ -38,9 +38,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
     }
 
     var diag by remember { mutableStateOf(false) }
+    var auto by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
     if (diag) { DiagnosticsScreen(v) { diag = false }; return }
+    if (auto) { AutomationScreen(v) { auto = false }; return }
 
     Screen("Settings", "Everything here stays on this phone", action = { Pill("✕ Close", C.dim, onClick = onBack) }) {
         Section("App updates")
@@ -118,6 +120,12 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                     if (p.size == 2) { Store.set("lat", p[0]); Store.set("lon", p[1]) }
                 }
             }
+        }
+
+        Section("Automation")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Automation", if (pk.nisar.solarmaster.core.Automation.enabled) (if (pk.nisar.solarmaster.core.Automation.dryRun) "Dry run" else "On") else "Off",
+                "Rules that change inverter settings by themselves, with limits") { auto = true }
         }
 
         Section("Help")
