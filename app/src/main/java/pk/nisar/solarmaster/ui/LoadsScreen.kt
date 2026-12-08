@@ -62,6 +62,19 @@ fun LoadsScreen(clock: () -> Long = { System.currentTimeMillis() }, sourceOverri
                 }
                 Text("Estimates cover sampled intervals and are already included in whole-house consumption.", color=C.dim)
             }
+            if (snapshot.source == source) snapshot.durationAlerts.forEach { a ->
+                val at = java.time.Instant.ofEpochMilli(a.fromMs).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone)
+                    .format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
+                Text("Long pump-like run · $at",color=C.warn)
+                Text("Observed at least ${a.observedMin} min; your earlier runs typically lasted ${a.typicalMin} min (alert level ${a.thresholdMin} min, from ${a.referenceEpisodes} runs). " +
+                    "Power alone cannot show what caused it, so check the pump and tank.",color=C.dim)
+                TextButton(onClick={
+                    scope.launch {
+                        try { withContext(Dispatchers.IO) { LoadRepository.acknowledgeDuration(source,a.fromMs) } }
+                        catch(e:Exception) { notice="Could not acknowledge this alert." }
+                    }
+                }) { Text("Acknowledge long run") }
+            }
             if (snapshot.source == source) snapshot.demandEvents.firstOrNull { !it.acknowledged }?.let { event ->
                 val at = java.time.Instant.ofEpochMilli(event.throughMs).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone)
                     .format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))

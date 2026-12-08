@@ -17,7 +17,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import pk.nisar.solarmaster.core.MeterAccounting
+import pk.nisar.solarmaster.core.DataQuality
 import pk.nisar.solarmaster.core.Outlook
+import pk.nisar.solarmaster.core.OutlookScope
 import pk.nisar.solarmaster.core.OutlookRisk
 import pk.nisar.solarmaster.core.WindowUsage
 import pk.nisar.solarmaster.data.Store
@@ -168,8 +170,11 @@ private fun OutlookRows(o: Outlook?) {
     if (o == null) return
     fun kwh(h: Long) = (h / 100.0).f1()
     val head = when (o.risk) {
-        OutlookRisk.UNKNOWN -> "Projection needs more data"
-        OutlookRisk.ON_TRACK -> "On track at recent use"
+        OutlookRisk.UNKNOWN -> when (o.quality) {
+            DataQuality.STALE -> "No projection: the latest meter reading is old"
+            else -> "Projection needs more data"
+        }
+        OutlookRisk.ON_TRACK -> if (o.scope == OutlookScope.CALENDAR_ONLY) "On track this calendar month at recent use (billing period not projected)" else "On track at recent use"
         OutlookRisk.WATCH -> "Watch: only higher days would pass the allowance"
         OutlookRisk.CHANGE_SOON -> "Plan a meter change"
         OutlookRisk.EXCEEDED -> "Allowance reached"
@@ -181,6 +186,12 @@ private fun OutlookRows(o: Outlook?) {
         o.billing?.let { Text("By next reading (about ${it.windowEnd}): about ${kwh(it.typicalEnd)} kWh, up to ${kwh(it.highEnd)} kWh (billing)", color = C.dim, fontSize = T.cap) }
         o.daysToTargetTypical?.let { Text("About $it days to 170 kWh at typical use", color = C.dim, fontSize = T.cap) }
     }
+    o.adjusted?.let { a ->
+        listOfNotNull(a.calendarTypicalEnd?.let { "calendar ${kwh(it)} kWh" }, a.billingTypicalEnd?.let { "billing ${kwh(it)} kWh" }).takeIf { it.isNotEmpty() }?.let {
+            Text("With forecast temperatures: about ${it.joinToString(", ")} (fitted on ${a.days} days; an association, not a guarantee)", color = C.dim, fontSize = T.cap)
+        }
+    }
+    if (o.typicalDaily != null) Text("Projection assumes this meter stays in use for the rest of the period.", color = C.dim, fontSize = T.cap)
     o.reasons.forEach { Text(it, color = C.dim, fontSize = T.cap) }
 }
 

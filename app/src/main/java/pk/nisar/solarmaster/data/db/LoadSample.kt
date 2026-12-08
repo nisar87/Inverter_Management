@@ -68,6 +68,9 @@ interface LoadSampleDao {
     @Query("SELECT * FROM pump_episode WHERE source = :source AND throughMs-fromMs >= 120000 ORDER BY fromMs DESC LIMIT 5")
     fun recentEpisodes(source: String): List<PumpEpisode>
 
+    @Query("SELECT * FROM pump_episode WHERE source = :source AND throughMs-fromMs >= 120000 AND fromMs >= :since ORDER BY fromMs DESC LIMIT 80")
+    fun episodesSince(source: String, since: Long): List<PumpEpisode>
+
     @Query("SELECT * FROM demand_event WHERE source=:source ORDER BY fromMs DESC LIMIT 5")
     fun demandEvents(source: String): List<DemandEvent>
 

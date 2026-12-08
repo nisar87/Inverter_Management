@@ -3,6 +3,7 @@ package pk.nisar.solarmaster.data.db
 import androidx.room.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.data.WeatherRepository
 import java.time.LocalDate
 import java.util.concurrent.Callable
 
@@ -61,6 +62,8 @@ object MeterRepository {
         return MeterOutlook.dailyUse(rows, today).also { dailyCache = Triple(today, now, it) }
     }
 
+    private fun meanC(w: WeatherDay): Double? = if (w.minC != null && w.maxC != null && w.minC.isFinite() && w.maxC.isFinite()) (w.minC + w.maxC) / 2.0 else null
+
     private fun anchor(r: MeterJournalRow?): UsageAnchor? = r?.let {
         UsageAnchor(it.atMs, LocalDate.parse(it.periodStart), it.value, it.uncertainty)
     }
@@ -89,12 +92,16 @@ object MeterRepository {
                     MeterAccounting.allowance(m, observations, plans[m], anchor, now)
                 }
                 val daily = dailyUse(dao, today, now)
+                val history = WeatherRepository.historicalWeather(now).mapNotNull { w -> meanC(w)?.let { w.date to it } }.toMap()
+                val forecast = WeatherRepository.state.value.predictions.mapNotNull { p -> meanC(p.weather)?.let { p.date to it } }.toMap()
+                val lastObs = observations.lastOrNull()?.atMs
                 val outlooks = (0..1).map { m ->
                     val a = allowances[m]
                     // The next reading date is estimated as one month after the last one; the engine says so when unknown.
                     MeterOutlook.evaluate(OutlookInput(today, daily,
                         a.calendar?.takeIf { it.complete }?.upper, a.billing?.takeIf { it.complete }?.upper,
-                        a.billStart?.plusMonths(1), allowances[1 - m].remaining))
+                        a.billStart?.plusMonths(1), allowances[1 - m].remaining,
+                        now, lastObs, history, forecast))
                 }
                 MeterSnapshot(selection?.meter?.takeIf { it in 0..1 }, allowances,
                     observations.lastOrNull()?.atMs, selection?.atMs, latestBills=latestBills, outlooks=outlooks)

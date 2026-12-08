@@ -14,7 +14,8 @@ import pk.nisar.solarmaster.service.TuyaMonitor
 data class LoadSnapshot(val grid: GridPowerPoint?=null, val external: ExternalPower?=null,
     val anomaly: LoadAnomaly?=null, val comparable: Boolean=false, val error: String?=null,
     val source: String="", val pattern: Boolean?=null, val inputW: Double?=null, val trained: Boolean=false,
-    val episodes: List<PumpEpisode> = emptyList(), val demandEvents: List<DemandEvent> = emptyList())
+    val episodes: List<PumpEpisode> = emptyList(), val demandEvents: List<DemandEvent> = emptyList(),
+    val durationAlerts: List<DurationAlert> = emptyList())
 
 object LoadRepository {
     val state=MutableStateFlow(LoadSnapshot())
@@ -75,6 +76,25 @@ object LoadRepository {
         if (state.value.source == source) state.value = state.value.copy(demandEvents=dao.demandEvents(source))
     }
 
+    private fun alertKey(source: String) = "pump_duration_alerts_$source"
+
+    /** Persistent long-run alerts for one installation: merged with new findings and kept until acknowledged. */
+    private fun durationAlerts(dao: LoadSampleDao, source: String, now: Long): List<DurationAlert> {
+        val since = now - PumpDuration.LOOKBACK_MS - 30L * 86_400_000L          // enough earlier runs to form a reference
+        val found = PumpDuration.assess(dao.episodesSince(source, since).map { EpisodeSpan(it.fromMs, it.throughMs) }, now)
+        val merged = PumpDurationAlerts.merge(PumpDurationAlerts.parse(Store.s(alertKey(source), "")), found)
+        val text = PumpDurationAlerts.serialize(merged)
+        if (text != Store.s(alertKey(source), "")) Store.quiet(alertKey(source), text)
+        return PumpDurationAlerts.unacknowledged(merged)
+    }
+
+    @Synchronized fun acknowledgeDuration(source: String, fromMs: Long) {
+        require(source == Store.loadGeneration())
+        val updated = PumpDurationAlerts.acknowledge(PumpDurationAlerts.parse(Store.s(alertKey(source), "")), fromMs)
+        Store.quiet(alertKey(source), PumpDurationAlerts.serialize(updated))
+        if (state.value.source == source) state.value = state.value.copy(durationAlerts = PumpDurationAlerts.unacknowledged(updated))
+    }
+
     /** IO only; independently sampled power is approximate, never proof a pump is off. */
     @Synchronized fun refresh(st: Status?, generation: String, now: Long=System.currentTimeMillis()): LoadSnapshot {
         val b=TuyaMonitor.state.value
@@ -126,7 +146,8 @@ object LoadRepository {
             LoadSnapshot(grid,residual,anomaly,confirmed,source=generation,
                 pattern=residual?.let { LoadIntelligence.possiblePump(it,learned) },
                 inputW=st?.observedAcW.takeIf { residual!=null }, trained=learned!=null,
-                episodes=dao.recentEpisodes(generation), demandEvents=dao.demandEvents(generation))
+                episodes=dao.recentEpisodes(generation), demandEvents=dao.demandEvents(generation),
+                durationAlerts=durationAlerts(dao,generation,now))
         } catch(e:Exception) { LoadSnapshot(grid,residual,null,confirmed,"Load history unavailable") }
         state.value=snapshot
         return snapshot
