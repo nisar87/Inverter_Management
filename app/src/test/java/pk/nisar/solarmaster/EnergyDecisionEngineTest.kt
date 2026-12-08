@@ -158,8 +158,20 @@ class EnergyDecisionEngineTest {
             "RESERVE_UNKNOWN","RESERVE_UNCERTAIN","RESERVE_UNKNOWN_WAITING","RESERVE_UNKNOWN_DISCHARGING","BATTERY_DRAWDOWN","EXCESSIVE_LOAD"))
             assertNotEquals(r, Reasons.explain(r))
     }
-    @Test fun manualIntentIgnoresNewEvidenceRules() {
+    @Test fun keepOnDoesNotNeedPumpOrReserveEvidence() =
         assertEquals(Action.HOLD, run(snap(closed = true, pump = PumpEvidence.UNKNOWN, reserve = null), Intent.KEEP_ON).action)
-        assertEquals(Action.REQUEST_OFF, run(snap(closed = true, ext = 100.0, pump = PumpEvidence.UNKNOWN), Intent.KEEP_OFF).action)
+
+    @Test fun keepOffKeepsTheRequestedModeButIsInhibitedWithoutClearPumpEvidence() {
+        for (e in PumpEvidence.values().filter { it != PumpEvidence.CLEAR }) {
+            val d = run(snap(closed = true, ext = 100.0, pump = e), Intent.KEEP_OFF)
+            assertEquals("$e", Action.ALERT_ONLY, d.action); assertFalse(d.actuate)
+            assertEquals(listOf("MANUAL_OFF", "PUMP_EVIDENCE_${e.name}"), d.reasons)
+        }
+        assertEquals(Action.REQUEST_OFF, run(snap(closed = true, ext = 100.0, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).action)
     }
+    @Test fun keepOffWithAHeavyOrUnknownLoadStaysInhibited() {
+        assertEquals("HEAVY_LOAD_ACTIVE", run(snap(closed = true, ext = 1200.0, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).reasons[1])
+        assertEquals("EXTERNAL_LOAD_UNKNOWN", run(snap(closed = true, ext = null, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).reasons[1])
+    }
+    @Test fun keepOffWithGridAlreadyOffNeedsNothing() = assertEquals(Action.HOLD, run(snap(closed = false, pump = PumpEvidence.UNKNOWN), Intent.KEEP_OFF).action)
 }

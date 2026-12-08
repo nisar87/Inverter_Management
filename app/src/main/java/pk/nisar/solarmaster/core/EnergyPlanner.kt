@@ -1,32 +1,53 @@
 package pk.nisar.solarmaster.core
 
 /** What is known about the grid-only load (the pump) right now. Only CLEAR may support proposing grid disconnection. */
-enum class PumpEvidence { UNKNOWN, NOT_CONFIRMED, STALE, PUMP_ACTIVE, PUMP_RECENT, CLEAR }
+enum class PumpEvidence { UNKNOWN, NOT_CONFIRMED, STALE, PUMP_ACTIVE, PUMP_RECENT, CLEAR, TRAINING_MISSING, TRAINING_EXPIRED, AMBIGUOUS, CONFLICT }
+
+/** Whether the learned pump on/off levels exist and are recent enough to rely on. */
+enum class TrainingState { VALID, MISSING, EXPIRED }
 
 /**
  * Conservative pump-protection evidence. The pump is a grid-only load: cutting the grid under it risks equipment, so
- * disconnection needs positive evidence, not the absence of evidence. Every doubtful input fails to CLEAR.
+ * disconnection needs positive evidence, not the absence of evidence. Every doubtful input fails to CLEAR, and a small
+ * residual is never enough on its own: a pump of any size looks small until its learned signature says otherwise.
+ * Inferred absence of a pump is still only inference; live safety needs supervised validation.
  */
 object PumpProtection {
     const val MAX_EVIDENCE_AGE_SEC = 120L
     const val RECENT_EPISODE_MIN = 10
     const val MAX_TOLERANCE_W = 400.0
+    /** Smallest grid-only load treated as possibly a pump regardless of learning (the learner itself needs a 300 W step). */
+    const val SMALL_PUMP_W = 300.0
+    const val MAX_TRAINING_AGE_DAYS = 90
 
     /**
      * @param externalW estimated grid-only load (whole-house demand minus the inverter's AC input), null if unknown
      * @param toleranceW the stated error of that estimate; an estimate without a tolerance is not evidence
      * @param installationConfirmed the owner confirmed both devices measure the same installation
-     * @param minutesSinceEpisode minutes since a pump-like demand episode ended, null if none recorded
+     * @param minutesSinceEpisode minutes since a pump-like episode of ANY length ended (or is still running), null if none recorded
+     * @param training whether a valid, recent learned on/off signature exists
+     * @param pumpPattern the learned comparison: true = looks like the pump running, false = matches the learned pump-off level, null = neither
      */
     fun evaluate(externalW: Double?, toleranceW: Double?, evidenceAgeSec: Long?, installationConfirmed: Boolean,
-                 minutesSinceEpisode: Int?, heavyW: Double = Policy().heavyExternalW): PumpEvidence {
+                 minutesSinceEpisode: Int?, training: TrainingState = TrainingState.MISSING, pumpPattern: Boolean? = null): PumpEvidence {
         if (!installationConfirmed) return PumpEvidence.NOT_CONFIRMED
         if (externalW == null || !externalW.isFinite() || externalW < 0 || toleranceW == null || !toleranceW.isFinite() ||
             toleranceW < 0 || toleranceW > MAX_TOLERANCE_W) return PumpEvidence.UNKNOWN
         if (evidenceAgeSec == null || evidenceAgeSec !in 0..MAX_EVIDENCE_AGE_SEC) return PumpEvidence.STALE
-        if (externalW + toleranceW >= heavyW) return PumpEvidence.PUMP_ACTIVE
+        val high = externalW + toleranceW >= SMALL_PUMP_W
+        if (high) return if (pumpPattern == false) PumpEvidence.CONFLICT else PumpEvidence.PUMP_ACTIVE   // a load is present, whatever it is
+        if (pumpPattern == true) return PumpEvidence.CONFLICT                                              // "pump" pattern with almost no load
         if (minutesSinceEpisode != null && minutesSinceEpisode < RECENT_EPISODE_MIN) return PumpEvidence.PUMP_RECENT
+        if (training == TrainingState.MISSING) return PumpEvidence.TRAINING_MISSING
+        if (training == TrainingState.EXPIRED) return PumpEvidence.TRAINING_EXPIRED
+        if (pumpPattern == null) return PumpEvidence.AMBIGUOUS
         return PumpEvidence.CLEAR
+    }
+
+    fun trainingState(trained: Boolean, trainedAtMs: Long?, nowMs: Long): TrainingState = when {
+        !trained || trainedAtMs == null -> TrainingState.MISSING
+        nowMs - trainedAtMs !in 0..MAX_TRAINING_AGE_DAYS * 86_400_000L -> TrainingState.EXPIRED
+        else -> TrainingState.VALID
     }
 }
 

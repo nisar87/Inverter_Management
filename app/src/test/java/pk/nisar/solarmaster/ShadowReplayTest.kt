@@ -8,7 +8,7 @@ import pk.nisar.solarmaster.core.*
 class ShadowReplayTest {
     private val t0 = 1_800_000_000_000L
     private fun minutes(n: Int, f: (Int) -> ReplaySample): List<ReplaySample> = (0 until n).map { f(it).copy(tMs = t0 + it * 60_000L) }
-    private fun base(i: Int, solar: Double?, load: Double?, dis: Double?, reserve: Double? = 80.0) = ReplaySample(0, solar, load, dis, reserve)
+    private fun base(i: Int, solar: Double?, load: Double?, dis: Double?, reserve: Double? = 80.0) = ReplaySample(0, solar, load, dis, reserve, pumpTraining = TrainingState.VALID, pumpPattern = false)
 
     @Test fun nothingIsEverActuatedInSimulation() {
         val r = ShadowReplay.run(minutes(120) { base(it, if (it < 60) 2500.0 else 100.0, 600.0, if (it < 60) 0.0 else 500.0) }, mode = Commissioning.SIMULATION)
@@ -83,5 +83,16 @@ class ShadowReplayTest {
     @Test fun stepsAreDeterministic() {
         val s = minutes(100) { base(it, if (it % 20 < 10) 2800.0 else 200.0, 900.0, if (it % 20 < 10) 0.0 else 400.0) }
         assertEquals(ShadowReplay.run(s).steps.map { it.decision }, ShadowReplay.run(s).steps.map { it.decision })
+    }
+
+    @Test fun missingOrExpiredPumpLearningNeverCutsTheGrid() {
+        for (t in listOf(TrainingState.MISSING, TrainingState.EXPIRED)) {
+            val r = ShadowReplay.run(minutes(60) { base(it, 3000.0, 900.0, 0.0).copy(pumpTraining = t, pumpPattern = null) })
+            assertTrue("$t", r.requests.isEmpty())
+        }
+    }
+    @Test fun manualKeepOffIsAlsoInhibitedByPumpEvidence() {
+        val r = ShadowReplay.run(minutes(10) { base(it, 3000.0, 900.0, 0.0).copy(pumpTraining = TrainingState.MISSING, pumpPattern = null) }, intent = Intent.KEEP_OFF)
+        assertTrue(r.requests.isEmpty()); assertEquals("PUMP_EVIDENCE_TRAINING_MISSING", r.steps.last().decision.reasons[1])
     }
 }

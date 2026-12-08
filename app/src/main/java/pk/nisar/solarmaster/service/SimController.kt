@@ -89,7 +89,9 @@ object SimController {
         val comparable = pk.nisar.solarmaster.data.LoadRepository.comparable() && ls.source == pk.nisar.solarmaster.data.Store.loadGeneration()
         val external = ls.external.takeIf { comparable }
         val pumpEvidence = PumpProtection.evaluate(external?.watts, external?.toleranceW, external?.let { (now - it.atMs) / 1000 }, comparable,
-            ls.episodes.maxOfOrNull { it.throughMs }?.let { ((now - it) / 60_000L).toInt() })
+            // Any episode counts, including ones too short to display; an unreadable history leaves no episode time and is ruled out below.
+            ls.lastEpisodeThroughMs?.let { ((now - it) / 60_000L).toInt().coerceAtLeast(0) },
+            PumpProtection.trainingState(ls.trained && comparable, ls.trainedAtMs, now), ls.pattern.takeIf { comparable })
         val snap = Snapshot(
             inverterAgeSec = ageSec, tuyaAgeSec = tuyaAge, breakerClosed = closed,
             solarW = st?.observedPvW, loadW = st?.observedLoadW,

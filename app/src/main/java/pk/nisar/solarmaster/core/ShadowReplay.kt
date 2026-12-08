@@ -6,7 +6,8 @@ data class ReplaySample(
     val reserveLowPct: Double? = reservePct, val reserveUncertaintyPct: Double? = 0.0, val requiredReservePct: Double? = null,
     val inverterAgeSec: Long? = 20, val breakerAgeSec: Long? = 20, val breakerClosed: Boolean? = true,
     val externalW: Double? = 0.0, val externalToleranceW: Double? = 100.0, val pumpConfirmed: Boolean = true,
-    val minutesSincePumpEpisode: Int? = null, val remainingHundredths: Long? = 10_000
+    val minutesSincePumpEpisode: Int? = null, val remainingHundredths: Long? = 10_000,
+    val pumpTraining: TrainingState = TrainingState.MISSING, val pumpPattern: Boolean? = null
 )
 
 data class ReplayStep(val sample: ReplaySample, val decision: Decision, val breakerClosed: Boolean?)
@@ -41,7 +42,7 @@ object ShadowReplay {
                 else draining || (s.solarW <= policy.solarOnW && s.loadW - s.solarW >= policy.minDeficitW))
             val shortfall = ShortfallClassifier.classify(s.solarW.takeIf { invFresh }, s.loadW.takeIf { invFresh }, s.dischargeW,
                 peaks.maxOfOrNull { it.second }, deficitMin, policy)
-            val pump = PumpProtection.evaluate(s.externalW, s.externalToleranceW, s.breakerAgeSec, s.pumpConfirmed, s.minutesSincePumpEpisode)
+            val pump = PumpProtection.evaluate(s.externalW, s.externalToleranceW, s.breakerAgeSec, s.pumpConfirmed, s.minutesSincePumpEpisode, s.pumpTraining, s.pumpPattern)
             val snap = Snapshot(
                 inverterAgeSec = s.inverterAgeSec, tuyaAgeSec = s.breakerAgeSec, breakerClosed = if (s.breakerAgeSec == null) null else closed,
                 solarW = s.solarW, loadW = s.loadW, reservePct = s.reservePct, externalLoadW = s.externalW,

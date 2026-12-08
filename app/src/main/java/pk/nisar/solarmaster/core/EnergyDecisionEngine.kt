@@ -58,6 +58,8 @@ object EnergyDecisionEngine {
                 else d(Action.REQUEST_ON, "MANUAL_ON")
             Intent.KEEP_OFF -> return if (!closed) d(Action.HOLD, "MANUAL_OFF")
                 else if (heavy) d(Action.ALERT_ONLY, "MANUAL_OFF", if (!externalKnown) "EXTERNAL_LOAD_UNKNOWN" else "HEAVY_LOAD_ACTIVE")
+                // The owner's request stands, but the same pump safeguard as Auto applies: execution is inhibited and says why.
+                else if (s.pumpEvidence != PumpEvidence.CLEAR) d(Action.ALERT_ONLY, "MANUAL_OFF", "PUMP_EVIDENCE_" + s.pumpEvidence.name)
                 else d(Action.REQUEST_OFF, "MANUAL_OFF")
             Intent.AUTO -> Unit
         }

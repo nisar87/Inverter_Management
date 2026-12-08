@@ -14,7 +14,7 @@ import pk.nisar.solarmaster.service.TuyaMonitor
 data class LoadSnapshot(val grid: GridPowerPoint?=null, val external: ExternalPower?=null,
     val anomaly: LoadAnomaly?=null, val comparable: Boolean=false, val error: String?=null,
     val source: String="", val pattern: Boolean?=null, val inputW: Double?=null, val trained: Boolean=false,
-    val episodes: List<PumpEpisode> = emptyList(), val demandEvents: List<DemandEvent> = emptyList(),
+    val episodes: List<PumpEpisode> = emptyList(), val trainedAtMs: Long? = null, val lastEpisodeThroughMs: Long? = null, val demandEvents: List<DemandEvent> = emptyList(),
     val durationAlerts: List<DurationAlert> = emptyList())
 
 object LoadRepository {
@@ -146,6 +146,7 @@ object LoadRepository {
             LoadSnapshot(grid,residual,anomaly,confirmed,source=generation,
                 pattern=residual?.let { LoadIntelligence.possiblePump(it,learned) },
                 inputW=st?.observedAcW.takeIf { residual!=null }, trained=learned!=null,
+                trainedAtMs=sessions.maxOfOrNull { it.throughMs }.takeIf { learned!=null }, lastEpisodeThroughMs=dao.latestEpisode(generation)?.throughMs,
                 episodes=dao.recentEpisodes(generation), demandEvents=dao.demandEvents(generation),
                 durationAlerts=durationAlerts(dao,generation,now))
         } catch(e:Exception) { LoadSnapshot(grid,residual,null,confirmed,"Load history unavailable") }

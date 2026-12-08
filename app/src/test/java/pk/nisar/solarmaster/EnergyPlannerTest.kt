@@ -6,10 +6,11 @@ import pk.nisar.solarmaster.core.*
 
 class EnergyPlannerTest {
     // ---- pump evidence ----
-    private fun pump(ext: Double? = 100.0, tol: Double? = 100.0, age: Long? = 30, confirmed: Boolean = true, since: Int? = null) =
-        PumpProtection.evaluate(ext, tol, age, confirmed, since)
+    private fun pump(ext: Double? = 20.0, tol: Double? = 50.0, age: Long? = 30, confirmed: Boolean = true, since: Int? = null,
+                     training: TrainingState = TrainingState.VALID, pattern: Boolean? = false) =
+        PumpProtection.evaluate(ext, tol, age, confirmed, since, training, pattern)
 
-    @Test fun clearOnlyWithFreshConfirmedLowReadingAndNoRecentEpisode() = assertEquals(PumpEvidence.CLEAR, pump())
+    @Test fun clearOnlyWithEveryPieceOfEvidence() = assertEquals(PumpEvidence.CLEAR, pump())
     @Test fun unconfirmedInstallationIsNeverClear() = assertEquals(PumpEvidence.NOT_CONFIRMED, pump(confirmed = false))
     @Test fun missingReadingOrToleranceIsUnknown() {
         assertEquals(PumpEvidence.UNKNOWN, pump(ext = null)); assertEquals(PumpEvidence.UNKNOWN, pump(tol = null))
@@ -17,8 +18,39 @@ class EnergyPlannerTest {
         assertEquals(PumpEvidence.UNKNOWN, pump(tol = 900.0))                 // an estimate that vague is not evidence
     }
     @Test fun oldEvidenceIsStale() { assertEquals(PumpEvidence.STALE, pump(age = 400)); assertEquals(PumpEvidence.STALE, pump(age = null)); assertEquals(PumpEvidence.STALE, pump(age = -1)) }
-    @Test fun upperBoundDecidesActive() { assertEquals(PumpEvidence.PUMP_ACTIVE, pump(ext = 1450.0, tol = 100.0)); assertEquals(PumpEvidence.CLEAR, pump(ext = 1350.0, tol = 100.0).let { if (it == PumpEvidence.PUMP_ACTIVE) PumpEvidence.CLEAR else it }) }
-    @Test fun aRecentEpisodeBlocks() { assertEquals(PumpEvidence.PUMP_RECENT, pump(since = 3)); assertEquals(PumpEvidence.CLEAR, pump(since = 30)) }
+    @Test fun aRecentEpisodeOfAnyLengthBlocks() {
+        assertEquals(PumpEvidence.PUMP_RECENT, pump(since = 0)); assertEquals(PumpEvidence.PUMP_RECENT, pump(since = 3)); assertEquals(PumpEvidence.CLEAR, pump(since = 30))
+    }
+
+    // A running pump of any realistic size is never "clear", with or without learning.
+    @Test fun runningPumpsOf700And1100And1400WattsAreNeverClear() {
+        for (w in listOf(700.0, 1100.0, 1400.0)) {
+            assertEquals("$w W learned", PumpEvidence.PUMP_ACTIVE, pump(ext = w, pattern = true))
+            assertEquals("$w W untrained", PumpEvidence.PUMP_ACTIVE, pump(ext = w, training = TrainingState.MISSING, pattern = null))
+            assertEquals("$w W expired", PumpEvidence.PUMP_ACTIVE, pump(ext = w, training = TrainingState.EXPIRED, pattern = true))
+        }
+    }
+    @Test fun aSmallLoadWithoutLearningIsNotClear() {
+        assertEquals(PumpEvidence.TRAINING_MISSING, pump(ext = 10.0, training = TrainingState.MISSING, pattern = null))
+        assertEquals(PumpEvidence.TRAINING_MISSING, pump(ext = 10.0, training = TrainingState.MISSING, pattern = false))
+    }
+    @Test fun expiredLearningIsNotClear() = assertEquals(PumpEvidence.TRAINING_EXPIRED, pump(training = TrainingState.EXPIRED))
+    @Test fun aReadingBetweenTheLearnedLevelsIsAmbiguous() = assertEquals(PumpEvidence.AMBIGUOUS, pump(pattern = null))
+    @Test fun conflictingMeasurementsInhibit() {
+        assertEquals(PumpEvidence.CONFLICT, pump(ext = 10.0, pattern = true))      // "pump running" with no load at all
+        assertEquals(PumpEvidence.CONFLICT, pump(ext = 900.0, pattern = false))    // "pump off" with a large load
+    }
+    @Test fun aNewlyStartedPumpIsCaughtByItsEpisodeBeforeTheLevelRises() {
+        assertEquals(PumpEvidence.PUMP_RECENT, pump(ext = 40.0, since = 0))
+    }
+    @Test fun trainingExpiresAfterNinetyDays() {
+        val day = 86_400_000L; val now = 200 * day
+        assertEquals(TrainingState.VALID, PumpProtection.trainingState(true, now - 10 * day, now))
+        assertEquals(TrainingState.EXPIRED, PumpProtection.trainingState(true, now - 91 * day, now))
+        assertEquals(TrainingState.MISSING, PumpProtection.trainingState(false, now - day, now))
+        assertEquals(TrainingState.MISSING, PumpProtection.trainingState(true, null, now))
+        assertEquals(TrainingState.EXPIRED, PumpProtection.trainingState(true, now + day, now))   // a future time is not evidence
+    }
 
     // ---- shortfall classification ----
     private fun cls(solar: Double?, load: Double?, dis: Double?, peak: Double? = null, min: Int = 10) = ShortfallClassifier.classify(solar, load, dis, peak, min)
