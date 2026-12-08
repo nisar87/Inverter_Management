@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solar Master</title>
+<style>
+body{margin:0;background:#0a0f1e;color:#eaf0ff;font:16px system-ui,sans-serif;padding:16px}
+.card{background:#131a2e;border-radius:14px;padding:16px;margin-bottom:12px;max-width:520px}
+.dim{color:#8c97b8;font-size:13px}.big{font-size:28px;font-weight:700}
+input,button{font:inherit;padding:10px;border-radius:8px;border:0}button{background:#7c5cff;color:#fff}
+</style></head><body>
+<div id="login" class="card"><div class="big">Solar Master</div><p class="dim">Enter the shared passcode.</p>
+<input id="pass" type="password" inputmode="numeric" autocomplete="current-password"> <button id="go">Open</button><p id="err" class="dim"></p></div>
+<div id="app" hidden>
+<div class="card"><div id="grid" class="big">-</div><div id="upd" class="dim"></div></div>
+<div class="card"><div>Battery <b id="batt">-</b></div><div>Load <b id="load">-</b></div><div>Solar <b id="pv">-</b></div></div>
+<div class="card"><div class="dim">Last 24 hours (about)</div><div id="sum">-</div></div>
+<div id="problem" class="card dim" hidden></div></div>
+<script>
+let token=sessionStorage.getItem('t')||'';
+const $=id=>document.getElementById(id);
+const api=async p=>{const r=await fetch(p,{headers:{Authorization:'Bearer '+token}});if(r.status===401){token='';sessionStorage.removeItem('t');show();throw 0}return r.json()};
+function show(){$('login').hidden=!!token;$('app').hidden=!token}
+async function refresh(){try{const s=await api('/api/status');const d=s.status&&s.status.data||{};
+const ac=parseFloat(d.AC_Volt)||0;$('grid').textContent=ac>=180?'Grid ON '+Math.round(ac)+' V':'Grid OFF';
+$('batt').textContent=(d.Batt_Status||'-')+'%  '+(d.Batt_Volt||'');$('load').textContent=(d.Output_Load_W||'-')+' W';$('pv').textContent=(d.PV_Watt||'-')+' W';
+$('upd').textContent=d.Last_Update||'';$('problem').hidden=!s.error;$('problem').textContent=s.error||'';
+const m=await api('/api/summary');$('sum').textContent='Solar '+m.solarKwh+' kWh, load '+m.loadKwh+' kWh ('+m.samples+' readings)'}catch(e){}}
+$('go').onclick=async()=>{const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({passcode:$('pass').value})});const j=await r.json();
+if(j.token){token=j.token;sessionStorage.setItem('t',token);show();refresh()}else $('err').textContent=j.error||'Failed'};
+show();if(token)refresh();setInterval(()=>token&&refresh(),30000);
+</script></body></html>

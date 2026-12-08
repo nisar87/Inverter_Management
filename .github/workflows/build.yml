@@ -35,6 +35,8 @@ jobs:
           else
             echo "::warning::Signing with the old public key. Add the KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD secrets."
           fi
+      - name: Server tests
+        run: cd server && node --test test/server.test.js
       - name: Unit tests
         shell: bash
         run: gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
