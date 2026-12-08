@@ -6,3 +6,4 @@ local.properties
 captures/
 *.apk
 server/ai-ledger.jsonl
+server/authority.jsonl
