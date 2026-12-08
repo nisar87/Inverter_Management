@@ -157,7 +157,7 @@ class DeviceLinkIntegrationTest {
     @Test fun aLinkedPhoneThatLosesTheServerDoesNotActAlone() {
         DeviceLinkRepository.sync(mono); server.down = true; mono += 100_000; DeviceLinkRepository.sync(mono)
         assertTrue(DeviceLinkRepository.configured); assertNull(DeviceLinkRepository.sharedIntent(mono)); assertFalse(DeviceLinkRepository.automationAllowed(mono))
-        assertNotNull(DeviceLinkRepository.manualWriteBlock())
+        assertNotNull(DeviceLinkRepository.beginCommand("cX", "k", "1", "2"))
     }
 
     @Test fun unenrolledPhoneIsNeverAController() {
