@@ -46,6 +46,13 @@ object LoadIntelligence {
         return ExternalPower(grid.atMs,difference.coerceAtLeast(0.0),tolerance)
     }
 
+    /** A minute-resolution provider time describes an interval, bounded above by receipt. */
+    fun minuteComparable(gridAt: Long, minuteStart: Long, receipt: Long): Boolean {
+        if (minuteStart <= 0 || receipt < minuteStart) return false
+        val lastPossible = minuteStart + minOf(59_999L, receipt - minuteStart)
+        return gridAt in (lastPossible - MAX_SKEW_MS)..(minuteStart + MAX_SKEW_MS)
+    }
+
     private fun median(values: List<Double>): Double {
         val a=values.sorted()
         return if(a.size%2==0) (a[a.size/2-1]+a[a.size/2])/2 else a[a.size/2]

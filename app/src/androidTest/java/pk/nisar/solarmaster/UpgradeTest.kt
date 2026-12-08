@@ -21,7 +21,7 @@ class UpgradeTest {
             }
             repeat(2) {
                 val db = Room.databaseBuilder(ctx,HistoryDatabase::class.java,name)
-                    .addMigrations(HistoryMigrations.MIGRATION_4_5,HistoryMigrations.MIGRATION_5_6,HistoryMigrations.MIGRATION_6_7).build()
+                    .addMigrations(HistoryMigrations.MIGRATION_4_5,HistoryMigrations.MIGRATION_5_6,HistoryMigrations.MIGRATION_6_7,HistoryMigrations.MIGRATION_7_8).build()
                 try {
                     assertEquals(250L,db.breaker().latest(1).single().importRaw!!)
                     assertNull(db.loads().latest("synthetic"))

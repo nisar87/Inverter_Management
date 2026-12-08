@@ -18,7 +18,14 @@ data class PumpTraining(val source: String, val label: String, val fromMs: Long,
 
 @Entity(tableName = "pump_episode", primaryKeys = ["source", "fromMs"])
 data class PumpEpisode(val source: String, val fromMs: Long, val throughMs: Long, val revision: String,
-    val lastW: Double, val energyWh: Double, val samples: Int) {
+    val lastW: Double, val energyWh: Double, val samples: Int, val toleranceW: Double? = null) {
+    fun costAt(rate: Double?): ClosedFloatingPointRange<Double>? {
+        val spread = toleranceW ?: return null
+        if (rate == null || !rate.isFinite() || rate <= 0) return null
+        val uncertaintyWh = spread * (throughMs-fromMs) / 3_600_000.0
+        return (energyWh-uncertaintyWh).coerceAtLeast(0.0)*rate/1000..(energyWh+uncertaintyWh)*rate/1000
+    }
+
     companion object {
         fun observe(source: String, revision: String, signature: PumpSignature, point: ExternalPower,
                     previousSampleMs: Long?, previous: PumpEpisode?): PumpEpisode? {
@@ -26,12 +33,17 @@ data class PumpEpisode(val source: String, val fromMs: Long, val throughMs: Long
             if (previous != null && previous.source == source && previous.revision == revision &&
                 previous.throughMs == previousSampleMs && point.atMs-previous.throughMs in 1..LoadIntelligence.MAX_GAP_MS) {
                 val extra = LoadIntelligence.incrementalWh(previous.lastW,point.watts,signature.offW,point.atMs-previous.throughMs)
-                return previous.copy(throughMs=point.atMs,lastW=point.watts,energyWh=previous.energyWh+extra,samples=previous.samples+1)
+                return previous.copy(throughMs=point.atMs,lastW=point.watts,energyWh=previous.energyWh+extra,samples=previous.samples+1,
+                    toleranceW=previous.toleranceW?.let { maxOf(it,signature.toleranceW + point.toleranceW) })
             }
-            return PumpEpisode(source,point.atMs,point.atMs,revision,point.watts,0.0,1)
+            return PumpEpisode(source,point.atMs,point.atMs,revision,point.watts,0.0,1,signature.toleranceW + point.toleranceW)
         }
     }
 }
+
+@Entity(tableName = "demand_event", primaryKeys = ["source","fromMs"])
+data class DemandEvent(val source: String, val fromMs: Long, val throughMs: Long, val peakW: Double,
+    val referenceW: Double, val referenceDays: Int, val acknowledged: Boolean = false)
 
 @Dao
 interface LoadSampleDao {
@@ -55,6 +67,15 @@ interface LoadSampleDao {
 
     @Query("SELECT * FROM pump_episode WHERE source = :source AND throughMs-fromMs >= 120000 ORDER BY fromMs DESC LIMIT 5")
     fun recentEpisodes(source: String): List<PumpEpisode>
+
+    @Query("SELECT * FROM demand_event WHERE source=:source ORDER BY fromMs DESC LIMIT 5")
+    fun demandEvents(source: String): List<DemandEvent>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun saveDemand(event: DemandEvent)
+
+    @Query("UPDATE demand_event SET acknowledged=1 WHERE source=:source AND fromMs=:fromMs")
+    fun acknowledge(source: String, fromMs: Long)
 
     @Query("DELETE FROM pump_training WHERE source = :source")
     fun forget(source: String)

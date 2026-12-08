@@ -3,6 +3,7 @@ package pk.nisar.solarmaster.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
+import pk.nisar.solarmaster.data.db.DemandEvent
 import pk.nisar.solarmaster.data.db.PumpEpisode
 import pk.nisar.solarmaster.data.db.PumpTraining
 import pk.nisar.solarmaster.data.db.LoadSampleDao
@@ -13,7 +14,7 @@ import pk.nisar.solarmaster.service.TuyaMonitor
 data class LoadSnapshot(val grid: GridPowerPoint?=null, val external: ExternalPower?=null,
     val anomaly: LoadAnomaly?=null, val comparable: Boolean=false, val error: String?=null,
     val source: String="", val pattern: Boolean?=null, val inputW: Double?=null, val trained: Boolean=false,
-    val episodes: List<PumpEpisode> = emptyList())
+    val episodes: List<PumpEpisode> = emptyList(), val demandEvents: List<DemandEvent> = emptyList())
 
 object LoadRepository {
     val state=MutableStateFlow(LoadSnapshot())
@@ -51,6 +52,9 @@ object LoadRepository {
         db.runInTransaction {
             val dao = db.loads()
             val rows = dao.interval(source, now-240_000, now)
+            require(rows.all { it.inputAt != null } && rows.zipWithNext().all { (first,second) -> second.inputAt!! > first.inputAt!! }) {
+                "Training needs a distinct inverter report for each breaker sample."
+            }
             val points = rows.map { it.external() ?: error("This interval contains missing or uncertain readings.") }
             require(points.size in 3..10 && now-points.last().atMs in 0..LoadIntelligence.MAX_GAP_MS &&
                 LoadIntelligence.stableInterval(points) != null && dao.latest(source) == points.last().atMs) {
@@ -64,6 +68,13 @@ object LoadRepository {
         }
     }
 
+    @Synchronized fun acknowledge(source: String, fromMs: Long) {
+        require(source == Store.loadGeneration())
+        val dao = History.meterDatabase()?.loads() ?: error("Storage unavailable")
+        dao.acknowledge(source,fromMs)
+        if (state.value.source == source) state.value = state.value.copy(demandEvents=dao.demandEvents(source))
+    }
+
     /** IO only; independently sampled power is approximate, never proof a pump is off. */
     @Synchronized fun refresh(st: Status?, generation: String, now: Long=System.currentTimeMillis()): LoadSnapshot {
         val b=TuyaMonitor.state.value
@@ -75,7 +86,8 @@ object LoadRepository {
         val zone=runCatching { java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi")) }.getOrDefault(MeterAccounting.zone)
         val at=st?.let { VendorObservation.timestampMs(it.lastUpdate,zone) }
         val confirmed=comparable()
-        val residual=if(grid!=null && st!=null && at!=null && st.acKnown && st.fetchedAt in at..now)
+        val residual=if(grid!=null && st!=null && at!=null && st.acKnown && st.fetchedAt in at..now &&
+            LoadIntelligence.minuteComparable(grid.atMs,at,st.fetchedAt))
             LoadIntelligence.residual(grid,InputPowerPoint(at,st.observedAcW,st.acVolt),confirmed,now) else null
         val snapshot=try {
             val database = History.meterDatabase() ?: error("Storage unavailable")
@@ -98,13 +110,23 @@ object LoadRepository {
                 if (grid == null || row.atMs < latest) null else {
                     val start = local.toLocalDate().minusDays(21).atStartOfDay(MeterAccounting.zone).toInstant().toEpochMilli()
                     val history = dao.comparableHour(generation,local.hour,start,now)
-                    LoadIntelligence.anomaly(history.map { it.gridPoint() },now)
+                    LoadIntelligence.anomaly(history.map { it.gridPoint() },now)?.also { finding ->
+                        val lastEvent = dao.demandEvents(generation).firstOrNull()
+                        if (lastEvent == null || row.atMs > lastEvent.throughMs) {
+                            // Only adjacent confirmed observations can extend the same finding.
+                            val event = if (lastEvent != null && latest == lastEvent.throughMs &&
+                                row.atMs-lastEvent.throughMs in 1..LoadIntelligence.MAX_GAP_MS)
+                                lastEvent.copy(throughMs=row.atMs,peakW=maxOf(lastEvent.peakW,grid.watts!!))
+                            else DemandEvent(generation,row.atMs,row.atMs,grid.watts!!,finding.referenceW,finding.referenceDays)
+                            dao.saveDemand(event)
+                        }
+                    }
                 }
             } else null
             LoadSnapshot(grid,residual,anomaly,confirmed,source=generation,
                 pattern=residual?.let { LoadIntelligence.possiblePump(it,learned) },
                 inputW=st?.observedAcW.takeIf { residual!=null }, trained=learned!=null,
-                episodes=if (current) dao.recentEpisodes(generation) else emptyList())
+                episodes=dao.recentEpisodes(generation), demandEvents=dao.demandEvents(generation))
         } catch(e:Exception) { LoadSnapshot(grid,residual,null,confirmed,"Load history unavailable") }
         state.value=snapshot
         return snapshot

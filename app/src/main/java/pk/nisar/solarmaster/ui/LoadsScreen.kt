@@ -54,9 +54,23 @@ fun LoadsScreen() {
                     val day = java.time.Instant.ofEpochMilli(event.fromMs)
                         .atZone(pk.nisar.solarmaster.core.MeterAccounting.zone)
                         .format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
+                    val cost = event.costAt(Store.f("rate",Float.NaN).toDouble())
                     Text("$day · $duration min observed · ${"%.3f".format(event.energyWh/1000)} kWh estimated", color=C.dim)
+                    cost?.let { Text("At your current rate: Rs %.2f–%.2f".format(it.start,it.endInclusive),color=C.dim) }
                 }
                 Text("Estimates cover sampled intervals and are already included in whole-house consumption.", color=C.dim)
+            }
+            if (snapshot.source == source) snapshot.demandEvents.firstOrNull { !it.acknowledged }?.let { event ->
+                val at = java.time.Instant.ofEpochMilli(event.throughMs).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone)
+                    .format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
+                Text("Unusual demand · $at",color=C.warn)
+                Text("Peak ${event.peakW.toInt()} W. The same hour normally averaged around ${event.referenceW.toInt()} W across ${event.referenceDays} reference days.",color=C.dim)
+                TextButton(onClick={
+                    scope.launch {
+                        try { withContext(Dispatchers.IO) { LoadRepository.acknowledge(source,event.fromMs) } }
+                        catch(e:Exception) { notice="Could not acknowledge this observation." }
+                    }
+                }) { Text("Acknowledge observation") }
             }
             snapshot.error?.let { Text(it,color=C.warn) }
             if (notice.isNotEmpty()) Text(notice,color=C.dim)

@@ -23,6 +23,12 @@ class LoadIntelligenceTest {
         assertNull(LoadIntelligence.residual(g,i.copy(volts=190.0),true,now))
         assertNull(LoadIntelligence.residual(g,i.copy(watts=Double.NaN),true,now))
     }
+    @Test fun coarseProviderClockRequiresEveryPossibleObservationTimeWithinSkew() {
+        assertFalse(LoadIntelligence.minuteComparable(now,now,now+59_999))
+        assertTrue(LoadIntelligence.minuteComparable(now+30_000,now,now+59_999))
+        assertTrue(LoadIntelligence.minuteComparable(now,now,now+1_000))
+        assertFalse(LoadIntelligence.minuteComparable(now,now,now-1))
+    }
     private fun trace(w:Double,start:Long=now)= (0..4).map { ExternalPower(start+it*60_000L,w,100.0) }
     @Test fun ownerLabelledStablePatternAndAmbiguousReadings() {
         val s=LoadIntelligence.learnPump(trace(100.0),trace(1200.0,now+600_000))!!
@@ -52,6 +58,11 @@ class LoadIntelligenceTest {
         val next = append(now+60_000,now,first)
         assertEquals(1100.0/60,next.energyWh,1e-8)
         assertEquals(2,next.samples)
+        val cost = next.costAt(60.0)!!
+        assertEquals(0.8,cost.start,1e-8)
+        assertEquals(1.4,cost.endInclusive,1e-8)
+        assertNull(next.costAt(null))
+        assertNull(next.copy(toleranceW=null).costAt(60.0))
         assertEquals(1,append(now+80_000,now+70_000,next).samples)
         assertEquals(1,append(now+120_000,next.throughMs,next,source="b").samples)
         assertEquals(1,append(now+120_000,next.throughMs,next,revision="2").samples)
