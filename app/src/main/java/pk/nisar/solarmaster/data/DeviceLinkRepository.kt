@@ -220,7 +220,7 @@ object DeviceLinkRepository {
         val applied = synchronized(applyLock) {
             if (epoch.get() != startEpoch || identity() != id) false
             else {
-                state.value = state.value.copy(status = s, lastOkMono = mono,
+                state.value = state.value.copy(linked = true, status = s, lastOkMono = mono,
                     approval = if (ok) Approval(id.origin, id.credential, s.generation, s.intentGen, mono, operation) else null)
                 true
             }
