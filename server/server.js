@@ -25,7 +25,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
   const readBody = (req) => new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > 4096) req.destroy(); }); req.on('end', () => ok(b)); });
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 
-  const server = http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     // One owner, one passcode: lock out by account, not by network address (behind a proxy every visitor shares one address).
     const ip = 'owner';
     if (req.method === 'GET' && req.url === '/') return send(res, 200, page, 'text/html; charset=utf-8');
@@ -35,31 +35,46 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
       if (r.locked) return send(res, 429, { error: 'Too many wrong tries. Wait and try again.' });
       return r.ok ? send(res, 200, { token: r.token }) : send(res, 401, { error: 'Wrong passcode' });
     }
+    if (req.url.startsWith('/api/device/')) {
+      // A phone proves who it is with the credential issued at enrollment. Any device id in the body is ignored.
+      if (!authority) return send(res, 404, { error: 'Authority is not configured' });
+      const me = authority.authenticate(req.headers['x-device-token']);
+      if (!me) return send(res, 401, { error: 'Unknown device' });
+      if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId });
+      if (req.method === 'POST') {
+        let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+        if (req.url === '/api/device/authorize') {
+          const r = authority.authorizeAutomatic({ deviceId: me, controllerGeneration: b.controllerGeneration, intentGen: b.intentGen });
+          return send(res, r.allowed ? 200 : 409, r);
+        }
+        const routes = {
+          '/api/device/heartbeat': () => authority.heartbeat(me, b.generation),
+          '/api/device/transfer/begin': () => authority.beginTransfer(me, b.to),
+          '/api/device/transfer/accept': () => authority.acceptTransfer(me, b.nonce),
+          '/api/device/transfer/cancel': () => authority.cancelTransfer(me),
+          '/api/device/intent': () => authority.submitIntent({ deviceId: me, opId: b.opId, mode: b.mode }),
+        };
+        if (routes[req.url]) { const r = routes[req.url](); return send(res, r.ok ? 200 : 409, r); }
+      }
+      return send(res, 404, { error: 'Not found' });
+    }
     if (req.url.startsWith('/api/') && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
     if (req.method === 'GET' && req.url === '/api/status')
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
     if (req.url.startsWith('/api/authority/')) {
-      // Shared controller state. Intent and transfers are recorded here; this host never switches equipment itself.
+      // Owner-only (passcode session): enrollment, credential rotation, revocation and takeover. Never device-callable.
       if (!authority) return send(res, 404, { error: 'Authority is not configured' });
       if (req.method === 'GET' && req.url === '/api/authority/status') return send(res, 200, authority.status());
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         const routes = {
           '/api/authority/enroll': () => authority.enroll(b.deviceId, b.name),
-          '/api/authority/heartbeat': () => authority.heartbeat(b.deviceId, b.generation),
-          '/api/authority/transfer/begin': () => authority.beginTransfer(b.from, b.to),
-          '/api/authority/transfer/accept': () => authority.acceptTransfer(b.to, b.nonce),
-          '/api/authority/transfer/cancel': () => authority.cancelTransfer(b.by),
-          '/api/authority/takeover': () => authority.takeover(b.to, { acknowledged: b.acknowledged }),
+          '/api/authority/rotate': () => authority.rotate(b.deviceId),
           '/api/authority/revoke': () => authority.revoke(b.deviceId),
-          '/api/authority/intent': () => authority.submitIntent({ deviceId: b.deviceId, opId: b.opId, mode: b.mode }),
+          '/api/authority/takeover': () => authority.takeover(b.to, { acknowledged: b.acknowledged }),
         };
-        if (req.url === '/api/authority/authorize') {
-          const r = authority.authorizeAutomatic({ deviceId: b.deviceId, controllerGeneration: b.controllerGeneration, intentGen: b.intentGen });
-          return send(res, r.allowed ? 200 : 409, r);
-        }
         if (routes[req.url]) { const r = routes[req.url](); return send(res, r.ok ? 200 : 409, r); }
       }
       return send(res, 404, { error: 'Not found' });
@@ -80,6 +95,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
       }
     }
     return send(res, 404, { error: 'Not found' });
+  };
+  // Any unexpected failure (for example an unwritable journal) refuses the request instead of acting on it or crashing.
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch(() => { if (!res.headersSent) send(res, 503, { error: 'Temporarily unavailable' }); else res.end(); });
   });
   return { server, poller, sessions };
 }

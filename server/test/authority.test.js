@@ -5,205 +5,296 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Authority, HEARTBEAT_FRESH_MS, TAKEOVER_STALE_MS, TRANSFER_TTL_MS } = require('../authority');
-
-const A = 'phone-A-0001', B = 'phone-B-0002', C = 'phone-C-0003';
-const setup = (file = null) => {
-  const clock = { t: Date.UTC(2026, 11, 9, 6) };
-  const a = new Authority({ file, now: () => clock.t });
-  return { a, clock };
-};
-const op = (n) => `op-${String(n).padStart(6, '0')}`;
-const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'auth-')), 'authority.jsonl');
-
-test('the first phone becomes the controller and later phones are viewers', () => {
-  const { a } = setup();
-  assert.deepStrictEqual(a.enroll(A, 'Nisar'), { ok: true, role: 'controller' });
-  assert.deepStrictEqual(a.enroll(B), { ok: true, role: 'viewer' });
-  assert.deepStrictEqual(a.enroll(B), { ok: true, role: 'viewer' });
-  assert.strictEqual(a.status().controllerId, A);
-  assert.strictEqual(a.enroll('bad id!').ok, false);
-});
-
-test('controller health is unknown until it speaks and goes stale without anyone taking over', () => {
-  const { a, clock } = setup();
-  a.enroll(A); a.enroll(B);
-  assert.strictEqual(a.status().controllerHealthy, false);
-  assert.strictEqual(a.status().heartbeatAgeMs, null);
-  assert.strictEqual(a.heartbeat(B, 1).ok, false);
-  assert.strictEqual(a.heartbeat(A, a.generation).ok, true);
-  assert.strictEqual(a.status().controllerHealthy, true);
-  clock.t += HEARTBEAT_FRESH_MS + 1;
-  assert.strictEqual(a.status().controllerHealthy, false);
-  assert.strictEqual(a.status().controllerId, A);   // stale is reported, never silently replaced
-});
-
-test('transfer needs both phones, increments the generation and fences the old controller', () => {
-  const { a } = setup();
-  a.enroll(A); a.enroll(B);
-  const oldGen = a.generation;
-  assert.strictEqual(a.beginTransfer(B, A).ok, false);
-  const { nonce } = a.beginTransfer(A, B);
-  assert.strictEqual(a.status().state, 'transferring');
-  assert.deepStrictEqual(a.authorizeAutomatic({ deviceId: A, controllerGeneration: oldGen, intentGen: 0 }), { allowed: false, reason: 'transfer_in_progress' });
-  assert.strictEqual(a.acceptTransfer(B, 'wrong').ok, false);
-  assert.strictEqual(a.acceptTransfer(C, nonce).ok, false);
-  assert.strictEqual(a.acceptTransfer(B, nonce).ok, true);
-  assert.strictEqual(a.status().controllerId, B);
-  assert.strictEqual(a.generation, oldGen + 1);
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: A, controllerGeneration: oldGen, intentGen: 0 }).reason, 'not_controller');
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: B, controllerGeneration: oldGen, intentGen: 0 }).reason, 'not_controller');
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: B, controllerGeneration: a.generation, intentGen: 0 }).allowed, true);
-  assert.strictEqual(a.status().controllerHealthy, false);   // the new controller must speak first
-});
-
-test('an unanswered transfer expires and can be cancelled without changing the controller', () => {
-  const { a, clock } = setup();
-  a.enroll(A); a.enroll(B);
-  const { nonce } = a.beginTransfer(A, B);
-  assert.strictEqual(a.beginTransfer(A, B).reason, 'transfer_in_progress');
-  clock.t += TRANSFER_TTL_MS + 1;
-  assert.strictEqual(a.acceptTransfer(B, nonce).reason, 'expired');
-  assert.strictEqual(a.status().controllerId, A);
-  assert.strictEqual(a.status().state, 'active');
-  a.beginTransfer(A, B);
-  assert.strictEqual(a.cancelTransfer(C).ok, false);
-  assert.strictEqual(a.cancelTransfer(B).ok, true);
-  assert.strictEqual(a.status().controllerId, A);
-});
-
-test('takeover is explicit, acknowledged, never from a recently active controller, and fences the old one', () => {
-  const { a, clock } = setup();
-  a.enroll(A); a.enroll(B);
-  a.heartbeat(A, a.generation);
-  assert.strictEqual(a.takeover(B).reason, 'acknowledgement_required');
-  assert.strictEqual(a.takeover(B, { acknowledged: true }).reason, 'controller_recently_active');
-  clock.t += TAKEOVER_STALE_MS + 1;
-  assert.strictEqual(a.takeover(B, { acknowledged: 'yes' }).reason, 'acknowledgement_required');
-  const old = a.generation;
-  assert.strictEqual(a.takeover(B, { acknowledged: true }).ok, true);
-  assert.strictEqual(a.heartbeat(A, old).ok, false);
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: A, controllerGeneration: old, intentGen: 0 }).allowed, false);
-  assert.strictEqual(a.takeover(B, { acknowledged: true }).reason, 'already_controller');
-});
-
-test('after a restart the controller is unknown, not healthy, and nobody is promoted', () => {
-  const file = tmp();
-  const one = setup(file);
-  one.a.enroll(A); one.a.enroll(B); one.a.heartbeat(A, one.a.generation);
-  const two = new Authority({ file, now: () => one.clock.t });
-  assert.strictEqual(two.status().controllerId, A);
-  assert.strictEqual(two.status().controllerHealthy, false);
-  assert.strictEqual(two.generation, one.a.generation);
-});
-
-test('Keep ON and Keep OFF persist indefinitely and only an explicit AUTO resumes automation', () => {
-  const file = tmp();
-  const { a, clock } = setup(file);
-  a.enroll(A); a.enroll(B);
-  const g = a.generation;
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: A, controllerGeneration: g, intentGen: 0 }).allowed, true);
-  const r = a.submitIntent({ deviceId: B, opId: op(1), mode: 'KEEP_ON' });   // a viewer phone may request intent
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.intent.gen, 1);
-  clock.t += 90 * 24 * 3600_000;                                              // three months, midnights, sunshine
-  assert.strictEqual(a.status().intent.mode, 'KEEP_ON');
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: A, controllerGeneration: g, intentGen: 1 }).reason, 'manual_hold');
-  const restarted = new Authority({ file, now: () => clock.t });
-  assert.strictEqual(restarted.status().intent.mode, 'KEEP_ON');
-  restarted.submitIntent({ deviceId: A, opId: op(2), mode: 'KEEP_OFF' });
-  assert.strictEqual(restarted.authorizeAutomatic({ deviceId: A, controllerGeneration: g, intentGen: 2 }).reason, 'manual_hold');
-  restarted.submitIntent({ deviceId: A, opId: op(3), mode: 'AUTO' });
-  assert.strictEqual(restarted.authorizeAutomatic({ deviceId: A, controllerGeneration: g, intentGen: 3 }).allowed, true);
-});
-
-test('an automatic action prepared before a newer user intent is refused at dispatch', () => {
-  const { a } = setup();
-  a.enroll(A); a.enroll(B);
-  const prepared = { deviceId: A, controllerGeneration: a.generation, intentGen: a.status().intent.gen };
-  a.submitIntent({ deviceId: B, opId: op(1), mode: 'KEEP_ON' });
-  a.submitIntent({ deviceId: B, opId: op(2), mode: 'AUTO' });                 // back to AUTO, but a different generation
-  assert.deepStrictEqual(a.authorizeAutomatic(prepared), { allowed: false, reason: 'stale_intent' });
-});
-
-test('duplicate requests, including after restart, change nothing and return the original result', () => {
-  const file = tmp();
-  const { a, clock } = setup(file);
-  a.enroll(A); a.enroll(B);
-  const first = a.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_OFF' });
-  const again = a.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_OFF' });
-  assert.strictEqual(again.duplicate, true);
-  assert.strictEqual(again.intent.gen, first.intent.gen);
-  const restarted = new Authority({ file, now: () => clock.t });
-  assert.strictEqual(restarted.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_ON' }).intent.mode, 'KEEP_OFF');
-  assert.strictEqual(restarted.status().intent.gen, 1);
-});
-
-test('unknown devices, bad modes and bad ids are refused', () => {
-  const { a } = setup();
-  a.enroll(A);
-  assert.strictEqual(a.submitIntent({ deviceId: C, opId: op(1), mode: 'KEEP_ON' }).reason, 'not_enrolled');
-  assert.strictEqual(a.submitIntent({ deviceId: A, opId: op(1), mode: 'OFF_NOW' }).reason, 'invalid');
-  assert.strictEqual(a.submitIntent({ deviceId: A, opId: 'x', mode: 'AUTO' }).reason, 'invalid');
-  assert.strictEqual(a.status().intent.gen, 0);
-});
-
-test('revoking the controller leaves authority vacant and fenced until an explicit takeover', () => {
-  const { a } = setup();
-  a.enroll(A); a.enroll(B);
-  const g = a.generation;
-  a.revoke(A);
-  assert.strictEqual(a.status().state, 'vacant');
-  assert.strictEqual(a.authorizeAutomatic({ deviceId: A, controllerGeneration: g, intentGen: 0 }).allowed, false);
-  assert.strictEqual(a.submitIntent({ deviceId: A, opId: op(1), mode: 'AUTO' }).reason, 'not_enrolled');
-  assert.strictEqual(a.takeover(B, { acknowledged: true }).ok, true);
-  assert.ok(a.generation > g);
-});
-
-test('journal replay reproduces the controller, generation and intent after transfers', () => {
-  const file = tmp();
-  const { a, clock } = setup(file);
-  a.enroll(A); a.enroll(B);
-  const { nonce } = a.beginTransfer(A, B); a.acceptTransfer(B, nonce);
-  a.submitIntent({ deviceId: A, opId: op(1), mode: 'KEEP_ON' });
-  const r = new Authority({ file, now: () => clock.t });
-  assert.deepStrictEqual({ c: r.controllerId, g: r.generation, i: r.intent.gen }, { c: B, g: a.generation, i: 1 });
-  assert.strictEqual(fs.statSync(file).mode & 0o077, 0);
-});
-
 const { create } = require('../server');
 const { hashPasscode } = require('../auth');
 
-test('authority routes need a session and drive enrollment, intent, transfer and fencing over HTTP', async () => {
+const A = 'phone-A-0001', B = 'phone-B-0002', C = 'phone-C-0003';
+const op = (n) => `op-${String(n).padStart(6, '0')}`;
+const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'auth-')), 'authority.jsonl');
+const T0 = Date.UTC(2026, 11, 9, 6);
+const setup = (file = null) => {
+  const clock = { t: T0 };
+  const a = new Authority({ file, now: () => clock.t });
+  return { a, clock };
+};
+const enrolled = (file) => {
+  const s = setup(file);
+  s.tokA = s.a.enroll(A, 'Nisar').token; s.tokB = s.a.enroll(B).token;
+  return s;
+};
+const live = (s, id = A) => { s.a.heartbeat(id, s.a.generation); };
+
+test('enrollment issues each credential once, the first phone controls, others view', () => {
+  const { a } = setup();
+  const r1 = a.enroll(A), r2 = a.enroll(B);
+  assert.deepStrictEqual([r1.role, r2.role], ['controller', 'viewer']);
+  assert.match(r1.token, /^[0-9a-f]{64}$/);
+  assert.notStrictEqual(r1.token, r2.token);
+  assert.strictEqual(a.enroll(B).reason, 'already_enrolled');
+  assert.strictEqual(a.enroll('bad id!').reason, 'invalid_device');
+  assert.strictEqual(a.authenticate(r1.token), A);
+  assert.strictEqual(a.authenticate(r2.token), B);
+});
+
+test('credentials are stored only as hashes', () => {
+  const file = tmp();
+  const { a } = setup(file);
+  const { token } = a.enroll(A);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes(token));
+  assert.strictEqual(new Authority({ file }).authenticate(token), A);
+});
+
+test('impersonation: guessed, truncated, empty, foreign and non-string credentials identify nobody', () => {
+  const s = enrolled();
+  for (const bad of [undefined, null, '', 'x', s.tokA.slice(0, 40), s.tokA + 'x', s.tokA.toUpperCase(), 12345, {}, [s.tokA]]) assert.strictEqual(s.a.authenticate(bad), null);
+});
+
+test('a revoked or rotated credential stops working immediately', () => {
+  const s = enrolled();
+  const fresh = s.a.rotate(B).token;
+  assert.strictEqual(s.a.authenticate(s.tokB), null);
+  assert.strictEqual(s.a.authenticate(fresh), B);
+  s.a.revoke(B);
+  assert.strictEqual(s.a.authenticate(fresh), null);
+  assert.strictEqual(s.a.rotate(B).reason, 'unknown_device');
+  assert.strictEqual(s.a.submitIntent({ deviceId: B, opId: op(1), mode: 'KEEP_ON' }).reason, 'not_enrolled');
+});
+
+test('automatic action needs an existing controller, its generation and a fresh heartbeat', () => {
+  const s = enrolled();
+  const ask = (o = {}) => s.a.authorizeAutomatic({ deviceId: A, controllerGeneration: s.a.generation, intentGen: 0, ...o });
+  assert.strictEqual(ask().reason, 'heartbeat_stale');           // no heartbeat since enrollment or restart
+  live(s);
+  assert.strictEqual(ask().allowed, true);
+  assert.strictEqual(ask({ controllerGeneration: s.a.generation - 1 }).reason, 'not_controller');
+  assert.strictEqual(ask({ deviceId: B }).reason, 'not_controller');
+  assert.strictEqual(ask({ deviceId: undefined }).reason, 'not_controller');
+  s.clock.t += HEARTBEAT_FRESH_MS + 1;
+  assert.strictEqual(ask().reason, 'heartbeat_stale');
+  live(s);
+  s.a.submitIntent({ deviceId: B, opId: op(1), mode: 'KEEP_OFF' });
+  assert.strictEqual(ask().reason, 'stale_intent');
+  assert.strictEqual(ask({ intentGen: 1 }).reason, 'manual_hold');
+});
+
+test('with no valid controller nothing is authorized, including null and undefined callers', () => {
+  const s = enrolled();
+  live(s);
+  s.a.revoke(A);
+  assert.strictEqual(s.a.status().state, 'vacant');
+  for (const dev of [A, B, null, undefined]) assert.strictEqual(s.a.authorizeAutomatic({ deviceId: dev, controllerGeneration: s.a.generation, intentGen: 0 }).reason, 'no_controller');
+  assert.strictEqual(s.a.heartbeat(null, s.a.generation).reason, 'not_controller');
+  assert.strictEqual(s.a.heartbeat(undefined, s.a.generation).reason, 'not_controller');
+  assert.strictEqual(s.a.beginTransfer(undefined, B).reason, 'not_controller');
+});
+
+test('a clock rolled back after the heartbeat blocks automation and takeover', () => {
+  const s = enrolled();
+  live(s);
+  s.clock.t -= 10 * 60_000;
+  assert.strictEqual(s.a.authorizeAutomatic({ deviceId: A, controllerGeneration: s.a.generation, intentGen: 0 }).reason, 'clock_rollback');
+  assert.strictEqual(s.a.status().controllerHealthy, false);
+  assert.strictEqual(s.a.takeover(B, { acknowledged: true }).reason, 'controller_recently_active');
+});
+
+test('transfer: both phones act, the generation fences the old controller and the new one must speak first', () => {
+  const s = enrolled();
+  live(s);
+  const old = s.a.generation;
+  assert.strictEqual(s.a.beginTransfer(B, A).reason, 'not_controller');
+  const { nonce } = s.a.beginTransfer(A, B);
+  assert.strictEqual(s.a.authorizeAutomatic({ deviceId: A, controllerGeneration: old, intentGen: 0 }).reason, 'transfer_in_progress');
+  assert.strictEqual(s.a.acceptTransfer(B, 'wrong').ok, false);
+  assert.strictEqual(s.a.acceptTransfer(C, nonce).ok, false);
+  assert.strictEqual(s.a.acceptTransfer(B, nonce).ok, true);
+  assert.strictEqual(s.a.acceptTransfer(B, nonce).ok, false);     // a nonce is single use
+  assert.strictEqual(s.a.authorizeAutomatic({ deviceId: A, controllerGeneration: old, intentGen: 0 }).reason, 'not_controller');
+  assert.strictEqual(s.a.authorizeAutomatic({ deviceId: B, controllerGeneration: s.a.generation, intentGen: 0 }).reason, 'heartbeat_stale');
+  live(s, B);
+  assert.strictEqual(s.a.authorizeAutomatic({ deviceId: B, controllerGeneration: s.a.generation, intentGen: 0 }).allowed, true);
+});
+
+test('concurrent transfers: a second begin is refused and an old nonce cannot be reused', () => {
+  const s = enrolled();
+  s.a.enroll(C);
+  const first = s.a.beginTransfer(A, B);
+  assert.strictEqual(s.a.beginTransfer(A, C).reason, 'transfer_in_progress');
+  assert.strictEqual(s.a.acceptTransfer(C, first.nonce).ok, false);
+  s.a.cancelTransfer(A);
+  const second = s.a.beginTransfer(A, C);
+  assert.strictEqual(s.a.acceptTransfer(B, first.nonce).ok, false);
+  assert.strictEqual(s.a.acceptTransfer(C, first.nonce).ok, false);
+  assert.strictEqual(s.a.acceptTransfer(C, second.nonce).ok, true);
+});
+
+test('revoking a transfer target or source cancels the transfer and nothing can accept it', () => {
+  let s = enrolled();
+  let { nonce } = s.a.beginTransfer(A, B);
+  s.a.revoke(B);
+  assert.strictEqual(s.a.status().state, 'active');
+  assert.strictEqual(s.a.acceptTransfer(B, nonce).ok, false);
+  assert.strictEqual(s.a.beginTransfer(A, B).reason, 'invalid_target');
+  s = enrolled();
+  ({ nonce } = s.a.beginTransfer(A, B));
+  s.a.revoke(A);
+  assert.strictEqual(s.a.acceptTransfer(B, nonce).ok, false);
+  assert.strictEqual(s.a.status().controllerId, null);
+});
+
+test('an unanswered transfer expires; takeover is refused while it is live', () => {
+  const s = enrolled();
+  live(s);
+  const { nonce } = s.a.beginTransfer(A, B);
+  s.clock.t += TAKEOVER_STALE_MS + 1;
+  assert.strictEqual(s.a.takeover(B, { acknowledged: true }).reason, 'transfer_in_progress');
+  s.clock.t += TRANSFER_TTL_MS;
+  assert.strictEqual(s.a.acceptTransfer(B, nonce).ok, false);
+  assert.strictEqual(s.a.status().controllerId, A);
+});
+
+test('takeover: owner-acknowledged, never from a recently active controller, and it fences the old one', () => {
+  const s = enrolled();
+  live(s);
+  s.clock.t += 60_000;
+  assert.strictEqual(s.a.takeover(B).reason, 'acknowledgement_required');
+  assert.strictEqual(s.a.takeover(B, { acknowledged: 'yes' }).reason, 'acknowledgement_required');
+  assert.strictEqual(s.a.takeover(B, { acknowledged: true }).reason, 'controller_recently_active');
+  s.clock.t += TAKEOVER_STALE_MS;
+  const old = s.a.generation;
+  assert.strictEqual(s.a.takeover(B, { acknowledged: true }).ok, true);
+  assert.strictEqual(s.a.heartbeat(A, old).ok, false);
+  assert.strictEqual(s.a.authorizeAutomatic({ deviceId: A, controllerGeneration: old, intentGen: 0 }).allowed, false);
+  assert.strictEqual(s.a.takeover(B, { acknowledged: true }).reason, 'already_controller');
+});
+
+test('takeover refuses a revoked target and, after a restart, waits until the controller can be known silent', () => {
+  const file = tmp();
+  const s = enrolled(file);
+  live(s);
+  s.a.revoke(B);
+  assert.strictEqual(s.a.takeover(B, { acknowledged: true }).reason, 'invalid_target');
+  const t = enrolled(tmp());
+  t.a.enroll(C);
+  live(t);
+  const clock = { t: t.clock.t + 10_000 };
+  const restarted = new Authority({ file: t.a.file, now: () => clock.t });
+  assert.strictEqual(restarted.status().controllerHealthy, false);
+  assert.strictEqual(restarted.takeover(C, { acknowledged: true }).reason, 'controller_status_unknown');
+  clock.t += TAKEOVER_STALE_MS + 1;
+  assert.strictEqual(restarted.takeover(C, { acknowledged: true }).ok, true);
+});
+
+test('Keep ON and Keep OFF never expire, survive restart and only explicit AUTO resumes', () => {
+  const file = tmp();
+  const s = enrolled(file);
+  s.a.submitIntent({ deviceId: B, opId: op(1), mode: 'KEEP_ON' });
+  s.clock.t += 90 * 24 * 3600_000;
+  const r = new Authority({ file, now: () => s.clock.t });
+  assert.strictEqual(r.status().intent.mode, 'KEEP_ON');
+  r.heartbeat(A, r.generation);
+  assert.strictEqual(r.authorizeAutomatic({ deviceId: A, controllerGeneration: r.generation, intentGen: 1 }).reason, 'manual_hold');
+  r.submitIntent({ deviceId: A, opId: op(2), mode: 'AUTO' });
+  assert.strictEqual(r.authorizeAutomatic({ deviceId: A, controllerGeneration: r.generation, intentGen: 2 }).allowed, true);
+});
+
+test('idempotency is durable: duplicates replay the result, conflicting reuse is refused, across restarts', () => {
+  const file = tmp();
+  const s = enrolled(file);
+  const first = s.a.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_OFF' });
+  assert.strictEqual(s.a.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_OFF' }).duplicate, true);
+  assert.strictEqual(s.a.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_ON' }).reason, 'op_conflict');
+  assert.strictEqual(s.a.submitIntent({ deviceId: A, opId: op(7), mode: 'KEEP_OFF' }).reason, 'op_conflict');
+  const r = new Authority({ file, now: () => s.clock.t });
+  assert.strictEqual(r.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_OFF' }).intent.gen, first.intent.gen);
+  assert.strictEqual(r.submitIntent({ deviceId: B, opId: op(7), mode: 'KEEP_ON' }).reason, 'op_conflict');
+  assert.strictEqual(r.status().intent.gen, 1);
+  for (const bad of [{ opId: 'x', mode: 'AUTO' }, { opId: op(8), mode: 'OFF_NOW' }]) assert.strictEqual(r.submitIntent({ deviceId: B, ...bad }).reason, 'invalid');
+});
+
+test('a corrupted journal fails closed; a torn final line does not', () => {
+  const file = tmp();
+  const s = enrolled(file);
+  s.a.submitIntent({ deviceId: B, opId: op(1), mode: 'KEEP_ON' });
+  const good = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, good + '{"t":"intent","mode":"KEE');
+  assert.strictEqual(new Authority({ file }).status().intent.mode, 'KEEP_ON');
+  const lines = good.trim().split('\n'); lines.splice(1, 0, '{{not json'); fs.writeFileSync(file, lines.join('\n') + '\n');
+  const bad = new Authority({ file });
+  assert.strictEqual(bad.status().state, 'journal_corrupt');
+  assert.strictEqual(bad.authenticate(s.tokA), null);
+  assert.strictEqual(bad.authorizeAutomatic({ deviceId: A, controllerGeneration: 1, intentGen: 0 }).reason, 'journal_corrupt');
+  assert.strictEqual(bad.enroll(C).reason, 'journal_corrupt');
+});
+
+test('a journal that cannot be written changes nothing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-gone-'));
+  const a = new Authority({ file: path.join(dir, 'sub', 'a.jsonl') });
+  assert.throws(() => a.enroll(A));
+  assert.strictEqual(a.devices.size, 0);
+  assert.strictEqual(a.status().state, 'vacant');
+});
+
+test('HTTP: device identity comes from the credential, owner actions need the passcode session', async () => {
   const authority = new Authority({ file: null });
   const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), authority, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }) });
   await new Promise((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    assert.strictEqual((await fetch(base + '/api/authority/status')).status, 401);
     const { token } = await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ passcode: 'abcdef' }) })).json();
-    const h = { Authorization: 'Bearer ' + token };
-    const post = async (u, b) => { const r = await fetch(base + u, { method: 'POST', headers: h, body: JSON.stringify(b) }); return { code: r.status, body: await r.json() }; };
-    assert.strictEqual((await post('/api/authority/enroll', { deviceId: A, name: 'Nisar' })).body.role, 'controller');
-    assert.strictEqual((await post('/api/authority/enroll', { deviceId: B })).body.role, 'viewer');
-    const gen = (await (await fetch(base + '/api/authority/status', { headers: h })).json()).generation;
-    assert.strictEqual((await post('/api/authority/authorize', { deviceId: A, controllerGeneration: gen, intentGen: 0 })).code, 200);
-    assert.strictEqual((await post('/api/authority/intent', { deviceId: B, opId: op(1), mode: 'KEEP_ON' })).code, 200);
-    assert.strictEqual((await post('/api/authority/authorize', { deviceId: A, controllerGeneration: gen, intentGen: 0 })).body.reason, 'stale_intent');
-    assert.strictEqual((await post('/api/authority/intent', { deviceId: C, opId: op(2), mode: 'AUTO' })).code, 409);
-    const begin = await post('/api/authority/transfer/begin', { from: A, to: B });
-    assert.strictEqual((await post('/api/authority/transfer/accept', { to: B, nonce: begin.body.nonce })).code, 200);
-    assert.strictEqual((await post('/api/authority/authorize', { deviceId: A, controllerGeneration: gen, intentGen: 1 })).body.reason, 'not_controller');
-    assert.strictEqual((await post('/api/authority/takeover', { to: A })).body.reason, 'acknowledgement_required');
-    assert.strictEqual((await fetch(base + '/api/authority/nothing', { method: 'POST', headers: h, body: '{}' })).status, 404);
+    const owner = { Authorization: 'Bearer ' + token };
+    const ownerPost = async (u, b) => { const r = await fetch(base + u, { method: 'POST', headers: owner, body: JSON.stringify(b) }); return { code: r.status, body: await r.json() }; };
+    const dev = (tok) => async (u, b) => { const r = await fetch(base + u, { method: 'POST', headers: { 'X-Device-Token': tok }, body: JSON.stringify(b) }); return { code: r.status, body: await r.json() }; };
+    // Nothing is possible without a session or credential.
+    assert.strictEqual((await fetch(base + '/api/authority/status')).status, 401);
+    assert.strictEqual((await fetch(base + '/api/device/status')).status, 401);
+    assert.strictEqual((await dev('0'.repeat(64))('/api/device/intent', { opId: op(1), mode: 'KEEP_ON' })).code, 401);
+    const ea = await ownerPost('/api/authority/enroll', { deviceId: A, name: 'Nisar' });
+    const eb = await ownerPost('/api/authority/enroll', { deviceId: B });
+    assert.deepStrictEqual([ea.body.role, eb.body.role], ['controller', 'viewer']);
+    const asA = dev(ea.body.token), asB = dev(eb.body.token);
+    // A device credential is not an owner session: it cannot enroll, revoke or take over.
+    for (const u of ['/api/authority/enroll', '/api/authority/revoke', '/api/authority/takeover']) {
+      const r = await fetch(base + u, { method: 'POST', headers: { 'X-Device-Token': ea.body.token, Authorization: 'Bearer ' + ea.body.token }, body: JSON.stringify({ deviceId: C, to: B, acknowledged: true }) });
+      assert.strictEqual(r.status, 401);
+    }
+    // Claiming to be the controller in the body does not make a viewer one.
+    assert.strictEqual((await asB('/api/device/heartbeat', { deviceId: A, generation: 1 })).code, 409);
+    assert.strictEqual((await asB('/api/device/transfer/begin', { from: A, to: B })).code, 409);
+    assert.strictEqual((await asB('/api/device/authorize', { deviceId: A, controllerGeneration: 1, intentGen: 0 })).code, 409);
+    assert.strictEqual((await asA('/api/device/heartbeat', { generation: 1 })).code, 200);
+    assert.strictEqual((await asA('/api/device/authorize', { controllerGeneration: 1, intentGen: 0 })).code, 200);
+    const intent = await asB('/api/device/intent', { deviceId: A, opId: op(1), mode: 'KEEP_ON' });
+    assert.strictEqual(intent.body.intent.by, B);
+    assert.strictEqual((await asA('/api/device/authorize', { controllerGeneration: 1, intentGen: 0 })).body.reason, 'stale_intent');
+    assert.strictEqual((await asA('/api/device/intent', { opId: op(1), mode: 'KEEP_OFF' })).body.reason, 'op_conflict');
+    // Revocation takes effect on the next request.
+    assert.strictEqual((await ownerPost('/api/authority/revoke', { deviceId: B })).code, 200);
+    assert.strictEqual((await asB('/api/device/intent', { opId: op(2), mode: 'AUTO' })).code, 401);
+    assert.strictEqual((await fetch(base + '/api/nothing', { headers: owner })).status, 404);
   } finally { server.close(); }
 });
 
-test('without configuration the authority routes do not exist', async () => {
+test('HTTP: an unwritable journal answers 503 instead of crashing or acting', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-503-'));
+  const authority = new Authority({ file: path.join(dir, 'gone', 'a.jsonl') });
+  const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), authority, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }) });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { token } = await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ passcode: 'abcdef' }) })).json();
+    const r = await fetch(base + '/api/authority/enroll', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: JSON.stringify({ deviceId: A }) });
+    assert.strictEqual(r.status, 503);
+    assert.strictEqual(authority.devices.size, 0);
+  } finally { server.close(); }
+});
+
+test('without configuration the authority and device routes do not exist', async () => {
   const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }) });
   await new Promise((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const { token } = await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ passcode: 'abcdef' }) })).json();
     assert.strictEqual((await fetch(base + '/api/authority/status', { headers: { Authorization: 'Bearer ' + token } })).status, 404);
+    assert.strictEqual((await fetch(base + '/api/device/status', { headers: { 'X-Device-Token': 'a'.repeat(64) } })).status, 404);
   } finally { server.close(); }
 });
