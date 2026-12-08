@@ -36,6 +36,7 @@ private fun share(ctx: Context, name: String, text: String, mime: String) {
 @Composable
 fun DataScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val gate = rememberGate()
     val scope = rememberCoroutineScope()
     var all by remember { mutableStateOf<List<DayUsage>>(emptyList()) }
     var open by remember { mutableStateOf<String?>(null) }
@@ -66,7 +67,7 @@ fun DataScreen(onBack: () -> Unit) {
             RowItem("Back up settings and history", "Share", "A text file. The API key and passcode are left out on purpose.") {
                 share(ctx, "solar-master-backup-${LocalDate.now()}.txt", Backup.encode(Store.allPrefs(), all), "text/plain")
             }
-            RowItem("Restore from a backup", "Choose file", "Replaces matching settings on this phone") { picker.launch(arrayOf("*/*")) }
+            RowItem("Restore from a backup", "Choose file", "Asks for your passcode. Automation settings are never restored.") { gate(true) { picker.launch(arrayOf("*/*")) } }
         }
         Section("History by month")
         val months = all.groupBy { it.date.take(7) }.toSortedMap(reverseOrder())

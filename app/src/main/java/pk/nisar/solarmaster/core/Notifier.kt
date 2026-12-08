@@ -40,8 +40,8 @@ object Notifier {
         ctx: Context, id: Int, channel: String, rule: String, title: String, text: String,
         actionLabel: String? = null, action: PendingIntent? = null, log: Boolean = true
     ) {
-        if (Snooze.isSnoozed(rule)) return
         if (log) Store.addAlert(AlertEntry(System.currentTimeMillis(), rule, title, text))
+        if (Snooze.isSnoozed(rule)) return   // still written to the log, only the notification is held back
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title).setContentText(text)

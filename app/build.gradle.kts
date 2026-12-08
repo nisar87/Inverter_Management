@@ -21,7 +21,7 @@ android {
     signingConfigs {
         create("app") {
             // The release key comes from GitHub secrets (the workflow exports these variables).
-            // Without them the old public key is used so that builds still work and update over v1.0.1.
+            // Without them the build stops: there is no fallback key.
             val ksPath = System.getenv("KEYSTORE_FILE")
             if (ksPath != null && file(ksPath).exists()) {
                 storeFile = file(ksPath)
@@ -29,10 +29,7 @@ android {
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
             } else {
-                storeFile = rootProject.file("keystore/app.keystore")
-                storePassword = "android"
-                keyAlias = "solarmaster"
-                keyPassword = "android"
+                throw GradleException("Signing key missing: set the KEYSTORE_* secrets (see the workflow).")
             }
         }
     }
@@ -64,6 +61,9 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.security:security-crypto:1.0.0")
     implementation("androidx.biometric:biometric:1.1.0")
+    // biometric 1.1.0 pulls in an old Fragment (1.2.5) that crashes with the current Activity library when permissions are requested
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")

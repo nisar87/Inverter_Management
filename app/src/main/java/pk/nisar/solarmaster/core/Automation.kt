@@ -48,7 +48,10 @@ object Automation {
             if (!AutoLogic.mayAct(t, st, saved != null)) continue
             val now = System.currentTimeMillis()
             if (!dryRun && !AutoLogic.allowed(now, changesToday(), Store.l("auto_last_change", 0), maxPerDay, minGapMin)) continue
-            // Reading the current value costs one request, so it is only done when a change is possible.
+            // Reading the current value costs one request. Once a template has been applied (or in dry run)
+            // it is looked at again only every 30 minutes instead of every minute.
+            if ((saved != null || dryRun) && now - Store.l("auto_checked_${t.id}", 0) < 30 * 60_000L) continue
+            Store.quiet("auto_checked_${t.id}", now)
             val settings = try { SolarApi.settings() } catch (e: Exception) { return }
             val setting = settings.firstOrNull { it.key == t.key } ?: continue
             val action = AutoLogic.decide(t, st, setting.options, setting.value, saved) ?: continue
@@ -63,20 +66,23 @@ object Automation {
             }
             try {
                 SolarApi.setSetting(t.key, to)
-                delay(4000)
-                val shown = SolarApi.settings().firstOrNull { it.key == t.key }?.value
-                val ok = shown == to
-                if (action is AutoAction.Apply) Store.quiet("auto_prev_${t.id}", action.previous) else Store.quiet("auto_prev_${t.id}", "")
-                if (Store.s("auto_day", "") != today()) { Store.quiet("auto_day", today()); Store.quiet("auto_count", 0) }
-                Store.quiet("auto_count", Store.i("auto_count", 0) + 1)
-                Store.quiet("auto_last_change", System.currentTimeMillis())
-                ChangeLog.add(Change(System.currentTimeMillis(), t.key, setting.label + " (automation)", from, to, ok))
-                log("${t.title}: ${setting.label} $from → $to. " + if (ok) "Confirmed by the inverter." else "Inverter shows ${shown ?: "nothing"}.")
-                Notifier.show(ctx, 70, Notifier.CH_ALERT, "auto", "Automation changed ${setting.label}", "$from → $to (${t.title}).", log = true)
             } catch (e: Exception) {
-                log("${t.title}: change failed (${e.message}). Automation turned off for safety.")
+                log("${t.title}: change was not sent (${e.message}). Automation turned off for safety.")
                 enabled = false
+                return
             }
+            // The change is on the inverter now: remember the old value and count it before anything else can fail.
+            if (action is AutoAction.Apply) Store.quiet("auto_prev_${t.id}", action.previous) else Store.quiet("auto_prev_${t.id}", "")
+            if (Store.s("auto_day", "") != today()) { Store.quiet("auto_day", today()); Store.quiet("auto_count", 0) }
+            Store.quiet("auto_count", Store.i("auto_count", 0) + 1)
+            Store.quiet("auto_last_change", System.currentTimeMillis())
+            // A failed read-back means "not confirmed", not "failed".
+            var shown: String? = null
+            try { delay(4000); shown = SolarApi.settings().firstOrNull { it.key == t.key }?.value } catch (e: Exception) { }
+            val ok = shown == to
+            ChangeLog.add(Change(System.currentTimeMillis(), t.key, setting.label + " (automation)", from, to, ok))
+            log("${t.title}: ${setting.label} $from → $to. " + if (ok) "Confirmed by the inverter." else "Not confirmed yet (inverter shows ${shown ?: "nothing"}).")
+            Notifier.show(ctx, 70, Notifier.CH_ALERT, "auto", "Automation changed ${setting.label}", "$from → $to (${t.title}).", log = true)
             return   // one change per round
         }
     }

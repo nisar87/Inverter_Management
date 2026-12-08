@@ -91,6 +91,7 @@ object Updater {
         state.value = UpdateState.Downloading(rel, 0f)
         try {
             cleanup(ctx)
+            if (rel.sha256 == null) throw Exception("This release has no checksum, so it is not installed.")
             val out = File(dir(ctx), "SolarMaster-1.0.${rel.build}.apk")
             val md = MessageDigest.getInstance("SHA-256")
             client.newCall(Request.Builder().url(rel.url).build()).execute().use { r ->

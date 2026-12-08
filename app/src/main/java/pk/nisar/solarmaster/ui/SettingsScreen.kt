@@ -40,6 +40,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
     var diag by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf(false) }
+    val gate = rememberGate()
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
     if (diag) { DiagnosticsScreen(v) { diag = false }; return }
@@ -142,10 +143,13 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
 
         Section("Security")
         GCard(Modifier.fillMaxWidth()) {
-            RowItem("Passcode for inverter changes", if (Store.pin.isEmpty()) "Not set" else "Change") {
-                edit = Edit("New passcode", "", "At least 4 digits. Leave empty to cancel.", KeyboardType.NumberPassword) {
-                    if (it.length >= 4 && it.all(Char::isDigit)) { Store.pin = it; Lock.until = 0 }
+            RowItem("Passcode for inverter changes", if (Store.pin.isEmpty()) "Not set" else "Change", if (Store.pin.isEmpty()) null else "Asks for the current passcode first") {
+                val ask = {
+                    edit = Edit("New passcode", "", "At least 4 digits. Leave empty to cancel.", KeyboardType.NumberPassword) {
+                        if (it.length >= 4 && it.all(Char::isDigit)) { Store.pin = it; Lock.until = 0 }
+                    }
                 }
+                if (Store.pin.isEmpty()) ask() else gate(true, ask)
             }
             RowItem("API key", "Replace", "Use this after you regenerate the key in iSetting") {
                 edit = Edit("New API key", "", "Paste the new key", KeyboardType.Password) {

@@ -33,6 +33,8 @@ class BackupTest {
         val dec = Backup.decode(enc)!!
         assertEquals(setOf("limit"), dec.prefs.keys)
         assertFalse(Backup.includePref("paused_until"))
+        assertFalse(Backup.includePref("auto_on"))
+        assertFalse(Backup.includePref("auto_t_batt_grid"))
     }
 
     @Test fun rejectsOtherFiles() {

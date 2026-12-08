@@ -20,12 +20,13 @@ import java.util.Locale
 fun AutomationScreen(v: Int, onBack: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     var edit by remember { mutableStateOf<String?>(null) }
+    val gate = rememberGate()
     val fmt = SimpleDateFormat("d MMM HH:mm", Locale.US)
     key(tick, v) {
         Screen("Automation", "Off until you switch it on", action = { Pill("← Back", C.dim, onClick = onBack) }) {
             GCard(Modifier.fillMaxWidth()) {
-                SwitchItem("Automation", "Master switch. Everything below stays idle while this is off.", Automation.enabled) { Automation.enabled = it; tick++ }
-                SwitchItem("Dry run", "Only write what it would do. Nothing is sent to the inverter. Turn off only after the log looks right.", Automation.dryRun) { Automation.dryRun = it; tick++ }
+                SwitchItem("Automation", "Master switch. Everything below stays idle while this is off.", Automation.enabled) { on -> if (on) gate(true) { Automation.enabled = true; tick++ } else { Automation.enabled = false; tick++ } }
+                SwitchItem("Dry run", "Only write what it would do. Nothing is sent to the inverter. Turn off only after the log looks right.", Automation.dryRun) { dry -> if (!dry) gate(true) { Automation.dryRun = false; tick++ } else { Automation.dryRun = true; tick++ } }
             }
             Section("Templates")
             GCard(Modifier.fillMaxWidth()) {
