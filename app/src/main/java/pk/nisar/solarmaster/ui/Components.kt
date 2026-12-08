@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,25 +46,41 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import pk.nisar.solarmaster.R
 
-/** Colours. Each one keeps one meaning everywhere: charts, icons, notifications and the widget. */
+/**
+ * Colours. Each one keeps one meaning everywhere: charts, icons, notifications and the widget.
+ * Two palettes: a deep navy and jade night theme, and a warm off-white and forest day theme. [dark] follows the phone.
+ */
 object C {
-    val bg = Color(0xFF070B16)
-    val bgTop = Color(0xFF0E1630)
-    val sheet = Color(0xFF111A33)
-    val card = Color(0xFF111A33)
-    val card2 = Color(0xFF172043)
-    val line = Color(0x1AFFFFFF)
-    val glass = Color(0x0FFFFFFF)
-    val text = Color(0xFFF2F5FF)
-    val dim = Color(0xFF9AA6C8)
-    val solar = Color(0xFFFFC542)
-    val grid = Color(0xFF5B8DEF)
-    val batt = Color(0xFF3DDC97)
-    val load = Color(0xFFFF7A9A)
-    val danger = Color(0xFFFF5470)
-    val warn = Color(0xFFFFA23A)
-    val accent = Color(0xFF7C5CFF)
-    val accentSoft = Color(0xFFB3A2FF)
+    @Volatile var dark = true
+    private class Pal(val bg: Color, val bgTop: Color, val sheet: Color, val card: Color, val card2: Color, val line: Color, val glass: Color,
+                      val text: Color, val dim: Color, val solar: Color, val grid: Color, val batt: Color, val load: Color,
+                      val danger: Color, val warn: Color, val accent: Color, val accentSoft: Color)
+    private val night = Pal(Color(0xFF070B16), Color(0xFF0E1630), Color(0xFF111A33), Color(0xFF111A33), Color(0xFF172043), Color(0x1AFFFFFF), Color(0x0FFFFFFF),
+        Color(0xFFF2F5FF), Color(0xFF9AA6C8), Color(0xFFFFC542), Color(0xFF5B8DEF), Color(0xFF3DDC97), Color(0xFFFF7A9A),
+        Color(0xFFFF5470), Color(0xFFFFA23A), Color(0xFF7C5CFF), Color(0xFFB3A2FF))
+    private val day = Pal(Color(0xFFF7F4EC), Color(0xFFFFFDF7), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFEFEADC), Color(0x1F10271C), Color(0xB3FFFFFF),
+        Color(0xFF13271D), Color(0xFF52625A), Color(0xFF9A6B00), Color(0xFF2B5CC8), Color(0xFF0B7A50), Color(0xFFC72D5A),
+        Color(0xFFC21F3A), Color(0xFF9C5800), Color(0xFF0E7C57), Color(0xFF0E7C57))
+    private val p: Pal get() = if (dark) night else day
+    val bg get() = p.bg
+    val bgTop get() = p.bgTop
+    val sheet get() = p.sheet
+    val card get() = p.card
+    val card2 get() = p.card2
+    val line get() = p.line
+    val glass get() = p.glass
+    val text get() = p.text
+    val dim get() = p.dim
+    val solar get() = p.solar
+    val grid get() = p.grid
+    val batt get() = p.batt
+    val load get() = p.load
+    val danger get() = p.danger
+    val warn get() = p.warn
+    val accent get() = p.accent
+    val accentSoft get() = p.accentSoft
+    /** Text on top of the accent colour. */
+    val onAccent get() = Color.White
 }
 
 /** The one font family, bundled with the app, with equal-width digits so numbers do not jump. */
@@ -80,7 +97,7 @@ object T {
     val cap = 12.sp
 }
 
-private val scheme = darkColorScheme(
+private fun scheme() = (if (C.dark) darkColorScheme() else lightColorScheme()).copy(
     primary = C.accent, onPrimary = Color.White, secondary = C.batt, tertiary = C.solar,
     background = C.bg, surface = C.card, surfaceVariant = C.card2, onBackground = C.text,
     onSurface = C.text, onSurfaceVariant = C.dim, outline = C.line, error = C.danger,
@@ -104,13 +121,21 @@ private fun typography(): Typography {
 val LocalReduceMotion = compositionLocalOf { false }
 
 @Composable
-fun SolarTheme(content: @Composable () -> Unit) {
+fun SolarTheme(dark: Boolean = androidx.compose.foundation.isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    C.dark = dark
     val ctx = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    SideEffect {
+        (view.context as? android.app.Activity)?.window?.let { w ->
+            w.statusBarColor = C.bg.toArgb(); w.navigationBarColor = C.bg.toArgb()
+            androidx.core.view.WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+        }
+    }
     val reduce = remember {
         try { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f } catch (e: Exception) { false }
     }
     CompositionLocalProvider(LocalReduceMotion provides reduce) {
-        MaterialTheme(colorScheme = scheme, typography = typography(), content = content)
+        key(dark) { MaterialTheme(colorScheme = scheme(), typography = typography(), content = content) }
     }
 }
 
@@ -154,6 +179,9 @@ fun Page(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** True when a page sits inside an area with tabs; it then has no title row of its own. */
+val LocalEmbedded = compositionLocalOf { false }
+
 /** Set by the main screen so every area header shows the gear that opens app settings. */
 val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
 
@@ -161,6 +189,7 @@ val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
 @Composable
 fun Screen(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        if (LocalEmbedded.current) Spacer(Modifier.height(4.dp)) else
         Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
@@ -307,7 +336,7 @@ fun AreaScaffold(title: String, tabs: List<String>, onGear: () -> Unit, startTab
         }
         if (tabs.size > 1) { Spacer(Modifier.height(8.dp)); SegmentedTabs(tabs, pager.currentPage, 20.dp) { scope.launch { pager.animateScrollToPage(it) } } }
         Spacer(Modifier.height(8.dp))
-        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { i -> page(i) }
+        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { i -> CompositionLocalProvider(LocalEmbedded provides true) { page(i) } }
     }
 }
 

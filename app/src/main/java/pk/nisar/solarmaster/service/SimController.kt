@@ -12,6 +12,7 @@ import java.time.LocalDate
  */
 object SimController {
     private val band = SolarBand(Policy().solarOffW)
+    val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
     @Volatile private var last = 0L
     private var lastClosed: Boolean? = null
 
@@ -58,6 +59,7 @@ object SimController {
         )
         val d = EnergyDecisionEngine.evaluate(snap, intent)
         record(now, d, snap)
+        latest.value = d
         return d
     }
 

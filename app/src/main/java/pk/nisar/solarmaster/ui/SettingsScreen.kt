@@ -41,11 +41,13 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
     var diag by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf(false) }
+    var ctl by remember { mutableStateOf(false) }
     var pickType by remember { mutableStateOf(false) }
     var pickGoal by remember { mutableStateOf(false) }
     val gate = rememberGate()
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
+    if (ctl) { Column(Modifier.fillMaxSize()) { Row(Modifier.padding(start = 20.dp, top = 12.dp)) { Pill("Back", C.dim, onClick = { ctl = false }) }; Box(Modifier.weight(1f)) { ControlScreen(v) } }; return }
     if (diag) { DiagnosticsScreen(v) { diag = false }; return }
     if (auto) { AutomationScreen(v) { auto = false }; return }
     if (data) { DataScreen { data = false }; return }
@@ -95,6 +97,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         val sp = pk.nisar.solarmaster.core.SystemProfile.current()
         fun n0(x: Double) = if (x % 1.0 == 0.0) x.toInt().toString() else x.toString()
         fun maker(x: Double) = if (x > 0) n0(x) else "Not entered"
+        Section("Inverter")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Inverter controls", "Open", "Output and charging settings, profiles, advice and the tuning report") { ctl = true }
+        }
+
         Section("Battery")
         GCard(Modifier.fillMaxWidth()) {
             if (Store.b("sp_confirm_needed", false)) {

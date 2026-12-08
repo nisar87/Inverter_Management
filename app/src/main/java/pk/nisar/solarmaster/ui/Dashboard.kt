@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -110,6 +111,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             else -> "The house runs on the grid."
         }
         Text(sentence, color = C.text, fontSize = T.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
+        GridControl()
         Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GCard(Modifier.weight(1f)) { Text("Battery", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.battPct).f0()}%", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold) }
             GCard(Modifier.weight(1f)) { Text("Solar", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.pvWatt).f0()} W", color = C.solar, fontSize = T.title, fontWeight = FontWeight.Bold) }
@@ -195,7 +197,10 @@ fun unitColor(u: Double): Color {
 @Composable
 private fun PowerFlow(s: Status) {
     val tr = rememberInfiniteTransition(label = "flow")
-    val ph by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "phase")
+    val moving by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "phase")
+    // Old data and the phone's reduce-motion setting stop the movement: a flow is only drawn moving when it is real and current.
+    val still = s.stale || LocalReduceMotion.current
+    val ph = if (still) 0.5f else moving
     Box(Modifier.fillMaxWidth().height(340.dp).padding(top = 10.dp)) {
         Canvas(Modifier.matchParentSize()) {
             val w = size.width; val h = size.height
@@ -203,8 +208,8 @@ private fun PowerFlow(s: Status) {
             val solar = Offset(w * 0.17f, h * 0.16f); val grid = Offset(w * 0.83f, h * 0.16f)
             val batt = Offset(w * 0.17f, h * 0.84f); val home = Offset(w * 0.83f, h * 0.84f)
             fun flow(a: Offset, b: Offset, color: Color, active: Boolean) {
-                drawLine(color.copy(alpha = if (active) 0.45f else 0.12f), a, b, strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-                if (active) for (i in 0..2) {
+                drawLine(color.copy(alpha = if (s.stale) 0.1f else if (active) 0.45f else 0.12f), a, b, strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                if (active && !s.stale) for (i in 0..2) {
                     val t = (ph + i / 3f) % 1f
                     val p = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
                     drawCircle(color.copy(alpha = 0.25f), 9.dp.toPx(), p)
@@ -234,5 +239,45 @@ private fun Node(modifier: Modifier, icon: androidx.compose.ui.graphics.vector.I
         AppIcon(icon, color, 24)
         Text(value, color = color, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         Text(label, color = C.dim, fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
+    }
+}
+
+
+/** Auto / Keep ON / Keep OFF. The choice is kept until you change it. In this version it is recorded and explained; the breaker is not switched. */
+@Composable
+fun GridControl() {
+    val scope = rememberCoroutineScope()
+    var intent by remember { mutableStateOf(pk.nisar.solarmaster.service.SimController.intent) }
+    val d by pk.nisar.solarmaster.service.SimController.latest.collectAsState()
+    val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
+    GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Grid", color = C.dim, fontSize = T.cap, modifier = Modifier.weight(1f))
+            Pill("Simulation", C.accentSoft)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(pk.nisar.solarmaster.core.Intent.AUTO to "Auto", pk.nisar.solarmaster.core.Intent.KEEP_ON to "Keep ON", pk.nisar.solarmaster.core.Intent.KEEP_OFF to "Keep OFF").forEach { (i, label) ->
+                val on = i == intent
+                Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable {
+                        intent = i; pk.nisar.solarmaster.service.SimController.intent = i
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) { pk.nisar.solarmaster.service.SimController.evaluate(force = true) }
+                    }, contentAlignment = Alignment.Center) {
+                    Text(label, color = if (on) C.onAccent else C.dim, fontSize = T.body, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
+                }
+            }
+        }
+        Text(when (intent) {
+            pk.nisar.solarmaster.core.Intent.AUTO -> "The app decides from sun, battery and meter."
+            pk.nisar.solarmaster.core.Intent.KEEP_ON -> "Grid stays on until you pick Auto or Keep OFF. Use it for the pump."
+            pk.nisar.solarmaster.core.Intent.KEEP_OFF -> "Grid stays off until you pick Auto or Keep ON."
+        }, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 10.dp))
+        val r = br.reading
+        Text("Breaker: " + when { r == null -> "not connected"; br.freshness == pk.nisar.solarmaster.core.TuyaDecode.Freshness.STALE -> "no fresh reading"
+            r.closed == true -> "on"; r.closed == false -> "off"; else -> "position unknown" }, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull()?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
+            color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
     }
 }

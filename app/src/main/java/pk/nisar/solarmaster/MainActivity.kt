@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import pk.nisar.solarmaster.data.Store
@@ -57,8 +58,8 @@ fun Root() {
         Scaffold(
             containerColor = C.bg,
             bottomBar = {
-                NavigationBar(containerColor = C.card) {
-                    listOf(Ic.Home to "Home", Ic.Meters to "Meters", Ic.Energy to "Energy", Ic.Alerts to "Alerts", Ic.Control to "Control")
+                NavigationBar(containerColor = C.card, tonalElevation = 0.dp) {
+                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
@@ -76,10 +77,8 @@ fun Root() {
                 if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
                 else when (tab) {
                     0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { tab = 1 })
-                    1 -> MetersScreen(v)
-                    2 -> HistoryScreen(v)
-                    3 -> AlertsScreen(v)
-                    else -> ControlScreen(v)
+                    1 -> EnergyArea(v) { settingsOpen = true }
+                    else -> ActivityArea(v) { settingsOpen = true }
                 }
             } }
             }
