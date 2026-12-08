@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF131A2E"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/w_grid"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Solar Master"
+        android:textColor="#FFEAF0FF"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/w_batt"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Battery -"
+        android:textColor="#FF3DDC97"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/w_power"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Load -  Solar -"
+        android:textColor="#FF8C97B8"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/w_time"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="#FF8C97B8"
+        android:textSize="11sp" />
+</LinearLayout>

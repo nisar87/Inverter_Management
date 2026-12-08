@@ -32,6 +32,7 @@ object Engine {
             status.value = s
             error.value = null
             AlertEngine.evaluate(ctx, s)
+            StatusWidget.refresh(ctx, s)
             try { pk.nisar.solarmaster.core.Automation.run(ctx, s) } catch (e: Exception) { }
             s
         } catch (e: Exception) {

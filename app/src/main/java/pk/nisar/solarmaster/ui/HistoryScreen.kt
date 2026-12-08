@@ -59,6 +59,8 @@ fun HistoryScreen(v: Int) {
                 Stat("Peak load", "${(days.maxOfOrNull { it.peakLoad } ?: 0.0).f0()} W", C.text, Modifier.weight(1f))
             }
         }
+        InsightsCard()
+
         Section("Per day  ·  blue = grid units, yellow = solar")
         GCard(Modifier.fillMaxWidth()) {
             if (days.isEmpty()) Text("No data yet. It loads within a minute of the first start.", color = C.dim)

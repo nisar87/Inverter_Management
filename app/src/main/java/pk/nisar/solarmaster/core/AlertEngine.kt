@@ -95,6 +95,11 @@ object AlertEngine {
             Store.quiet("grid_on", s.gridOn)
             val last = Store.l("grid_changed", 0)
             Store.quiet("grid_changed", now)
+            if (s.gridOn && last > 0 && !wasOn) {
+                // grid just came back: keep the outage for the statistics
+                val old = Insights.decodeOutages(Store.s("outages", ""))
+                Store.quiet("outages", Insights.encodeOutages(listOf(Outage(last, now - last)) + old))
+            }
             if (enabled("grid")) {
                 if (!s.gridOn) fire(ctx, "grid", "Grid power is OFF",
                     "Running on ${if (s.pvWatt > 50) "solar and battery" else "battery"}. Battery ${s.battPct.toInt()}% (${s.battVolt} V), load ${s.loadW.toInt()} W.")
