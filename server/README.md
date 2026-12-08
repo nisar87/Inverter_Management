@@ -28,3 +28,13 @@ Off by default. It explains measurements; it cannot see credentials, identifiers
 * Only allowlisted numeric/boolean evidence is forwarded. Output must match a strict schema (no links, bounded length) or it is discarded.
 * `GET /api/ai/status`, `POST /api/ai/report {kind, period, evidence}`, `POST /api/ai/cap {capMicroUsd}` all need a signed-in session.
 * The provider adapter has only been exercised with a fake `fetch`. The first real call needs your approval and supervision.
+
+## Shared controller authority (multi-phone)
+
+`authority.js` keeps one controller per installation and records the owner's intent (Auto / Keep ON / Keep OFF) for every phone. State is journaled to `authority.jsonl` (`AUTHORITY_FILE`). This host records and fences; it never switches equipment.
+
+* The first enrolled phone is the controller; others are viewers that can only submit intent requests.
+* Control moves only by `transfer/begin` (current controller) then `transfer/accept` (new phone, with the nonce), or by an explicit `takeover` with `acknowledged: true` after the controller has been silent for 2 minutes. Nothing is automatic.
+* Each change raises a generation. A controller or an automatic action prepared before the latest generation or the latest user intent is refused by `authorize`.
+* Keep ON / Keep OFF never expire; only an explicit `AUTO` intent resumes automation. After a restart the controller's health is unknown until it sends a heartbeat.
+* Open limits: devices are identified by the id they send inside the owner's single signed-in session (no per-device credential yet), there is no TLS here (use a reverse proxy), and fencing only binds actors that consult this host.

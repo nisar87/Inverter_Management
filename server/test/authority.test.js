@@ -169,3 +169,41 @@ test('journal replay reproduces the controller, generation and intent after tran
   assert.deepStrictEqual({ c: r.controllerId, g: r.generation, i: r.intent.gen }, { c: B, g: a.generation, i: 1 });
   assert.strictEqual(fs.statSync(file).mode & 0o077, 0);
 });
+
+const { create } = require('../server');
+const { hashPasscode } = require('../auth');
+
+test('authority routes need a session and drive enrollment, intent, transfer and fencing over HTTP', async () => {
+  const authority = new Authority({ file: null });
+  const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), authority, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }) });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.strictEqual((await fetch(base + '/api/authority/status')).status, 401);
+    const { token } = await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ passcode: 'abcdef' }) })).json();
+    const h = { Authorization: 'Bearer ' + token };
+    const post = async (u, b) => { const r = await fetch(base + u, { method: 'POST', headers: h, body: JSON.stringify(b) }); return { code: r.status, body: await r.json() }; };
+    assert.strictEqual((await post('/api/authority/enroll', { deviceId: A, name: 'Nisar' })).body.role, 'controller');
+    assert.strictEqual((await post('/api/authority/enroll', { deviceId: B })).body.role, 'viewer');
+    const gen = (await (await fetch(base + '/api/authority/status', { headers: h })).json()).generation;
+    assert.strictEqual((await post('/api/authority/authorize', { deviceId: A, controllerGeneration: gen, intentGen: 0 })).code, 200);
+    assert.strictEqual((await post('/api/authority/intent', { deviceId: B, opId: op(1), mode: 'KEEP_ON' })).code, 200);
+    assert.strictEqual((await post('/api/authority/authorize', { deviceId: A, controllerGeneration: gen, intentGen: 0 })).body.reason, 'stale_intent');
+    assert.strictEqual((await post('/api/authority/intent', { deviceId: C, opId: op(2), mode: 'AUTO' })).code, 409);
+    const begin = await post('/api/authority/transfer/begin', { from: A, to: B });
+    assert.strictEqual((await post('/api/authority/transfer/accept', { to: B, nonce: begin.body.nonce })).code, 200);
+    assert.strictEqual((await post('/api/authority/authorize', { deviceId: A, controllerGeneration: gen, intentGen: 1 })).body.reason, 'not_controller');
+    assert.strictEqual((await post('/api/authority/takeover', { to: A })).body.reason, 'acknowledgement_required');
+    assert.strictEqual((await fetch(base + '/api/authority/nothing', { method: 'POST', headers: h, body: '{}' })).status, 404);
+  } finally { server.close(); }
+});
+
+test('without configuration the authority routes do not exist', async () => {
+  const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }) });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const { token } = await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ passcode: 'abcdef' }) })).json();
+    assert.strictEqual((await fetch(base + '/api/authority/status', { headers: { Authorization: 'Bearer ' + token } })).status, 404);
+  } finally { server.close(); }
+});

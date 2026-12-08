@@ -9,10 +9,11 @@ const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
 const { AiBudget } = require('./ai-budget');
+const { Authority } = require('./authority');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -39,6 +40,30 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai }) {
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
+    if (req.url.startsWith('/api/authority/')) {
+      // Shared controller state. Intent and transfers are recorded here; this host never switches equipment itself.
+      if (!authority) return send(res, 404, { error: 'Authority is not configured' });
+      if (req.method === 'GET' && req.url === '/api/authority/status') return send(res, 200, authority.status());
+      if (req.method === 'POST') {
+        let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+        const routes = {
+          '/api/authority/enroll': () => authority.enroll(b.deviceId, b.name),
+          '/api/authority/heartbeat': () => authority.heartbeat(b.deviceId, b.generation),
+          '/api/authority/transfer/begin': () => authority.beginTransfer(b.from, b.to),
+          '/api/authority/transfer/accept': () => authority.acceptTransfer(b.to, b.nonce),
+          '/api/authority/transfer/cancel': () => authority.cancelTransfer(b.by),
+          '/api/authority/takeover': () => authority.takeover(b.to, { acknowledged: b.acknowledged }),
+          '/api/authority/revoke': () => authority.revoke(b.deviceId),
+          '/api/authority/intent': () => authority.submitIntent({ deviceId: b.deviceId, opId: b.opId, mode: b.mode }),
+        };
+        if (req.url === '/api/authority/authorize') {
+          const r = authority.authorizeAutomatic({ deviceId: b.deviceId, controllerGeneration: b.controllerGeneration, intentGen: b.intentGen });
+          return send(res, r.allowed ? 200 : 409, r);
+        }
+        if (routes[req.url]) { const r = routes[req.url](); return send(res, r.ok ? 200 : 409, r); }
+      }
+      return send(res, 404, { error: 'Not found' });
+    }
     if (req.url.startsWith('/api/ai/')) {
       // Optional, read-only advisor. It never receives or returns anything that can drive equipment.
       if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
@@ -73,7 +98,8 @@ if (require.main === module) {
     const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: Number(e.AI_CAP_MICRO_USD) || undefined });
     ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
   }
-  const { server, poller } = create({ apiKey, passcodeHash: hash, ai });
+  const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
+  const { server, poller } = create({ apiKey, passcodeHash: hash, ai, authority });
   setInterval(() => poller.tick(), 15_000); // tick() itself keeps to one request a minute
   poller.tick();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));
