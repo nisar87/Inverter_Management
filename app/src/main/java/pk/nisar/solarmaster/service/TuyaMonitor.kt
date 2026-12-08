@@ -16,7 +16,8 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
 /** What the app knows about the whole-house breaker right now. */
-data class BreakerState(val reading: BreakerReading?, val readAt: Long, val freshness: TuyaDecode.Freshness, val error: String?)
+data class BreakerState(val reading: BreakerReading?, val readAt: Long, val freshness: TuyaDecode.Freshness, val error: String?,
+    val generation: String = "", val attemptedAt: Long = readAt)
 
 /**
  * Reads the breaker every minute or so: refresh (DPS 106), wait, query. It never switches the breaker. Each reading is stored,
@@ -41,6 +42,7 @@ object TuyaMonitor {
             val now = System.currentTimeMillis()
             if (!force && now - lastPoll in 0..54_999L) return@withLock
             lastPoll = now
+            val generation = Store.loadGeneration()
             try {
                 var answered = false
                 val deviceId = Store.tuyaId
@@ -53,7 +55,7 @@ object TuyaMonitor {
                     s.query()
                 }
                 val received = System.currentTimeMillis()
-                if (deviceId != Store.tuyaId || localKey != Store.tuyaKey || !configured) {
+                if (generation != Store.loadGeneration() || deviceId != Store.tuyaId || localKey != Store.tuyaKey || !configured) {
                     state.value = BreakerState(null, 0, TuyaDecode.Freshness.UNKNOWN, "Breaker configuration changed")
                     return@withLock
                 }
@@ -61,7 +63,7 @@ object TuyaMonitor {
                 val r = TuyaDecode.decode(dps)
                 val fresh = TuyaDecode.freshness(prev, r, answered, received - now)
                 prev = r; fails = 0
-                state.value = BreakerState(r, received, fresh, null)
+                state.value = BreakerState(r, received, fresh, null, generation, received)
                 History.saveBreaker(BreakerRow(received / 1000, r.importRaw, r.closed, r.watts, r.volts, r.amps, r.powerFactor, r.faultBits,
                     r.prepaidKwh?.let { Math.round(it * 10) }, fresh.name))
                 val raw = r.importRaw
@@ -71,7 +73,7 @@ object TuyaMonitor {
                 }
             } catch (e: Exception) {
                 fails++
-                state.value = state.value.copy(freshness = TuyaDecode.Freshness.STALE, error = e.message ?: "Cannot reach the breaker")
+                state.value = BreakerState(null, 0, TuyaDecode.Freshness.STALE, "Cannot reach the breaker", generation, now)
                 if (fails >= 3 && now - lastScan > 10 * 60_000L) { lastScan = now; findAgain() }
             }
         }

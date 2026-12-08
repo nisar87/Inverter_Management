@@ -120,6 +120,14 @@ object HistoryMigrations {
         "CREATE TABLE IF NOT EXISTS `maintenance_event` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `task` TEXT NOT NULL, `atMs` INTEGER NOT NULL, `kind` TEXT NOT NULL, `dueDate` TEXT NOT NULL, `intervalDays` INTEGER NOT NULL, `lastChecked` TEXT NOT NULL, `outcome` TEXT NOT NULL, `reason` TEXT NOT NULL, `note` TEXT NOT NULL, `profile` TEXT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS `index_maintenance_event_task_id` ON `maintenance_event` (`task`, `id`)"
     )
+    val V4_V5 = listOf(
+        "CREATE TABLE IF NOT EXISTS pump_training (source TEXT NOT NULL, label TEXT NOT NULL, fromMs INTEGER NOT NULL, throughMs INTEGER NOT NULL, PRIMARY KEY(source,label))",
+        "CREATE TABLE IF NOT EXISTS load_sample (source TEXT NOT NULL, atMs INTEGER NOT NULL, localHour INTEGER NOT NULL, quality TEXT NOT NULL, gridW REAL, volts REAL, amps REAL, pf REAL, inputAt INTEGER, inputW REAL, inputV REAL, residualW REAL, toleranceW REAL, PRIMARY KEY(source,atMs))",
+        "CREATE INDEX IF NOT EXISTS index_load_sample_source_localHour_atMs ON load_sample(source,localHour,atMs)"
+    )
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) { V4_V5.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_3_4 = object : Migration(3, 4) {
         override fun migrate(db: SupportSQLiteDatabase) { V3_V4.forEach { db.execSQL(it) } }
     }
@@ -131,8 +139,9 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class], version = 4, exportSchema = true)
+@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class], version = 5, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
+    abstract fun loads(): LoadSampleDao
     abstract fun days(): DayDao
     abstract fun telemetry(): TelemetryDao
     abstract fun breaker(): BreakerDao
@@ -149,7 +158,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db

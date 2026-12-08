@@ -51,7 +51,7 @@ object Store {
     // ---- secrets
     var apiKey: String
         get() = sec.getString("api_key", "") ?: ""
-        set(v) { sec.edit().putString("api_key", v.trim()).apply(); bump() }
+        set(v) { setLoadCredential("api_key", v.trim()) }
     /** Optional GitHub token for updates when the repository is private. */
     var ghToken: String
         get() = sec.getString("gh_token", "") ?: ""
@@ -59,10 +59,25 @@ object Store {
     /** Whole-house breaker identity and local key. They stay in encrypted storage, out of backups, logs and diagnostics. */
     var tuyaKey: String
         get() = sec.getString("tuya_key", "") ?: ""
-        set(v) { sec.edit().putString("tuya_key", v.trim()).apply(); bump() }
+        set(v) { setLoadCredential("tuya_key", v.trim()) }
     var tuyaId: String
         get() = sec.getString("tuya_id", "") ?: ""
-        set(v) { sec.edit().putString("tuya_id", v.trim()).apply(); bump() }
+        set(v) { setLoadCredential("tuya_id", v.trim()) }
+    /** Opaque local configuration generation. Credentials and generation change together. */
+    @Synchronized private fun setLoadCredential(key: String, value: String) {
+        if (sec.getString(key, "") == value) return
+        sec.edit().putString(key, value)
+            .putString("load_generation", java.util.UUID.randomUUID().toString()).apply()
+        bump()
+    }
+
+    @Synchronized fun loadGeneration(): String {
+        sec.getString("load_generation", null)?.let { return it }
+        val id = java.util.UUID.randomUUID().toString()
+        sec.edit().putString("load_generation", id).apply()
+        return id
+    }
+
     var pin: String
         get() = sec.getString("pin", "") ?: ""
         set(v) { sec.edit().putString("pin", v).apply(); bump() }
@@ -90,8 +105,8 @@ object Store {
     val rate: Float get() = f("rate", 30f)
     val capacityW: Float get() = f("capacity_w", 3200f)
     val panelW: Float get() = f("panel_w", 3200f)
-    val lat: Float get() = f("lat", 33.57f)      // Fateh Jang
-    val lon: Float get() = f("lon", 72.64f)
+    val lat: Float get() = f("lat", Float.NaN)
+    val lon: Float get() = f("lon", Float.NaN)
 
     // ---- meters
     fun meterName(m: Int): String = s("meter_name_$m", if (m == 0) "Meter A" else "Meter B")

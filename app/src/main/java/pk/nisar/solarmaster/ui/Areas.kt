@@ -19,7 +19,7 @@ import java.util.Locale
 
 @Composable
 fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
-    AreaScaffold("Energy", listOf("Meters", "History", "Forecast", "Battery"), onGear, startTab) { i -> when(i) { 0 -> MetersScreen(v); 1 -> HistoryScreen(v); 2 -> ForecastScreen(); else -> BatteryScreen() } }
+    AreaScaffold("Energy", listOf("Meters", "History", "Forecast", "Battery", "Loads"), onGear, startTab) { i -> when(i) { 0 -> MetersScreen(v); 1 -> HistoryScreen(v); 2 -> ForecastScreen(); 3 -> BatteryScreen(); else -> LoadsScreen() } }
 
 @Composable
 fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =

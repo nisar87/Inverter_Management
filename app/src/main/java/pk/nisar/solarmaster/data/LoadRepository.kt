@@ -3,25 +3,19 @@ package pk.nisar.solarmaster.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
-import pk.nisar.solarmaster.service.Engine
+import pk.nisar.solarmaster.data.db.PumpTraining
+import pk.nisar.solarmaster.data.db.LoadSampleDao
+import pk.nisar.solarmaster.data.db.LoadSample
+import java.time.Instant
 import pk.nisar.solarmaster.service.TuyaMonitor
 
 data class LoadSnapshot(val grid: GridPowerPoint?=null, val external: ExternalPower?=null,
-    val anomaly: LoadAnomaly?=null, val comparable: Boolean=false, val error: String?=null)
+    val anomaly: LoadAnomaly?=null, val comparable: Boolean=false, val error: String?=null,
+    val source: String="", val pattern: Boolean?=null, val inputW: Double?=null, val trained: Boolean=false)
 
 object LoadRepository {
     val state=MutableStateFlow(LoadSnapshot())
-    private var lastAnalysis=0L
-    private var lastDevice=""
-    private var previousAnomaly: LoadAnomaly?=null
-
-    // Confirmation is bound to this breaker and inverter credential, never exported in preference backup.
-    private fun identity(): String {
-        if(Store.tuyaId.isBlank() || Store.apiKey.isBlank()) return ""
-        return java.security.MessageDigest.getInstance("SHA-256")
-            .digest((Store.tuyaId+"|"+Store.apiKey).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
-    }
+    private fun identity() = if (Store.tuyaId.isBlank() || Store.apiKey.isBlank()) "" else Store.loadGeneration()
     fun comparable(): Boolean {
         val id=identity()
         return id.isNotBlank() && Store.s("load_comparable_identity","")==id
@@ -29,34 +23,79 @@ object LoadRepository {
     @Synchronized fun confirmComparable(confirmed: Boolean) {
         val id=identity()
         require(!confirmed || id.isNotBlank()) { "Configure both devices first" }
+        if (!confirmed && id.isNotEmpty()) History.meterDatabase()?.loads()?.forget(id)
         Store.set("load_comparable_identity",if(confirmed) id else "")
         state.value=LoadSnapshot(comparable=comparable())
     }
 
+    private fun LoadSample.external(): ExternalPower? {
+        val w = residualW ?: return null
+        return ExternalPower(atMs, w, toleranceW ?: return null)
+    }
+
+    private fun signature(dao: LoadSampleDao, source: String, now: Long): PumpSignature? {
+        val sessions = dao.sessions(source)
+        fun samples(label: String): List<ExternalPower> {
+            val session = sessions.singleOrNull { it.label == label } ?: return emptyList()
+            if (now-session.throughMs !in 0..30L*86_400_000) return emptyList()
+            return dao.interval(source, session.fromMs, session.throughMs).map { it.external() ?: return emptyList() }
+        }
+        return LoadIntelligence.learnPump(samples("OFF"), samples("ON"))
+    }
+
+    /** Label only an interval the owner personally observed, without operating any equipment. */
+    @Synchronized fun labelRecent(source: String, running: Boolean, now: Long = System.currentTimeMillis()) {
+        require(source.isNotEmpty() && source == identity() && comparable()) { "Confirm the current installation first." }
+        val db = History.meterDatabase() ?: error("Load history unavailable.")
+        db.runInTransaction {
+            val dao = db.loads()
+            val rows = dao.interval(source, now-240_000, now)
+            val points = rows.map { it.external() ?: error("This interval contains missing or uncertain readings.") }
+            require(points.size in 3..10 && now-points.last().atMs in 0..LoadIntelligence.MAX_GAP_MS &&
+                LoadIntelligence.stableInterval(points) != null && dao.latest(source) == points.last().atMs) {
+                "Wait for a stable four-minute interval with fresh paired readings."
+            }
+            val label = if (running) "ON" else "OFF"
+            require(dao.sessions(source).none { it.label != label && it.fromMs <= points.last().atMs && it.throughMs >= points.first().atMs }) {
+                "Choose separate observation periods for pump on and off."
+            }
+            dao.label(PumpTraining(source,label,points.first().atMs,points.last().atMs))
+        }
+    }
+
     /** IO only; independently sampled power is approximate, never proof a pump is off. */
-    @Synchronized fun refresh(now: Long=System.currentTimeMillis()): LoadSnapshot {
+    @Synchronized fun refresh(st: Status?, generation: String, now: Long=System.currentTimeMillis()): LoadSnapshot {
         val b=TuyaMonitor.state.value
         val r=b.reading
-        val id=Store.tuyaId
-        if(id!=lastDevice) {
-            lastDevice=id
-            previousAnomaly=null
-            lastAnalysis=0
-        }
-        val grid=if(TuyaMonitor.configured && r!=null) GridPowerPoint(b.readAt,r.watts,r.volts,r.amps,r.powerFactor,r.closed,r.faultBits,
+        val current = generation == Store.loadGeneration() && b.generation == generation && TuyaMonitor.configured
+        val grid=if(current && r!=null) GridPowerPoint(b.readAt,r.watts,r.volts,r.amps,r.powerFactor,r.closed,r.faultBits,
             b.freshness in setOf(TuyaDecode.Freshness.FRESH,TuyaDecode.Freshness.UNCHANGED))
             .takeIf { LoadIntelligence.validGrid(it) && now-it.atMs in 0..LoadIntelligence.MAX_GAP_MS } else null
-        val st=Engine.status.value
         val zone=runCatching { java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi")) }.getOrDefault(MeterAccounting.zone)
         val at=st?.let { VendorObservation.timestampMs(it.lastUpdate,zone) }
         val confirmed=comparable()
         val residual=if(grid!=null && st!=null && at!=null && st.acKnown && st.fetchedAt in at..now)
             LoadIntelligence.residual(grid,InputPowerPoint(at,st.observedAcW,st.acVolt),confirmed,now) else null
         val snapshot=try {
-            // Historical rows predate identity tagging; until source-bound history exists, do not
-            // compare potentially mixed breaker histories or claim an appliance anomaly.
-            if(grid==null) previousAnomaly=null
-            LoadSnapshot(grid,residual,previousAnomaly,confirmed)
+            val anomaly = if (current && b.attemptedAt > 0 && now-b.attemptedAt in 0..LoadIntelligence.MAX_GAP_MS) {
+                val db = History.meterDatabase() ?: error("Storage unavailable")
+                val local = Instant.ofEpochMilli(b.attemptedAt).atZone(MeterAccounting.zone)
+                val row = LoadSample(generation,b.attemptedAt,local.hour,b.freshness.name,grid?.watts,
+                    grid?.volts,grid?.amps,grid?.pf,at.takeIf { residual != null },
+                    st?.observedAcW.takeIf { residual != null },st?.acVolt.takeIf { residual != null },residual?.watts,residual?.toleranceW)
+                val dao = db.loads()
+                val latest = dao.latest(generation) ?: 0L
+                if (row.atMs > latest) dao.insert(row)
+                if (grid == null || row.atMs < latest) null else {
+                    val start = local.toLocalDate().minusDays(21).atStartOfDay(MeterAccounting.zone).toInstant().toEpochMilli()
+                    val history = dao.comparableHour(generation,local.hour,start,now)
+                    LoadIntelligence.anomaly(history.map { it.gridPoint() },now)
+                }
+            } else null
+            val learned = if (current && confirmed) History.meterDatabase()?.loads()?.let { signature(it,generation,now) } else null
+            LoadSnapshot(grid,residual,anomaly,confirmed,source=generation,
+                pattern=residual?.let { LoadIntelligence.possiblePump(it,learned) },
+                inputW=st?.observedAcW.takeIf { residual!=null }, trained=learned!=null)
         } catch(e:Exception) { LoadSnapshot(grid,residual,null,confirmed,"Load history unavailable") }
         state.value=snapshot
         return snapshot

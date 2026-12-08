@@ -1,0 +1,77 @@
+package pk.nisar.solarmaster.ui
+
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import pk.nisar.solarmaster.core.LoadIntelligence
+import pk.nisar.solarmaster.data.LoadRepository
+import pk.nisar.solarmaster.data.Store
+
+@Composable
+fun LoadsScreen() {
+    val snapshot by LoadRepository.state.collectAsState()
+    val version by Store.version.collectAsState()
+    val source = remember(version) { Store.loadGeneration() }
+    val confirmed = remember(version) { LoadRepository.comparable() }
+    val scope = rememberCoroutineScope()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var notice by remember(source) { mutableStateOf("") }
+    var action by remember(source) { mutableStateOf("") }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(5_000) } }
+    val grid = snapshot.grid?.takeIf { snapshot.source == source && now-it.atMs in 0..LoadIntelligence.MAX_GAP_MS }
+    Screen("Load observations", null) {
+        if (Demo.on) {
+            Text("Demo · Load observations require a connected installation.", color=C.text)
+        } else {
+            Text(grid?.watts?.let { "Whole-house demand  ${it.toInt()} W" } ?: "Whole-house demand unavailable", color=C.text)
+            val external = snapshot.external?.takeIf { grid != null && confirmed }
+            if (external != null) {
+                Text("Inverter AC input  ${snapshot.inputW?.toInt()} W", color=C.text)
+                Text("Estimated external load  ${external.watts.toInt()} ± ${external.toleranceW.toInt()} W", color=C.text)
+                Text(when(snapshot.pattern) {
+                    true -> "Similar to your labelled pump-on observations"
+                    false -> "Similar to your labelled background demand"
+                    null -> "Appliance identity uncertain"
+                }, color=C.dim)
+            }
+            if (grid != null) snapshot.anomaly?.let {
+                Text("Unusual demand for ${it.observedMinutes} min · ${it.latestW.toInt()} W against ${it.referenceW.toInt()} W across ${it.referenceDays} comparison days.", color=C.warn)
+            }
+            TextButton(onClick={ action=if (confirmed) "Clear confirmation" else "Confirm installation" },
+                enabled=Store.tuyaId.isNotBlank() && Store.apiKey.isNotBlank()) {
+                Text(if (confirmed) "Review or clear setup" else "Set up load comparison")
+            }
+            if (confirmed) {
+                Text("Label the last four minutes only if you observed normal operation throughout.", color=C.dim)
+                listOf("Label pump off","Label pump on").forEach { label ->
+                    TextButton(onClick={action=label},enabled=external!=null) { Text(label) }
+                }
+            }
+            snapshot.error?.let { Text(it,color=C.warn) }
+            if (notice.isNotEmpty()) Text(notice,color=C.dim)
+        }
+    }
+    if (action.isNotEmpty()) AlertDialog(onDismissRequest={action=""},title={ Text(action) },text={
+        Text(when(action) {
+            "Confirm installation" -> "Confirm that all grid loads pass through this breaker, the pump is outside the inverter, and AC input watts measure real power from the same supply. Other appliances can contribute to the difference."
+            "Clear confirmation" -> "Clear the pump training labels and disable paired load comparison?"
+            else -> "Confirm that the pump was in this state throughout the last four minutes and other external loads were stable."
+        })
+    },confirmButton={ TextButton(onClick={
+        val choice=action
+        action=""
+        scope.launch {
+            notice=try {
+                withContext(Dispatchers.IO) {
+                    require(Store.loadGeneration()==source) { "Installation changed. Review setup again." }
+                    when(choice) {
+                        "Confirm installation" -> LoadRepository.confirmComparable(true)
+                        "Clear confirmation" -> LoadRepository.confirmComparable(false)
+                        else -> LoadRepository.labelRecent(source,choice=="Label pump on")
+                    }
+                }
+                "Saved. The next observation will use this setup."
+            } catch(e:Exception) { e.message ?: "Unable to save." }
+        }
+    }) { Text("Confirm") } },dismissButton={ TextButton(onClick={action=""}) { Text("Cancel") } })
+}

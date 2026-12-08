@@ -166,10 +166,11 @@ object AlertEngine {
         if (edge("grid_lo", s.gridOn && s.acVolt <= thr("grid_lo")) > 0)
             fire(ctx, "grid_lo", "Grid voltage low: ${s.acVolt.toInt()} V", "Low grid voltage. The inverter may drop the grid.")
 
-        val (rise, set) = SunTimes.of(LocalDate.now(), Store.lat.toDouble(), Store.lon.toDouble())
+        val siteKnown = Store.lat in -90f..90f && Store.lon in -180f..180f
+        val daylight = if (siteKnown) SunTimes.of(LocalDate.now(), Store.lat.toDouble(), Store.lon.toDouble()) else null
         val t = LocalTime.now()
-        val midDay = t.isAfter(rise.plusHours(3)) && t.isBefore(set.minusHours(3))
-        if (edge("no_solar", midDay && s.pvWatt <= thr("no_solar") && s.updateAgeMin in 0..10) > 0)
+        val midDay = daylight?.let { (rise, set) -> t.isAfter(rise.plusHours(3)) && t.isBefore(set.minusHours(3)) } == true
+        if (siteKnown && edge("no_solar", midDay && s.pvWatt <= thr("no_solar") && s.updateAgeMin in 0..10) > 0)
             fire(ctx, "no_solar", "No solar production",
                 "Panels are giving ${s.pvWatt.toInt()} W in the middle of the day (${s.pvVolt.toInt()} V). Check the PV breaker and panels, unless it is very cloudy.")
 

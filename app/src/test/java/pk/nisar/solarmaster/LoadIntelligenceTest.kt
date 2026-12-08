@@ -37,7 +37,8 @@ class LoadIntelligenceTest {
         val s=LoadIntelligence.learnPump(trace(100.0),trace(1200.0,now+600_000))!!
         val e=LoadIntelligence.episodes(trace(1200.0),s).single()
         assertEquals(4L,e.observedMinutes)
-        assertEquals(0.08,e.observedKwh,0.00001)
+        assertEquals(1100.0,e.meanW,0.00001)
+        assertEquals(1100.0 * 4 / 60 / 1000,e.observedKwh,0.00001)
         assertTrue(LoadIntelligence.episodes(trace(1200.0).mapIndexed { index,p -> if(index==2) p.copy(watts=600.0) else p },s).isEmpty())
         assertTrue(LoadIntelligence.episodes(trace(1200.0).filterIndexed { i,_ -> i==0 || i==4 },s).isEmpty())
     }

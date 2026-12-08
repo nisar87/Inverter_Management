@@ -108,8 +108,8 @@ fun ForecastScreen() {
         Text("Weather data: Open-Meteo · personal noncommercial use",color=C.dim,fontSize=T.cap,modifier=Modifier.padding(vertical=10.dp))
     }
     if(setup) {
-        var lat by remember { mutableStateOf(Store.lat.toString()) }
-        var lon by remember { mutableStateOf(Store.lon.toString()) }
+        var lat by remember { mutableStateOf(Store.lat.takeIf { it.isFinite() }?.toString().orEmpty()) }
+        var lon by remember { mutableStateOf(Store.lon.takeIf { it.isFinite() }?.toString().orEmpty()) }
         var consent by remember { mutableStateOf(false) }
         val a=lat.toDoubleOrNull(); val b=lon.toDoubleOrNull()
         val valid=a!=null && b!=null && SolarSite(a,b,Store.panelW/1000.0).valid

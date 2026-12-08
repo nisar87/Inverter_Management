@@ -62,6 +62,24 @@ class HistoryMigrationTest {
         }
     }
 
+    @Test fun loadMigrationPreservesLegacyAndSeparatesConfigurationGenerations() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            db.createStatement().use { st ->
+                (HistoryMigrations.V1_V2 + HistoryMigrations.V2_V3 + HistoryMigrations.V3_V4).forEach { st.execute(it) }
+                st.execute("INSERT INTO breaker(epochSec,quality) VALUES(100,'UNKNOWN')")
+                HistoryMigrations.V4_V5.forEach { st.execute(it) }
+                fun count(table: String) = st.executeQuery("SELECT count(*) FROM $table").use { it.next(); it.getInt(1) }
+                assertEquals(1, count("breaker"))
+                assertEquals(0, count("load_sample"))
+                fun record(source: String) = st.executeUpdate("INSERT OR IGNORE INTO load_sample(source,atMs,localHour,quality) VALUES('$source',100,12,'UNKNOWN')")
+                assertEquals(1, record("first"))
+                assertEquals(0, record("first"))
+                assertEquals(1, record("replacement"))
+                assertEquals(2, count("load_sample"))
+            }
+        }
+    }
+
     @Test fun sameMinuteIsStoredOnce() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
             val st = c.createStatement()

@@ -51,11 +51,7 @@ object LoadIntelligence {
         return if(a.size%2==0) (a[a.size/2-1]+a[a.size/2])/2 else a[a.size/2]
     }
 
-    /** Both training intervals must be explicitly labelled by the owner during observation.
-     * A signature is an approximate pattern, not appliance identification proof.
-     */
-    fun learnPump(off: List<ExternalPower>,on: List<ExternalPower>): PumpSignature? {
-        fun stable(points: List<ExternalPower>): Pair<Double,Double>? {
+    fun stableInterval(points: List<ExternalPower>): Pair<Double,Double>? {
             val p=points.sortedBy { it.atMs }
             if(p.size !in 3..10 || p.last().atMs-p.first().atMs !in 90_000L..600_000L ||
                 p.zipWithNext().any { (a,b) -> b.atMs-a.atMs !in 1..MAX_GAP_MS } ||
@@ -65,8 +61,13 @@ object LoadIntelligence {
             if(p.any { abs(it.watts-center)>tolerance }) return null
             return center to tolerance
         }
-        val a=stable(off) ?: return null
-        val b=stable(on) ?: return null
+
+    /** Both training intervals must be explicitly labelled by the owner during observation.
+     * A signature is an approximate pattern, not appliance identification proof.
+     */
+    fun learnPump(off: List<ExternalPower>,on: List<ExternalPower>): PumpSignature? {
+        val a=stableInterval(off) ?: return null
+        val b=stableInterval(on) ?: return null
         val step=b.first-a.first
         val tol=maxOf(a.second,b.second,step*0.15)
         if(step<300 || step<3*tol) return null
@@ -88,6 +89,7 @@ object LoadIntelligence {
 
     /** Unknown observations and sampling gaps terminate the episode. No energy is invented in gaps. */
     fun episodes(points: List<ExternalPower>,signature: PumpSignature?): List<LoadEpisode> {
+        val baseline = signature?.offW ?: return emptyList()
         val result=mutableListOf<LoadEpisode>()
         var start: ExternalPower?=null
         var prev: ExternalPower?=null
@@ -105,7 +107,7 @@ object LoadIntelligence {
             val last=prev
             if(last!=null && p.atMs-last.atMs !in 1..MAX_GAP_MS) finish()
             val previous=prev
-            if(previous==null) start=p else energyWh+=(previous.watts+p.watts)/2*(p.atMs-previous.atMs)/3600_000.0
+            if(previous==null) start=p else energyWh+=((previous.watts+p.watts)/2-baseline).coerceAtLeast(0.0)*(p.atMs-previous.atMs)/3600_000.0
             prev=p
         }
         finish()
