@@ -39,10 +39,12 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
 
     var diag by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(false) }
+    var data by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
     if (diag) { DiagnosticsScreen(v) { diag = false }; return }
     if (auto) { AutomationScreen(v) { auto = false }; return }
+    if (data) { DataScreen { data = false }; return }
 
     Screen("Settings", "Everything here stays on this phone", action = { Pill("✕ Close", C.dim, onClick = onBack) }) {
         Section("App updates")
@@ -120,6 +122,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                     if (p.size == 2) { Store.set("lat", p[0]); Store.set("lon", p[1]) }
                 }
             }
+        }
+
+        Section("Data")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("History, export and backup", "Open", "Every day the app has seen, CSV export, backup and restore") { data = true }
         }
 
         Section("Automation")

@@ -35,6 +35,8 @@ object Store {
             app.getSharedPreferences("solar_secure_fallback", Context.MODE_PRIVATE)
         }
         loadDays()
+        pk.nisar.solarmaster.data.db.History.init(app)
+        pk.nisar.solarmaster.data.db.History.save(days.values.toList())
     }
 
     fun bump() { version.value = version.value + 1 }
@@ -109,6 +111,7 @@ object Store {
     fun putDays(list: List<DayUsage>) {
         if (list.isEmpty()) return
         for (d in list) days[d.date] = d
+        pk.nisar.solarmaster.data.db.History.save(list)
         // keep roughly 400 days
         val cutoff = LocalDate.now().minusDays(400).toString()
         while (days.isNotEmpty() && days.firstKey() < cutoff) days.remove(days.firstKey())
@@ -119,6 +122,18 @@ object Store {
         bump()
     }
     @Synchronized
+    /** Everything in the normal settings file (the API key and passcode live elsewhere and are never included). */
+    fun allPrefs(): Map<String, Any?> = p.all
+
+    fun restorePrefs(m: Map<String, Any>) {
+        val e = p.edit()
+        for ((k, v) in m) when (v) {
+            is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v); is Long -> e.putLong(k, v)
+            is Float -> e.putFloat(k, v); is String -> e.putString(k, v)
+        }
+        e.apply(); bump()
+    }
+
     fun daysSnapshot(): List<DayUsage> = days.values.toList()
 
     // ---- alert log
