@@ -163,6 +163,15 @@ object History {
         return Stored(added, list.size - added)
     }
 
+    /** One live reading. Stored under its own minute; a minute that is already there is left alone. */
+    fun saveLive(s: pk.nisar.solarmaster.data.Status) {
+        val d = db ?: return
+        val t = java.time.LocalDateTime.now(zone).withSecond(0).withNano(0)
+        val row = TelemetryRow(minuteOf(t), "live", if (s.acKnown) s.acVolt else null, s.acFreq, s.outVolt, s.loadVA, s.loadW, s.loadPct, s.battVolt,
+            s.chgA, s.disA, s.battPct, s.pvVolt, s.pvWatt, "${s.temp1.toInt()},${s.temp2.toInt()}", s.mode, s.error)
+        io.execute { try { d.telemetry().insert(listOf(row)) } catch (e: Exception) { } }
+    }
+
     fun telemetryCount(): Int = try { db?.telemetry()?.count() ?: 0 } catch (e: Exception) { 0 }
     fun telemetrySpan(): Pair<Long, Long>? = try { val d = db?.telemetry(); val a = d?.first(); val b = d?.last(); if (a != null && b != null) a to b else null } catch (e: Exception) { null }
 

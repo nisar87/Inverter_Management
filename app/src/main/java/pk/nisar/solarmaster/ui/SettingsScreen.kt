@@ -159,6 +159,55 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Meter in use now", Store.meterName(MeterEngine.activeMeter()), "Change it from the Meters tab")
         }
 
+        Section("Whole-house breaker (read only)")
+        GCard(Modifier.fillMaxWidth()) {
+            val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
+            Text("Reads the energy counter of the Tuya breaker over your home Wi-Fi. This build cannot switch it.", color = C.dim, fontSize = T.cap)
+            SwitchItem("Read the breaker", "Once a minute while the app checks the inverter", Store.b("tuya_on", false)) { Store.set("tuya_on", it) }
+            RowItem("Device ID", if (Store.tuyaId.isEmpty()) "Not set" else "Saved", "Kept in encrypted storage") {
+                edit = Edit("Device ID", "", "Paste the device ID", KeyboardType.Text) { if (it.length > 8) Store.tuyaId = it }
+            }
+            RowItem("Local key", if (Store.tuyaKey.length == 16) "Saved" else "Not set", "16 characters. Kept in encrypted storage, never backed up.") {
+                edit = Edit("Local key", "", "Paste the 16-character local key", KeyboardType.Password) { if (it.length == 16) Store.tuyaKey = it }
+            }
+            RowItem("Address", Store.s("tuya_ip", "").ifEmpty { "Not set" }, "Changes by itself if the router gives it a new one") {
+                edit = Edit("Breaker address", Store.s("tuya_ip", ""), "For example 192.168.1.107", KeyboardType.Text) { Store.set("tuya_ip", it) }
+            }
+            RowItem("Find it again", "Search", "Looks on this Wi-Fi for a device that accepts your key") {
+                scope.launch {
+                    val ip = withContext(kotlinx.coroutines.Dispatchers.IO) { pk.nisar.solarmaster.service.TuyaMonitor.findAgain() }
+                    Store.set("tuya_search", if (ip != null) "Found $ip" else "Not found on this network")
+                }
+            }
+            val found = Store.s("tuya_search", ""); if (found.isNotEmpty()) Text(found, color = C.dim, fontSize = T.cap)
+            val r = br.reading
+            RowItem("Last reading", if (r == null) "None yet" else br.freshness.name.lowercase().replaceFirstChar { it.uppercase() },
+                r?.let { "${it.importKwh?.f2() ?: "-"} kWh total · ${it.watts?.toInt() ?: "-"} W · breaker " + (if (it.closed == true) "closed" else if (it.closed == false) "open" else "unknown") }
+                    ?: br.error)
+            br.error?.let { Text(it, color = C.warn, fontSize = T.cap) }
+        }
+
+        Section("Meter starting readings")
+        GCard(Modifier.fillMaxWidth()) {
+            Text("Units already used on each meter in the current billing period (from the meter itself). Until both are entered, the app never allows a reconnect on budget grounds.", color = C.dim, fontSize = T.cap)
+            for (m in 0..1) {
+                val b = pk.nisar.solarmaster.service.SimController.baseline(m)
+                RowItem("${Store.meterName(m)} used so far", if (b == null) "Not set" else "${n0(b / 100.0)} kWh") {
+                    edit = Edit("${Store.meterName(m)}: units used so far", "", "From the meter, for example 42", KeyboardType.Decimal) {
+                        it.toDoubleOrNull()?.takeIf { v -> v >= 0 && v < 100000 }?.let { v ->
+                            Store.set("ledger_base_$m", Math.round(v * 100))
+                            if (Store.s("ledger_base_date", "").isEmpty()) Store.set("ledger_base_date", java.time.LocalDate.now().toString())
+                        }
+                    }
+                }
+            }
+            RowItem("Entered on", Store.s("ledger_base_date", "").ifEmpty { "Not set" }, "Usage is counted from this date") {
+                edit = Edit("Date of the readings", Store.s("ledger_base_date", ""), "Year-month-day, for example 2026-12-08", KeyboardType.Text) {
+                    try { java.time.LocalDate.parse(it); Store.set("ledger_base_date", it) } catch (e: Exception) { }
+                }
+            }
+        }
+
         Section("Monitoring")
         GCard(Modifier.fillMaxWidth()) {
             SwitchItem("Live monitoring", "Permanent notification with grid state. Off = checks about every 15 minutes.", Store.liveEnabled) {

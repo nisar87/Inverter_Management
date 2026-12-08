@@ -56,6 +56,13 @@ object Store {
     var ghToken: String
         get() = sec.getString("gh_token", "") ?: ""
         set(v) { sec.edit().putString("gh_token", v.trim()).apply(); bump() }
+    /** Whole-house breaker identity and local key. They stay in encrypted storage, out of backups, logs and diagnostics. */
+    var tuyaKey: String
+        get() = sec.getString("tuya_key", "") ?: ""
+        set(v) { sec.edit().putString("tuya_key", v.trim()).apply(); bump() }
+    var tuyaId: String
+        get() = sec.getString("tuya_id", "") ?: ""
+        set(v) { sec.edit().putString("tuya_id", v.trim()).apply(); bump() }
     var pin: String
         get() = sec.getString("pin", "") ?: ""
         set(v) { sec.edit().putString("pin", v).apply(); bump() }

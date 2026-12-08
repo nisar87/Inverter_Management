@@ -46,6 +46,9 @@ object Engine {
             AlertEngine.evaluate(ctx, s)
             StatusWidget.refresh(ctx, s)
             try { pk.nisar.solarmaster.core.Automation.run(ctx, s) } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.data.db.History.saveLive(s) } catch (e: Exception) { }
+            try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
+            try { SimController.evaluate() } catch (e: Exception) { }
             s
         } catch (e: Exception) {
             error.value = e.message ?: "Connection problem"
