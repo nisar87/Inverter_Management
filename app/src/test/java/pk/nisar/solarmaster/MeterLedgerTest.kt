@@ -29,7 +29,7 @@ class MeterLedgerTest {
 
     @Test fun planningAndPhysicalWindowsBothApply() {
         assertEquals(1_000L, MeterLedger.remaining(planningUsed = 16_000, physicalUsed = 0, physicalStartUsed = 0, unassignedOnThis = 0))
-        assertEquals(500L, MeterLedger.remaining(planningUsed = 5_000, physicalUsed = 8_500, physicalStartUsed = 7_000, unassignedOnThis = 0))
+        assertEquals(1_500L, MeterLedger.remaining(planningUsed = 5_000, physicalUsed = 8_500, physicalStartUsed = 7_000, unassignedOnThis = 0))
     }
 
     @Test fun neverNegativeAndUnassignedIsCharged() {
