@@ -25,16 +25,53 @@ class AiBudget {
     this.reports = new Map();   // key -> cached report
     this.keys = new Map();      // key -> id of the entry that owns it (in flight or settled)
     this.seq = 0;
+    this.corrupt = false;
+    this.lockPath = null;
+    this._lock();
     this._load();
+  }
+
+  /** One writer per ledger. A second process on the same file would double-spend the cap, so it is refused. */
+  _lock() {
+    if (!this.file) return;
+    const lock = this.file + '.lock';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = fs.openSync(lock, 'wx', 0o600);
+        fs.writeSync(fd, String(process.pid)); fs.closeSync(fd);
+        this.lockPath = lock;
+        process.once('exit', () => this.close());
+        return;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        let pid = NaN; try { pid = Number(fs.readFileSync(lock, 'utf8')); } catch (err) { /* raced */ }
+        let alive = true;
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) { try { process.kill(pid, 0); } catch (err) { alive = err.code === 'EPERM'; } }
+        else if (pid === process.pid) alive = true;
+        if (alive) throw new Error('AI ledger is in use by another process');
+        try { fs.unlinkSync(lock); } catch (err) { /* another process replaced it */ }
+      }
+    }
+    throw new Error('AI ledger lock unavailable');
+  }
+
+  close() {
+    if (this.lockPath) { try { fs.unlinkSync(this.lockPath); } catch (e) { /* already gone */ } this.lockPath = null; }
   }
 
   _load() {
     if (!this.file || !fs.existsSync(this.file)) return;
-    for (const line of fs.readFileSync(this.file, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      let e; try { e = JSON.parse(line); } catch (err) { continue; } // a torn final line is ignored, never trusted
+    const lines = fs.readFileSync(this.file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (!line.trim()) return;
+      let e;
+      try { e = JSON.parse(line); } catch (err) {
+        // A torn final line is ignored. Damage before intact lines means spend can no longer be trusted: lock spending.
+        if (lines.slice(i + 1).some((l) => l.trim())) this.corrupt = true;
+        return;
+      }
       this._apply(e);
-    }
+    });
     // Anything still reserved after a restart has an unknown outcome and keeps its worst-case charge.
     for (const v of this.entries.values()) if (v.status === 'open') v.status = 'unknown';
   }
@@ -53,10 +90,13 @@ class AiBudget {
   }
 
   _append(e) {
+    if (this.file) {
+      // Durable first: if the write fails this throws before any state changes, so no request is ever made on a charge
+      // that was not journaled.
+      const fd = fs.openSync(this.file, 'a', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(e) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    }
     this._apply(e);
-    if (!this.file) return;
-    const fd = fs.openSync(this.file, 'a', 0o600);
-    try { fs.writeSync(fd, JSON.stringify(e) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   }
 
   setCap(microUsd) {
@@ -79,6 +119,7 @@ class AiBudget {
 
   /** @returns {{ok:true,id:string}|{ok:false,reason:string,report?:object}} */
   reserve(key, microUsd) {
+    if (this.corrupt) return { ok: false, reason: 'ledger_corrupt' };
     if (typeof key !== 'string' || !key || !Number.isInteger(microUsd) || microUsd <= 0) return { ok: false, reason: 'invalid' };
     if (this.reports.has(key)) return { ok: false, reason: 'cached', report: this.reports.get(key) };
     const owner = this.keys.get(key);
@@ -111,4 +152,13 @@ class AiBudget {
   }
 }
 
-module.exports = { AiBudget, estimateMicroUsd, monthOf, DEFAULT_CAP_MICRO_USD };
+/**
+ * Upper bound on input tokens. Byte-level tokenizers never produce more tokens than bytes, so the UTF-8 byte length is a
+ * safe ceiling; a fixed margin covers message framing. Deliberately high: real usage reconciles the charge afterwards.
+ */
+const FRAMING_TOKENS = 128;
+function inputTokenCeiling(...texts) {
+  return texts.reduce((n, t) => n + Buffer.byteLength(String(t), 'utf8'), 0) + FRAMING_TOKENS;
+}
+
+module.exports = { AiBudget, estimateMicroUsd, inputTokenCeiling, monthOf, DEFAULT_CAP_MICRO_USD };

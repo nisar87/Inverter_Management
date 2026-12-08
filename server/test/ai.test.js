@@ -4,8 +4,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { AiBudget, estimateMicroUsd, monthOf } = require('../ai-budget');
-const { AiAdvisor, sanitizeEvidence, parseReport, SYSTEM } = require('../ai-advisor');
+const { AiBudget, estimateMicroUsd, inputTokenCeiling, monthOf } = require('../ai-budget');
+const { AiAdvisor, sanitizeEvidence, parseReport, validPeriod, SYSTEM } = require('../ai-advisor');
 
 const prices = { inputUsdPerMTok: 1, outputUsdPerMTok: 4 };
 const good = JSON.stringify({ summary: 'Solar covered most demand; data coverage was high.', findings: [{ text: 'Reserve stayed above the low mark.', confidence: 'medium' }] });
@@ -18,7 +18,7 @@ const ok = (text = good) => ({ text, usage: { inputTokens: 300, outputTokens: 10
 const evidence = { pvKwh: 18.4, loadKwh: 11.2, meterRemainingKwh: 120.5 };
 const estimateFor = (kind, period, ev) => {
   const user = JSON.stringify({ kind, period, data: sanitizeEvidence(ev) });
-  return estimateMicroUsd({ inputTokens: Math.ceil((SYSTEM.length + user.length) / 3), maxOutputTokens: 400, ...prices });
+  return estimateMicroUsd({ inputTokens: inputTokenCeiling(SYSTEM, user), maxOutputTokens: 400, ...prices });
 };
 const make = (file, extra = {}, now = () => Date.UTC(2026, 11, 9, 6)) => {
   const budget = new AiBudget({ file, now, ...(extra.cap ? { capMicroUsd: extra.cap } : {}) });
@@ -89,6 +89,7 @@ test('the monthly cap is enforced before the call and survives restart', async (
   one.budget.setCap(spentAfterOne + est - 1);          // not enough room to reserve one more worst case
   assert.strictEqual((await one.advisor.report({ kind: 'daily', period: '2026-12-02', evidence })).status, 'over_cap');
   assert.strictEqual(one.provider.calls.length, 1);
+  one.budget.close();
   const restarted = make(file);
   assert.strictEqual(restarted.budget.cap, spentAfterOne + est - 1);
   assert.strictEqual(restarted.budget.spent(), spentAfterOne);
@@ -107,6 +108,7 @@ test('a timeout keeps its worst-case charge and is never retried blindly', async
   assert.strictEqual(t.budget.spent(), est);
   assert.strictEqual((await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence })).status, 'unknown_outcome');
   assert.strictEqual(slow.calls.length, 1);
+  t.budget.close();
   const after = make(file);
   assert.strictEqual(after.budget.spent(), est);
 });
@@ -158,6 +160,7 @@ test('a torn final journal line is ignored and caps are validated', () => {
   const b = new AiBudget({ file });
   const r = b.reserve('daily:x', 500); b.settle(r.id, 400);
   fs.appendFileSync(file, '{"t":"reserve","id":"r9","key":"daily:y","mon');
+  b.close();
   const again = new AiBudget({ file });
   assert.strictEqual(again.spent(), 400);
   for (const bad of [-1, 1.5, NaN, 1e12, '5']) assert.throws(() => again.setCap(bad));
@@ -165,7 +168,7 @@ test('a torn final journal line is ignored and caps are validated', () => {
 });
 
 const { createOpenAiProvider } = require('../ai-openai');
-const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
 const okBody = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: good }] }], usage: { input_tokens: 210, output_tokens: 90 } };
 
 test('OpenAI adapter sends the key only in the header, disables storage and reads text and usage', async () => {
@@ -176,6 +179,9 @@ test('OpenAI adapter sends the key only in the header, disables storage and read
   assert.strictEqual(seen.init.headers.Authorization, 'Bearer sk-test-not-real');
   const sent = JSON.parse(seen.init.body);
   assert.deepStrictEqual(sent, { model: 'model-x', instructions: 'S', input: 'U', max_output_tokens: 400, store: false });
+  const withSchema = await createOpenAiProvider({ apiKey: 'k', model: 'm', fetchImpl: async (u, i) => { seen.body2 = JSON.parse(i.body); return reply(200, okBody); } }).complete({ system: 'S', user: 'U', maxOutputTokens: 9, schema: { type: 'object' } });
+  assert.deepStrictEqual(seen.body2.text, { format: { type: 'json_schema', name: 'solar_report', strict: true, schema: { type: 'object' } } });
+  assert.ok(withSchema.text);
   assert.doesNotMatch(seen.init.body, /sk-test/);
   assert.deepStrictEqual(r.usage, { inputTokens: 210, outputTokens: 90 });
   assert.ok(parseReport(r.text));
@@ -199,7 +205,7 @@ const { hashPasscode } = require('../auth');
 
 test('AI endpoints need a session, report once, expose the ledger and validate the cap', async () => {
   const provider = new Fake(ok());
-  const budget = new AiBudget({ file: null });
+  const budget = new AiBudget({ file: null, now: () => Date.UTC(2026, 11, 9, 6) });
   const advisor = new AiAdvisor({ budget, provider, prices, enabled: true });
   const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }), ai: { budget, advisor } });
   await new Promise((r) => server.listen(0, r));
@@ -232,4 +238,84 @@ test('without configuration the AI routes do not exist', async () => {
     const { token } = await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ passcode: 'abcdef' }) })).json();
     assert.strictEqual((await fetch(base + '/api/ai/status', { headers: { Authorization: 'Bearer ' + token } })).status, 404);
   } finally { server.close(); }
+});
+
+test('prices, usage and periods are validated; a bad configuration never reaches the provider', async () => {
+  const b = new AiBudget({ file: null, now: () => Date.UTC(2026, 11, 9, 6) });
+  const p = new Fake(ok());
+  for (const bad of [undefined, { inputUsdPerMTok: 0, outputUsdPerMTok: 4 }, { inputUsdPerMTok: -1, outputUsdPerMTok: 4 }, { inputUsdPerMTok: 1, outputUsdPerMTok: 5000 }, { inputUsdPerMTok: '1', outputUsdPerMTok: 4 }, { inputUsdPerMTok: NaN, outputUsdPerMTok: 4 }]) {
+    const adv = new AiAdvisor({ budget: b, provider: p, prices: bad, enabled: true });
+    assert.strictEqual((await adv.report({ kind: 'daily', period: '2026-12-08', evidence })).status, 'not_configured');
+  }
+  const adv = new AiAdvisor({ budget: b, provider: p, prices, enabled: true });
+  for (const [kind, period] of [['daily', '2026-02-30'], ['daily', '2026-13-01'], ['daily', '2026-12'], ['monthly', '2026-12-08'], ['monthly', '2026-13'], ['daily', '2027-03-01'], ['daily', '2024-01-01'], ['weekly', 'x'], ['daily', 5]])
+    assert.strictEqual((await adv.report({ kind, period, evidence })).status, 'invalid_request', `${kind} ${period}`);
+  assert.strictEqual(validPeriod('daily', '2026-12-09', Date.UTC(2026, 11, 9)), true);
+  assert.strictEqual(validPeriod('monthly', '2026-11', Date.UTC(2026, 11, 9)), true);
+  assert.strictEqual(p.calls.length, 0);
+  // Implausible usage numbers fall back to the reserved worst case instead of a tiny or negative charge.
+  for (const usage of [{ inputTokens: -5, outputTokens: 10 }, { inputTokens: 1.5, outputTokens: 10 }, { inputTokens: 1e12, outputTokens: 10 }, { inputTokens: '3', outputTokens: 1 }]) {
+    const t = make(null, { provider: new Fake({ text: good, usage }) });
+    const r = await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence });
+    assert.strictEqual(r.costMicroUsd, estimateFor('daily', '2026-12-08', evidence));
+  }
+});
+
+test('evidence outside its plausible range is dropped, not clamped', () => {
+  assert.deepStrictEqual(sanitizeEvidence({ pvKwh: 18, loadKwh: -1, batteryMinVolts: 400, dataCoveragePct: 101, outageMinutes: 90, peakDemandW: 1e9 }), { pvKwh: 18, outageMinutes: 90 });
+  assert.strictEqual(sanitizeEvidence({ pvKwh: 1e6, batteryMinVolts: NaN }), null);
+});
+
+test('the reservation is a demonstrable upper bound on input tokens, including multi-byte text', () => {
+  assert.strictEqual(inputTokenCeiling('abc', 'é€😀'), 3 + 2 + 3 + 4 + 128);
+  for (const text of ['x'.repeat(5000), '日本語のテキスト'.repeat(200), '😀'.repeat(300)]) assert.ok(inputTokenCeiling(text) >= Buffer.byteLength(text));
+});
+
+test('a ledger that cannot be written stops the request before the provider is called', async () => {
+  const file = path.join(dir(), 'ledger.jsonl');
+  const t = make(file);
+  fs.unlinkSync(t.budget.lockPath);               // keep the lock bookkeeping simple for this test
+  fs.rmSync(path.dirname(file), { recursive: true });
+  const r = await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence });
+  assert.strictEqual(r.status, 'ledger_error');
+  assert.strictEqual(t.provider.calls.length, 0);
+  assert.strictEqual(t.budget.spent(), 0);
+});
+
+test('a corrupted ledger locks spending; a torn final line does not', async () => {
+  const file = path.join(dir(), 'ledger.jsonl');
+  const a = new AiBudget({ file });
+  const r = a.reserve('daily:2026-12-01', 500); a.settle(r.id, 400);
+  a.close();
+  const good = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, good + '{"t":"res');
+  const torn = new AiBudget({ file }); assert.strictEqual(torn.corrupt, false); torn.close();
+  const lines = good.trim().split('\n'); lines.splice(1, 0, '{{garbage'); fs.writeFileSync(file, lines.join('\n') + '\n');
+  const bad = make(file);
+  assert.strictEqual(bad.budget.corrupt, true);
+  assert.strictEqual((await bad.advisor.report({ kind: 'daily', period: '2026-12-08', evidence })).status, 'ledger_corrupt');
+  assert.strictEqual(bad.provider.calls.length, 0);
+});
+
+test('two processes cannot share one ledger; a dead process lock is replaced', () => {
+  const file = path.join(dir(), 'ledger.jsonl');
+  const first = new AiBudget({ file });
+  assert.throws(() => new AiBudget({ file }), /in use/);
+  first.close();
+  fs.writeFileSync(file + '.lock', '2147483646');   // a pid that does not exist
+  const second = new AiBudget({ file });
+  assert.ok(second.lockPath);
+  second.close();
+  assert.strictEqual(fs.existsSync(file + '.lock'), false);
+});
+
+test('OpenAI adapter caps the response size and applies one deadline to the whole body', async () => {
+  const bigHeader = { ok: true, status: 200, headers: { get: () => String(10_000_000) }, text: async () => '{}' };
+  const call = (f, opts = {}) => createOpenAiProvider({ apiKey: 'k', model: 'm', fetchImpl: f, ...opts }).complete({ system: 's', user: 'u', maxOutputTokens: 10 });
+  await assert.rejects(call(async () => bigHeader), /too large/);
+  const stream = (n) => ({ ok: true, status: 200, headers: { get: () => null }, body: { getReader: () => { let i = 0; return { read: async () => (i++ < n ? { done: false, value: new Uint8Array(100_000) } : { done: true }), cancel: async () => {} }; } } });
+  await assert.rejects(call(async () => stream(10)), (e) => /too large/.test(e.message) && e.notSent === false);
+  // A server that sends headers and then stalls is cut off by the same deadline.
+  const stalls = (url, init) => Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, body: { getReader: () => ({ read: () => new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))), cancel: async () => {} }) } });
+  await assert.rejects(call(stalls, { timeoutMs: 40 }), (e) => e.notSent === false);
 });

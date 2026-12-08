@@ -23,7 +23,7 @@ Off by default. It explains measurements; it cannot see credentials, identifiers
 
 * Every value is required; there is no default model or price. Read the current model and prices from the provider's official pages before setting them.
 * The key lives only in the server environment. It is not in the APK, the repository or any response.
-* Monthly cap defaults to US$0.50 (500000 micro-dollars, Asia/Karachi calendar month). A worst-case reservation is journaled to `ai-ledger.jsonl` before each call; a timeout or crash keeps the charge. The ledger is the application's cap, not the provider's balance or invoice.
+* Monthly cap defaults to US$0.50 (500000 micro-dollars, Asia/Karachi calendar month). A worst-case reservation is journaled to `ai-ledger.jsonl` before each call; a timeout or crash keeps the charge. Input tokens are reserved at the UTF-8 byte count plus 128 (an upper bound), then reconciled to reported usage when plausible. A failed journal write, a damaged ledger or a second process on the same ledger (lock file) blocks provider requests. Requests use a JSON-schema structured output, one 30 s deadline over the whole body and a 256 KB response cap; compatibility of a given model is unverified. The ledger is the application's cap, not the provider's balance or invoice.
 * One paid attempt per report period (`daily:2026-12-08`). Repeats and requests from other phones are served from the cache or refused, never re-sent.
 * Only allowlisted numeric/boolean evidence is forwarded. Output must match a strict schema (no links, bounded length) or it is discarded.
 * `GET /api/ai/status`, `POST /api/ai/report {kind, period, evidence}`, `POST /api/ai/cap {capMicroUsd}` all need a signed-in session.
@@ -33,8 +33,11 @@ Off by default. It explains measurements; it cannot see credentials, identifiers
 
 `authority.js` keeps one controller per installation and records the owner's intent (Auto / Keep ON / Keep OFF) for every phone. State is journaled to `authority.jsonl` (`AUTHORITY_FILE`). This host records and fences; it never switches equipment.
 
-* The first enrolled phone is the controller; others are viewers that can only submit intent requests.
-* Control moves only by `transfer/begin` (current controller) then `transfer/accept` (new phone, with the nonce), or by an explicit `takeover` with `acknowledged: true` after the controller has been silent for 2 minutes. Nothing is automatic.
-* Each change raises a generation. A controller or an automatic action prepared before the latest generation or the latest user intent is refused by `authorize`.
-* Keep ON / Keep OFF never expire; only an explicit `AUTO` intent resumes automation. After a restart the controller's health is unknown until it sends a heartbeat.
-* Open limits: devices are identified by the id they send inside the owner's single signed-in session (no per-device credential yet), there is no TLS here (use a reverse proxy), and fencing only binds actors that consult this host.
+* **Identity.** The owner (passcode session) enrolls a phone at `POST /api/authority/enroll` and receives a one-time 256-bit device credential; only its hash is stored. Phones call `/api/device/*` with `X-Device-Token`. The device id is derived from the credential; an id in the request body is ignored. `rotate` and `revoke` (owner only) take effect on the next request.
+* The first enrolled phone is the controller; others are viewers that can only submit intent requests. With no valid controller nothing is authorized.
+* Control moves by `device/transfer/begin` (current controller) then `device/transfer/accept` (new phone, single-use nonce, 5 min), or by an owner `takeover` with `acknowledged: true` once the controller has been silent for 2 minutes. Takeover is refused during a pending transfer, for a revoked target, after a clock rollback, and after a server restart until the silence can be shown. Revoking either party cancels a pending transfer.
+* `device/authorize` allows an automatic action only when the caller is the controller, its generation is current, its last heartbeat is under 30 s old, and its intent generation matches the latest intent. Each change raises the generation.
+* Intents carry an operation id. A repeat returns the original result; the same id with different content or a different device is refused, including after restart.
+* Keep ON / Keep OFF never expire; only an explicit `AUTO` intent resumes automation.
+* A damaged journal (not just a torn last line) makes the authority refuse everything; an unwritable journal answers 503 and changes nothing.
+* Open limits: no TLS here (use a reverse proxy), fencing only binds actors that consult this host, and the Android client does not use these routes yet.
