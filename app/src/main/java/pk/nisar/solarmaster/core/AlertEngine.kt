@@ -218,9 +218,6 @@ object FaultInfo {
         "15" to "PV energy is low",
         "E9" to "Battery equalization"
     )
-    /** Fault codes as (code, meaning) pairs. */
-    val all: List<Pair<String, String>> get() = codes.toList()
-
     fun explain(text: String): String {
         val code = Regex("\\((\\d+)\\)").find(text)?.groupValues?.get(1)
         return codes[code] ?: "Check the inverter display for details."
