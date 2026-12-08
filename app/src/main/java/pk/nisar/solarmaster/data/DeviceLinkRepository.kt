@@ -49,7 +49,7 @@ object DeviceLinkRepository {
     }
 
     private fun base(): String? = ServerUrl.normalize(Store.s("server_url", ""))
-    private fun link(): DeviceLink? = base()?.let { b -> Store.deviceToken.takeIf { it.isNotEmpty() }?.let { DeviceLink(OkHttpTransport(b)) { Store.deviceToken.ifEmpty { null } } } }
+    private fun link(): DeviceLink? = base()?.let { b -> Store.deviceToken.takeIf { it.isNotEmpty() }?.let { DeviceLink(OkHttpTransport(b), token = { Store.deviceToken.ifEmpty { null } }) } }
     val configured: Boolean get() = link() != null
 
     fun saveServer(url: String): Boolean {
