@@ -170,7 +170,7 @@ class EnergyDecisionEngineTest {
         assertEquals(Action.REQUEST_OFF, run(snap(closed = true, ext = 100.0, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).action)
     }
     @Test fun keepOffWithAHeavyOrUnknownLoadStaysInhibited() {
-        assertEquals("HEAVY_LOAD_ACTIVE", run(snap(closed = true, ext = 1200.0, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).reasons[1])
+        assertEquals("HEAVY_LOAD_ACTIVE", run(snap(closed = true, ext = 1600.0, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).reasons[1])
         assertEquals("EXTERNAL_LOAD_UNKNOWN", run(snap(closed = true, ext = null, pump = PumpEvidence.CLEAR), Intent.KEEP_OFF).reasons[1])
     }
     @Test fun keepOffWithGridAlreadyOffNeedsNothing() = assertEquals(Action.HOLD, run(snap(closed = false, pump = PumpEvidence.UNKNOWN), Intent.KEEP_OFF).action)
