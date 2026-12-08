@@ -24,7 +24,8 @@ data class AuthorityState(val controllerId: String?, val generation: Long, val s
                           val you: String?, val youAreController: Boolean)
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?)
-data class AiReport(val key: String, val summary: String, val findings: List<Pair<String, String>>, val generatedAt: String, val evidenceUsed: List<String>)
+data class AiReport(val key: String, val summary: String, val findings: List<Pair<String, String>>, val generatedAt: String, val evidenceUsed: List<String>,
+                    val evidence: List<Pair<String, String>> = emptyList())
 data class AiOutcome(val status: String, val report: AiReport?)
 
 /** Where this phone stands. OFFLINE and UNLINKED never allow automation: a phone that cannot ask the server is not the controller. */
@@ -133,7 +134,8 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
             if (summary.isBlank()) return null
             val used = o.optJSONArray("evidenceUsed")
             return AiReport("${o.optString("kind")}:${o.optString("period")}", summary, findings, o.optString("generatedAt", ""),
-                if (used == null) emptyList() else (0 until used.length()).map { used.optString(it) })
+                if (used == null) emptyList() else (0 until used.length()).map { used.optString(it) },
+                o.optJSONObject("evidence")?.let { e -> e.keys().asSequence().sorted().map { k -> k to e.opt(k).toString() }.toList() } ?: emptyList())
         }
     }
 }

@@ -314,10 +314,12 @@ object DeviceLinkRepository {
     }
 
     /** One paid attempt per period at most; the server answers from its cache when a report already exists. */
-    fun requestReport(r: ReportRequest, ctx: AiEvidence.Context = AiEvidence.Context()): String {
+    fun requestReport(r: ReportRequest, ctx: AiEvidence.Context? = null): String {
         val id = identity() ?: return "This phone is not linked to a server."
         if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not request reports."
-        val ev = AiEvidence.forRequest(r, Store.daysSnapshot(), ctx) ?: return "That period is not complete yet, or there are no usable numbers for it."
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))
+        val ev = AiEvidence.forRequest(r, Store.daysSnapshot(), today, ctx ?: AiContextBuilder.current(today, wallClock(), pk.nisar.solarmaster.data.db.MeterRepository.wholeHouseDaily()))
+            ?: return "That period has not ended, or too few of its days have real measurements."
         val out = link(id).aiReport(r.kind, r.period, ev)
         refreshAi()
         val o = out.value
@@ -328,6 +330,8 @@ object DeviceLinkRepository {
             o.status == "cached" -> "A report for this period already exists."
             o.status == "over_cap" -> "This month's AI limit has been reached."
             o.status == "suspended" -> "AI is paused until the owner resumes it."
+            o.status == "period_incomplete" -> "That period has not ended yet."
+            o.status == "insufficient_coverage" -> "Too few days in that period have measurements."
             o.status == "disabled" || o.status == "not_configured" -> "AI is not switched on at the server."
             else -> "No report was produced (${o.status})."
         }

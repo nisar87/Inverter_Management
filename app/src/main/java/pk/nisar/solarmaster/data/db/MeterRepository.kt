@@ -62,6 +62,11 @@ object MeterRepository {
         return MeterOutlook.dailyUse(rows, today).also { dailyCache = Triple(today, now, it) }
     }
 
+    /** Qualified whole-house daily use from the Tuya counter, for reports. Empty when the ledger cannot be read; never estimated. */
+    @Synchronized fun wholeHouseDaily(now: Long = System.currentTimeMillis()): List<DailyUse> = try {
+        dailyUse(db().meterJournal(), MeterAccounting.date(now), now)
+    } catch (e: Exception) { emptyList() }
+
     private fun meanC(w: WeatherDay): Double? = if (w.minC != null && w.maxC != null && w.minC.isFinite() && w.maxC.isFinite()) (w.minC + w.maxC) / 2.0 else null
 
     private fun anchor(r: MeterJournalRow?): UsageAnchor? = r?.let {

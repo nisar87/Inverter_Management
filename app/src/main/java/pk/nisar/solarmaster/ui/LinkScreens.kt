@@ -102,7 +102,8 @@ fun ReportsScreen() {
                 Text(r.key, color = C.dim, fontSize = T.cap)
                 Text(r.summary, color = C.text, fontSize = T.body, modifier = Modifier.padding(top = 4.dp))
                 r.findings.forEach { (t, d) -> Text("• $t: $d", color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
-                Text("Based on: " + r.evidenceUsed.joinToString(", ").ifEmpty { "no numbers" }, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+                Text("Figures it was given: " + r.evidence.joinToString(", ") { (k, v) -> "$k $v" }.ifEmpty { r.evidenceUsed.joinToString(", ").ifEmpty { "none" } },
+                    color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }

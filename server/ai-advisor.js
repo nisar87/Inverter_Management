@@ -12,7 +12,7 @@ const KINDS = new Set(['daily', 'weekly', 'monthly', 'anomaly']);
 // Only these fields may leave the installation. No identifiers, addresses, coordinates, bills, keys or free text.
 // Per-field plausible ranges. A value outside its range is dropped, never clamped into looking valid.
 const RANGES = {
-  pvKwh: [0, 200], loadKwh: [0, 500], gridKwh: [0, 500], batteryMinVolts: [0, 70],
+  pvKwh: [0, 200], inverterLoadKwh: [0, 500], inverterGridKwh: [0, 500], wholeHouseImportKwh: [0, 500], batteryMinVolts: [0, 70],
   batteryReservePctLow: [0, 100], batteryReservePctHigh: [0, 100], meterRemainingKwh: [0, 500], otherMeterRemainingKwh: [0, 500],
   forecastKwhTomorrow: [0, 200], forecastKwhRangeLow: [0, 200], forecastKwhRangeHigh: [0, 200],
   peakDemandW: [0, 20000], typicalDemandW: [0, 20000], unusualDemandMinutes: [0, 1440], dataCoveragePct: [0, 100], outageMinutes: [0, 1440],
@@ -41,7 +41,9 @@ function validPeriod(kind, period, nowMs) {
 
 // Fields that accumulate over the period scale with its length; instantaneous and percentage fields do not.
 const PERIOD_DAYS = { daily: 1, anomaly: 1, weekly: 7, monthly: 31 };
-const ACCUMULATED = new Set(['pvKwh', 'loadKwh', 'gridKwh', 'unusualDemandMinutes', 'outageMinutes']);
+const ACCUMULATED = new Set(['pvKwh', 'inverterLoadKwh', 'inverterGridKwh', 'wholeHouseImportKwh', 'unusualDemandMinutes', 'outageMinutes']);
+// Share of the period's days that must carry real measurements. A daily report needs the whole day.
+const MIN_COVERAGE = { daily: 100, anomaly: 100, weekly: 70, monthly: 80 };
 
 function sanitizeEvidence(evidence, kind = 'daily') {
   const days = PERIOD_DAYS[kind] || 1;
@@ -54,6 +56,26 @@ function sanitizeEvidence(evidence, kind = 'daily') {
     else if (FLAGS.has(k) && typeof v === 'boolean') out[k] = v;
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** A period that has fully ended in Karachi (UTC+5): reports on a day, week or month still in progress would describe partial data. */
+function periodComplete(kind, period, nowMs) {
+  const KARACHI = 5 * 3_600_000;
+  const todayStart = Math.floor((nowMs + KARACHI) / 86_400_000) * 86_400_000;
+  const [y, mo, d] = period.split('-').map(Number);
+  const start = Date.UTC(y, mo - 1, kind === 'monthly' ? 1 : d);
+  const end = kind === 'monthly' ? Date.UTC(y, mo, 1) : start + (kind === 'weekly' ? 7 : 1) * 86_400_000;
+  return end <= todayStart;
+}
+
+/** Measurements that contradict each other are not evidence. Returns a reason or null. */
+function inconsistent(d) {
+  const has = (k) => typeof d[k] === 'number';
+  if (has('batteryReservePctLow') && has('batteryReservePctHigh') && d.batteryReservePctLow > d.batteryReservePctHigh) return 'reserve range';
+  if (has('forecastKwhRangeLow') && has('forecastKwhRangeHigh') && d.forecastKwhRangeLow > d.forecastKwhRangeHigh) return 'forecast range';
+  if (has('forecastKwhTomorrow') && has('forecastKwhRangeLow') && d.forecastKwhTomorrow < d.forecastKwhRangeLow) return 'forecast below its range';
+  if (has('forecastKwhTomorrow') && has('forecastKwhRangeHigh') && d.forecastKwhTomorrow > d.forecastKwhRangeHigh) return 'forecast above its range';
+  return null;
 }
 
 /** JSON schema sent as the structured-output format. Local validation still runs on whatever comes back. */
@@ -94,6 +116,12 @@ class AiAdvisor {
     if (!KINDS.has(kind) || typeof period !== 'string' || !validPeriod(kind, period, this.budget.now())) return { status: 'invalid_request' };
     const data = sanitizeEvidence(evidence, kind);
     if (!data) return { status: 'no_evidence' };
+    if (!periodComplete(kind, period, this.budget.now())) return { status: 'period_incomplete' };
+    // Coverage is part of the evidence: a long period needs most of its days, and the report is told how many it had.
+    if (kind !== 'daily' || 'dataCoveragePct' in data) {
+      if (typeof data.dataCoveragePct !== 'number' || data.dataCoveragePct < (MIN_COVERAGE[kind] || 100)) return { status: 'insufficient_coverage' };
+    }
+    if (inconsistent(data)) return { status: 'invalid_request' };
     const user = JSON.stringify({ kind, period, data });
     // The structured-output schema and provider-side wrapping are billed as input but never appear in `user`.
     const inputTokens = inputTokenCeiling(SYSTEM, user, JSON.stringify(REPORT_SCHEMA)) + PROVIDER_OVERHEAD_TOKENS;
@@ -116,7 +144,7 @@ class AiAdvisor {
     // Real usage when it is plausible, never below zero; otherwise the reserved worst case stays charged.
     const actual = known ? estimateMicroUsd({ inputTokens: u.inputTokens, maxOutputTokens: u.outputTokens, ...pr }) : Math.max(1, estimate);
     const parsed = parseReport(reply && reply.text);
-    const report = parsed && { ...parsed, kind, period, generatedAt: new Date(this.budget.now()).toISOString(), evidenceUsed: Object.keys(data) };
+    const report = parsed && { ...parsed, kind, period, generatedAt: new Date(this.budget.now()).toISOString(), evidenceUsed: Object.keys(data), evidence: data };
     // Real usage above the reserved bound means the bound is wrong: record the larger figure and stop all spending.
     const exceeded = known && actual > Math.max(1, estimate);
     try {
@@ -127,4 +155,4 @@ class AiAdvisor {
   }
 }
 
-module.exports = { AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };
+module.exports = { periodComplete, inconsistent, MIN_COVERAGE, AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };

@@ -52,7 +52,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
           let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
           const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
-          return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' ? 400 : 409, r);
+          return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' || r.status === 'period_incomplete' || r.status === 'insufficient_coverage' ? 400 : 409, r);
         }
         return send(res, 404, { error: 'Not found' });
       }
@@ -123,7 +123,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
       if (req.method === 'POST' && req.url === '/api/ai/report') {
         let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
-        return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' ? 400 : 409, r);
+        return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' || r.status === 'period_incomplete' || r.status === 'insufficient_coverage' ? 400 : 409, r);
       }
       if (req.method === 'POST' && req.url === '/api/ai/resume') {
         // Owner-only (passcode session, like the cap): lifts a spending suspension.
