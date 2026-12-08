@@ -5,6 +5,7 @@ import androidx.room.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.Store
+import pk.nisar.solarmaster.data.WeatherRepository
 import java.time.LocalDate
 import java.util.concurrent.Callable
 
@@ -26,7 +27,7 @@ interface MaintenanceDao {
 }
 
 data class MaintenanceSnapshot(val plans: List<MaintenancePlan> = emptyList(), val history: List<MaintenanceRow> = emptyList(),
-                               val trend: ChargeTrend? = null, val error: String? = null, val loaded: Boolean = false)
+                               val trend: ChargeTrend? = null, val error: String? = null, val loaded: Boolean = false, val care: CareEvidence = CareEvidence())
 
 object MaintenanceRepository {
     val state = MutableStateFlow(MaintenanceSnapshot())
@@ -59,21 +60,36 @@ object MaintenanceRepository {
         val p = SystemProfile.current()
         val today = MeterAccounting.date(now)
         val snapshot = try {
+            // Read cached weather before opening the database transaction.
+            val historical = WeatherRepository.historicalWeather(now)
+            val weather = WeatherRepository.state.value
+            val site = WeatherRepository.site()
+            val forecast = if (site != null && weather.siteKey == WeatherRepository.key(site) &&
+                WeatherPolicy.fresh(weather.fetchedAt,now)) weather.predictions.map { it.weather } else emptyList()
             val database = db()
             database.runInTransaction(Callable {
                 val dao = database.maintenance()
-                val from = MeterAccounting.startOf(today.minusDays(10)) / 60_000L
+                val from = MeterAccounting.startOf(today.minusDays(30)) / 60_000L
                 val to = MeterAccounting.startOf(today) / 60_000L
-                val points = database.telemetry().range(from, to).filter { it.source in setOf("import","live_verified","live_verified_v2","live_verified_v3") }
-                    .map { ChargeMinute(it.minute, it.chargeA) }
-                val trend = MaintenancePolicy.chargeTrend(MaintenancePolicy.chargeDays(points), today)
+                val rows = database.telemetry().range(from,to)
+                val chargeDays = MaintenancePolicy.chargeDays(rows.filter { it.source in setOf("import","live_verified","live_verified_v2","live_verified_v3") }
+                    .map { ChargeMinute(it.minute,it.chargeA) })
+                val trend = MaintenancePolicy.chargeTrend(chargeDays,today)
+                // Older live rows can contain synthetic temperatures.
+                val coolingRows = rows.filter { it.source in setOf("import","live_verified_v3") }.map {
+                    CoolingMinute(it.minute,EquipmentCare.temperatures(it.temps).maxOrNull(),it.loadW,it.pvW,it.chargeA,it.dischargeA,it.mode,it.faultCode)
+                }
+                val care = CareEvidence(EquipmentCare.drySpell(historical,today),
+                    EquipmentCare.cooling(coolingRows,historical,today,p.ratedW,Store.panelW.toDouble(),p.capAh),
+                    EquipmentCare.hotCharging(historical,chargeDays,p.capAh,today),
+                    EquipmentCare.inspectionWeather(forecast,today))
                 val plans = enabled(p).map { task ->
                     val previous = current(dao, task, p, now)
-                    val next = MaintenancePolicy.advanceForCharge(previous, today, trend, p.capAh)
+                    val next = EquipmentCare.advance(MaintenancePolicy.advanceForCharge(previous, today, trend, p.capAh),today,care)
                     if (next != previous) dao.insert(row(next, now, "earlier", profile(task, p)))
                     next
                 }.sortedBy { it.due }
-                MaintenanceSnapshot(plans, dao.inspections(100), trend, loaded = true)
+                MaintenanceSnapshot(plans, dao.inspections(100), trend, loaded = true, care = care)
             })
         } catch (e: Exception) { MaintenanceSnapshot(error = "Maintenance history could not be read. No inspections have been assumed.") }
         state.value = snapshot

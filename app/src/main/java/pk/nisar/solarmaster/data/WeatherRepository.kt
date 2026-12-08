@@ -46,6 +46,17 @@ object WeatherRepository {
         state.value = WeatherSnapshot()
     }
 
+    /** Read only the cache for the currently confirmed site, without a network request. */
+    @Synchronized fun historicalWeather(now: Long): List<WeatherDay> {
+        val s = site() ?: return emptyList()
+        val at = Store.l("weather_archive_time",0L)
+        if (Store.s("weather_archive_site","") != key(s) || at <= 0 || now-at !in 0..7L*86_400_000) return emptyList()
+        val today = MeterAccounting.date(now)
+        return runCatching {
+            days(Store.s("weather_archive_json","")).filter { it.date in trainingStart(today)..today.minusDays(1) }
+        }.getOrDefault(emptyList())
+    }
+
     private fun trainingStart(today: LocalDate): LocalDate =
         maxOf(today.minusDays(60),runCatching { LocalDate.parse(Store.s("weather_training_from","")) }.getOrDefault(today.minusDays(60)))
 
@@ -126,7 +137,7 @@ object WeatherRepository {
             val (forecast, fetched) = cache("forecast", 3600_000L, false)
             val points = History.forecastSamples(MeterAccounting.startOf(trainingStart(today))/60000, MeterAccounting.startOf(today)/60000)
             val harvest = SolarForecast.harvestDays(points,s.panelKw)
-            val archive = if (harvest.count { it.usable && !it.date.isAfter(today.minusDays(7)) } >= SolarForecast.MIN_LEARN_DAYS && !trainingStart(today).isAfter(today.minusDays(7))) cache("archive", 24*3600_000L, true).first else ""
+            val archive = if (!trainingStart(today).isAfter(today.minusDays(7))) cache("archive", 24*3600_000L, true).first else ""
             val historical = if (archive.isBlank()) emptyList() else days(archive).filter { !it.date.isBefore(trainingStart(today)) }
             val model = SolarForecast.calibrate(harvest,historical,s.panelKw,today)
             val predictions = if (forecast.isBlank()) emptyList() else days(forecast).filter { it.date in today.plusDays(1)..today.plusDays(6) }
