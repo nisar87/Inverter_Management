@@ -102,6 +102,19 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             Text("Tap to open Meters and confirm after switching.", color = C.text, fontSize = 13.sp)
         }
 
+        val sentence = when {
+            !st.gridOn && st.battPct < 30 -> "Grid is off and the battery is at ${st.battPct.f0()}%."
+            !st.gridOn -> "Grid is off. The house runs on " + (if (st.pvWatt > 50) "solar and battery." else "battery.")
+            st.pvWatt > 50 && st.chgW > 5 -> "The sun is charging the battery."
+            st.pvWatt > 50 -> "The sun is powering the house."
+            else -> "The house runs on the grid."
+        }
+        Text(sentence, color = C.text, fontSize = T.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
+        Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GCard(Modifier.weight(1f)) { Text("Battery", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.battPct).f0()}%", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold) }
+            GCard(Modifier.weight(1f)) { Text("Solar", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.pvWatt).f0()} W", color = C.solar, fontSize = T.title, fontWeight = FontWeight.Bold) }
+            GCard(Modifier.weight(1f)) { Text("Home", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.loadW).f0()} W", color = C.load, fontSize = T.title, fontWeight = FontWeight.Bold) }
+        }
         GCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Pill(st.mode.ifBlank { "—" }, if (st.gridOn) C.grid else C.batt)
@@ -113,8 +126,10 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             PowerFlow(st)
         }
 
-        Section("Live values")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        var details by remember { mutableStateOf(false) }
+        Section("Details")
+        Pill(if (details) "Hide details" else "Show details", C.accentSoft) { details = !details }
+        if (details) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GCard(Modifier.weight(1f)) {
                 Stat("Grid", if (st.gridOn) "${st.acVolt.f0()} V" else "OFF", if (st.gridOn) C.grid else C.danger)
                 Text("${st.acFreq.f1()} Hz · ${st.acAmp.f1()} A", color = C.dim, fontSize = 12.sp)
@@ -124,8 +139,8 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
                 Text("${st.outFreq.f1()} Hz · ${st.loadA.f1()} A", color = C.dim, fontSize = 12.sp)
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (details) Spacer(Modifier.height(10.dp))
+        if (details) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GCard(Modifier.weight(1f)) {
                 Stat("Solar panels", "${st.pvVolt.f0()} V", C.solar)
                 Text("${st.pvAmp.f1()} A · ${(st.pvWatt / Store.panelW * 100).coerceIn(0.0, 999.0).f0()}% of panels", color = C.dim, fontSize = 12.sp)
@@ -163,7 +178,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
                     Text("${Store.meterName(m)} (in use)", color = C.dim, fontSize = 12.sp)
                     Text("${u.f1()} / ${Store.limit.toInt()} units", color = unitColor(u), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
-                Text("›", color = C.dim, fontSize = 26.sp)
+                AppIcon(Ic.Chevron, C.dim, 24)
             }
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(progress = { (u / Store.limit).toFloat().coerceIn(0f, 1f) }, color = unitColor(u),
