@@ -3,8 +3,8 @@ package pk.nisar.solarmaster.data
 import pk.nisar.solarmaster.core.AiEvidence
 import pk.nisar.solarmaster.core.DailyUse
 import pk.nisar.solarmaster.core.OutlookRisk
-import pk.nisar.solarmaster.data.MaintenanceRepository
-import pk.nisar.solarmaster.data.MeterRepository
+import pk.nisar.solarmaster.data.db.MaintenanceRepository
+import pk.nisar.solarmaster.data.db.MeterRepository
 import java.time.LocalDate
 
 /**
