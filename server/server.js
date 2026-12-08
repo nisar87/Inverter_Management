@@ -10,10 +10,11 @@ const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
 const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
+const { SharedLog } = require('./shared');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -52,6 +53,24 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
           const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
           return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' ? 400 : 409, r);
+        }
+        return send(res, 404, { error: 'Not found' });
+      }
+      // Phones read the vendor status the host already collects, so a viewer needs no inverter key and adds no vendor traffic.
+      if (req.method === 'GET' && req.url === '/api/device/vendor/status') return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
+      if (req.url.startsWith('/api/device/shared/')) {
+        if (!shared) return send(res, 404, { error: 'Shared state is not configured' });
+        if (req.method === 'GET' && req.url.startsWith('/api/device/shared/state')) {
+          const since = Number(new URL(req.url, 'http://x').searchParams.get('since') || 0);
+          const r = shared.read(since); return send(res, r.ok ? 200 : 409, r);
+        }
+        if (req.method === 'POST') {
+          let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+          if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          const r = req.url === '/api/device/shared/event'
+            ? shared.write({ deviceId: me, generation: b.generation, opId: b.opId, type: b.type, expectedRev: b.expectedRev === undefined ? null : b.expectedRev, payload: b.payload })
+            : req.url === '/api/device/shared/telemetry' ? shared.putTelemetry(me, b.generation, b.snapshot) : null;
+          if (r) return send(res, r.ok ? 200 : r.reason === 'invalid' ? 400 : 409, r);
         }
         return send(res, 404, { error: 'Not found' });
       }
@@ -145,7 +164,8 @@ if (require.main === module) {
     ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
-  const { server, poller } = create({ apiKey, passcodeHash: hash, ai, authority });
+  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
+  const { server, poller } = create({ apiKey, passcodeHash: hash, ai, authority, shared });
   setInterval(() => poller.tick(), 15_000); // tick() itself keeps to one request a minute
   poller.tick();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));
