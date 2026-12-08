@@ -53,4 +53,17 @@ class SimLogicTest {
         assertEquals(4_500L, v.usedHundredths)
         assertEquals(17_000L - 4_000L - 500L, v.remainingHundredths)
     }
+
+    @Test fun conditionBandCountsMinutesAndRestartsOnGapsAndUnknowns() {
+        val b = ConditionBand()
+        assertEquals(0, b.update(0, true))
+        assertEquals(1, b.update(60_000, true))
+        assertEquals(2, b.update(120_000, true))
+        assertEquals(0, b.update(180_000, null))          // an unknown reading restarts the count
+        assertEquals(0, b.update(240_000, true))
+        assertEquals(2, b.update(360_000, true))
+        assertEquals(0, b.update(360_000 + 200_000, true)) // a long gap is not "sustained"
+        assertEquals(0, b.update(100_000, true))          // the clock moved backwards
+        assertEquals(0, b.update(160_000, false))
+    }
 }

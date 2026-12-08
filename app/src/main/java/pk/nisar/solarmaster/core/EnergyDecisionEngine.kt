@@ -14,13 +14,15 @@ data class Snapshot(
     val faultOrTrip: Boolean, val prepaidLow: Boolean,
     val solarSustainedMin: Int,                  // minutes the current solar band has held
     val minutesSinceSwitch: Int?, val transitionsLastHour: Int,
-    val commissioning: Commissioning
+    val commissioning: Commissioning,
+    val deficitSustainedMin: Int = 0             // minutes solar has been low while the house really draws on the battery
 )
 
 data class Policy(
     val solarOffW: Double = 500.0, val solarOnW: Double = 400.0, val dwellMin: Int = 10,
     val maxTransitionsPerHour: Int = 2, val maxDataAgeSec: Long = 180,
-    val reservePct: Double = 45.0, val heavyExternalW: Double = 1500.0
+    val reservePct: Double = 45.0, val heavyExternalW: Double = 1500.0,
+    val minDeficitW: Double = 150.0, val deficitSustainedMin: Int = 5   // engineering defaults, to be validated in shadow mode
 )
 
 data class Decision(val action: Action, val reasons: List<String>, val actuate: Boolean)
@@ -71,10 +73,16 @@ object EnergyDecisionEngine {
             return d(Action.REQUEST_OFF, "SOLAR_SUFFICIENT")
         } else {
             // Grid is off. Candidate ON on low sun or a low reserve; the meter must allow it.
-            val need = s.solarW <= p.solarOnW || s.reservePct < p.reservePct
-            if (!need) return d(Action.HOLD, "SOLAR_IN_BAND")
+            val reserveNeeded = s.reservePct < p.reservePct
+            // Low PV alone is not a deficit: with a full battery and little demand the array is simply curtailed.
+            val lowSolar = s.solarW <= p.solarOnW
+            val deficit = lowSolar && s.loadW - s.solarW >= p.minDeficitW
+            if (!reserveNeeded && !deficit) return d(Action.HOLD, if (lowSolar) "LOW_SOLAR_NO_DEFICIT" else "SOLAR_IN_BAND")
             if (!budgetOk) return d(Action.ALERT_ONLY, "METER_LOCKED")
-            return d(Action.REQUEST_ON, if (s.reservePct < p.reservePct) "RESERVE_NEEDED" else "LOW_SOLAR")
+            if (reserveNeeded) return d(Action.REQUEST_ON, "RESERVE_NEEDED")
+            // A passing cloud must not bring the grid back: the shortfall has to persist.
+            if (s.deficitSustainedMin < p.deficitSustainedMin) return d(Action.HOLD, "WAITING_FOR_SUSTAINED_DEFICIT")
+            return d(Action.REQUEST_ON, "LOW_SOLAR")
         }
     }
 }

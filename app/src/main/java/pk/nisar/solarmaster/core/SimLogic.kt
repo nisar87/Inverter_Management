@@ -22,7 +22,9 @@ object Reasons {
         "SOLAR_SUFFICIENT" to "Solar can carry the house and the battery is ready.",
         "SOLAR_IN_BAND" to "Solar is between the on and off levels. Keeping things as they are.",
         "RESERVE_NEEDED" to "The battery reserve is low, so the grid is needed.",
-        "LOW_SOLAR" to "Solar is low, so the grid is needed."
+        "LOW_SOLAR" to "Solar has stayed low while the house draws on the battery, so the grid is needed.",
+        "LOW_SOLAR_NO_DEFICIT" to "Solar is low, but the battery is not being drawn down much, so the grid is not needed yet.",
+        "WAITING_FOR_SUSTAINED_DEFICIT" to "Solar is low and the battery is being used, but it may be a passing cloud. Waiting to be sure."
     )
     fun explain(code: String) = text[code] ?: code
 }
@@ -36,6 +38,20 @@ class SolarBand(private val level: Double) {
         last = nowMs
         if (previous != null && (nowMs < previous || nowMs - previous > 180_000)) since = null
         if (solarW == null || !solarW.isFinite() || solarW < level) { since = null; return 0 }
+        val s = since ?: nowMs.also { since = it }
+        return ((nowMs - s) / 60_000L).toInt()
+    }
+}
+
+/** Minutes a condition has held, from sample times. A gap, a clock step back or a missing reading restarts it. */
+class ConditionBand {
+    private var since: Long? = null
+    private var last: Long? = null
+    fun update(nowMs: Long, holds: Boolean?): Int {
+        val previous = last
+        last = nowMs
+        if (previous != null && (nowMs < previous || nowMs - previous > 180_000)) since = null
+        if (holds != true) { since = null; return 0 }
         val s = since ?: nowMs.also { since = it }
         return ((nowMs - s) / 60_000L).toInt()
     }

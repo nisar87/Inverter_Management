@@ -12,6 +12,7 @@ import java.time.LocalDate
  */
 object SimController {
     private val band = SolarBand(Policy().solarOffW)
+    private val deficitBand = ConditionBand()
     val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
     @Volatile private var last = 0L
     private var lastClosed: Boolean? = null
@@ -50,6 +51,11 @@ object SimController {
         val ageSec = st?.let { if (it.updateAgeMin !in 0..1440 || it.missing.isNotEmpty() || it.fetchedAt !in 1..now) null else it.updateAgeMin * 60 + (now - it.fetchedAt) / 1000 }
         val tuyaAge = if (!breakerKnown) null else (now - b.readAt) / 1000
         val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 })
+        val base = Policy()
+        val liveSolar = st?.observedPvW?.takeIf { ageSec != null && ageSec in 0..180 }
+        val liveLoad = st?.observedLoadW?.takeIf { ageSec != null && ageSec in 0..180 }
+        val deficitMin = deficitBand.update(now, if (liveSolar == null || liveLoad == null) null
+            else liveSolar <= base.solarOnW && liveLoad - liveSolar >= base.minDeficitW)
         val snap = Snapshot(
             inverterAgeSec = ageSec, tuyaAgeSec = tuyaAge, breakerClosed = closed,
             solarW = st?.observedPvW, loadW = st?.observedLoadW,
@@ -58,7 +64,7 @@ object SimController {
             remainingHundredths = remaining, baselineKnown = remaining != null,
             faultOrTrip = (r?.faultBits ?: 0L) != 0L, prepaidLow = r?.prepaidOn == true && (r.prepaidKwh ?: 0.0) < 10.0,
             solarSustainedMin = sustained, minutesSinceSwitch = sinceSwitch, transitionsLastHour = perHour,
-            commissioning = Commissioning.SIMULATION
+            commissioning = Commissioning.SIMULATION, deficitSustainedMin = deficitMin
         )
         val d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = SystemProfile.current().reservePct))
         record(now, d, snap)
