@@ -19,7 +19,7 @@ import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.service.Engine
 import pk.nisar.solarmaster.ui.*
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)

@@ -45,10 +45,10 @@ object Advisor {
             "After an over-temperature fault the inverter stays stopped. With this on it restarts by itself once it has cooled down.",
             "over_temperature_restart", "Enable")
 
-        if (settings.v("overload_bypass").equals("Disable", true) && peak >= capacityW * 0.95) out += Advice(
-            "Peak load reached ${peak.toInt()} W",
-            "Your load has reached or passed the ${capacityW.toInt()} W capacity. With Overload Bypass on, the inverter hands the load " +
-                "directly to the grid during an overload in battery mode (when grid is available) instead of shutting down.",
+        if (settings.v("overload_bypass").equals("Disable", true)) out += Advice(
+            "Overload bypass is off" + if (peak >= capacityW * 0.95) " (peak load reached ${peak.toInt()} W)" else "",
+            "With Overload Bypass on, the inverter hands the load directly to the grid during an overload in battery mode " +
+                "(when grid is available) instead of shutting down. It costs nothing and is worth having on; capacity is ${capacityW.toInt()} W.",
             "overload_bypass", "Enable")
 
         val acChg = settings.v("ac_charging_current").toDoubleOrNull()

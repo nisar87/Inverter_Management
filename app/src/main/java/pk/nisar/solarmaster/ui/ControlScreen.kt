@@ -18,6 +18,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.Advice
 import pk.nisar.solarmaster.core.Advisor
+import pk.nisar.solarmaster.core.Biometric
+import pk.nisar.solarmaster.core.Change
+import pk.nisar.solarmaster.core.ChangeLog
+import pk.nisar.solarmaster.core.PinGuard
+import pk.nisar.solarmaster.core.Profile
+import pk.nisar.solarmaster.core.Profiles
+import androidx.compose.ui.platform.LocalContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import pk.nisar.solarmaster.data.Fault
 import pk.nisar.solarmaster.data.Setting
 import pk.nisar.solarmaster.data.SolarApi
@@ -63,7 +73,12 @@ fun ControlScreen(v: Int) {
     var reload by remember { mutableIntStateOf(0) }
     var pick by remember { mutableStateOf<Setting?>(null) }
     var pending by remember { mutableStateOf<Pair<Setting, String>?>(null) }   // waiting for confirmation
-    var askPin by remember { mutableStateOf<Pair<Setting, String>?>(null) }
+    var askPin by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var history by remember { mutableStateOf(ChangeLog.all()) }
+    var profiles by remember { mutableStateOf(Profiles.all()) }
+    var saveProfile by remember { mutableStateOf(false) }
+    var applyProfile by remember { mutableStateOf<Profile?>(null) }
+    val ctx = LocalContext.current
 
     LaunchedEffect(reload) {
         busy = true
@@ -77,9 +92,35 @@ fun ControlScreen(v: Int) {
         busy = false
     }
 
+    /** Runs [action] once the user has proven it is them (fingerprint if enabled, else passcode). */
+    fun gate(action: () -> Unit) {
+        when {
+            Lock.open -> action()
+            Store.b("use_bio", false) && Biometric.available(ctx) ->
+                Biometric.prompt(ctx, onOk = { Lock.unlock(); action() }, onFail = { askPin = action })
+            else -> askPin = action
+        }
+    }
+
     fun request(s: Setting, value: String) {
         if (value == s.value) return
-        if (Lock.open) pending = s to value else askPin = s to value
+        gate { pending = s to value }
+    }
+
+    /** Sends one change, waits, reads the settings back and records what the inverter really shows. */
+    suspend fun sendOne(s: Setting, value: String): Boolean {
+        val r = withContext(Dispatchers.IO) { SolarApi.setSetting(s.key, value) }
+        delay(4000)
+        val now = withContext(Dispatchers.IO) { try { SolarApi.settings() } catch (e: Exception) { emptyList() } }
+        if (now.isNotEmpty()) settings = now
+        val shown = now.firstOrNull { it.key == s.key }?.value
+        val ok = shown == value
+        ChangeLog.add(Change(System.currentTimeMillis(), s.key, s.label, s.value, value, ok))
+        history = ChangeLog.all()
+        msg = if (ok) "${s.label} is now $value (confirmed by the inverter). $r"
+        else "${s.label}: sent $value, but the inverter shows ${shown ?: "nothing"}. Check again in a minute."
+        msgOk = ok
+        return ok
     }
 
     val advice = remember(settings, faults, v) { Advisor.advise(settings, faults, Store.daysSnapshot(), Store.capacityW) }
@@ -110,6 +151,38 @@ fun ControlScreen(v: Int) {
         Text("Suggestions are general guidance. Check your battery maker's values before changing charge voltages.",
             color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(4.dp))
 
+        Section("Profiles")
+        GCard(Modifier.fillMaxWidth()) {
+            if (profiles.isEmpty()) Text("No profiles yet. Save the current settings to switch between them later.", color = C.dim, fontSize = 13.sp)
+            profiles.forEach { p ->
+                RowItem(p.name, "Apply", "${p.values.size} settings") { applyProfile = p }
+            }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Save current as profile", C.accent) { saveProfile = true }
+                profiles.lastOrNull()?.let { l -> Pill("Delete ${l.name}", C.dim) { Profiles.delete(l.name); profiles = Profiles.all() } }
+            }
+        }
+
+        if (history.isNotEmpty()) {
+            Section("Changes made from this app")
+            GCard(Modifier.fillMaxWidth()) {
+                val fmt = SimpleDateFormat("d MMM HH:mm", Locale.US)
+                history.take(15).forEach { c ->
+                    val cur = settings.firstOrNull { it.key == c.key }
+                    RowItem(c.label, if (c.verified) "${c.from} → ${c.to}" else "${c.from} → ${c.to} (not confirmed)", fmt.format(Date(c.time)),
+                        if (ChangeLog.canUndo(c, cur?.value) && cur != null) ({ request(cur, c.from) }) else null)
+                }
+                Text("Tap a confirmed row to undo it.", color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+
+        if (Biometric.available(ctx)) {
+            var bio by remember { mutableStateOf(Store.b("use_bio", false)) }
+            GCard(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                SwitchItem("Use fingerprint or face", "Instead of typing the passcode before changes", bio) { bio = it; Store.set("use_bio", it) }
+            }
+        }
+
         val used = HashSet<String>()
         (groups + ("Other" to emptyList<String>())).forEach { (title, keys) ->
             val list = if (title == "Other") settings.filter { it.key !in used }
@@ -131,6 +204,7 @@ fun ControlScreen(v: Int) {
         var pin by remember { mutableStateOf("") }
         var err by remember { mutableStateOf<String?>(null) }
         val creating = Store.pin.isEmpty()
+        val wait = PinGuard.waitLeft()
         AlertDialog(onDismissRequest = { askPin = null },
             title = { Text(if (creating) "Create a passcode" else "Enter passcode") },
             text = {
@@ -141,18 +215,57 @@ fun ControlScreen(v: Int) {
                     OutlinedTextField(value = pin, onValueChange = { pin = it.filter(Char::isDigit).take(8) }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                    if (wait > 0) Text("Too many wrong tries. Wait ${(wait / 1000 + 59) / 60} min.", color = C.danger, fontSize = 13.sp)
                     err?.let { Text(it, color = C.danger, fontSize = 13.sp) }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     if (creating) {
-                        if (pin.length < 4) err = "Use at least 4 digits" else { Store.pin = pin; Lock.unlock(); askPin = null; pending = req }
-                    } else if (pin == Store.pin) { Lock.unlock(); askPin = null; pending = req }
-                    else err = "Wrong passcode"
+                        if (pin.length < 4) err = "Use at least 4 digits" else { Store.pin = pin; Lock.unlock(); askPin = null; req() }
+                    } else if (PinGuard.waitLeft() > 0) { err = "Locked for now" }
+                    else if (pin == Store.pin) { PinGuard.succeeded(); Lock.unlock(); askPin = null; req() }
+                    else { PinGuard.failed(); err = "Wrong passcode" }
                 }) { Text("OK") }
             },
             dismissButton = { TextButton(onClick = { askPin = null }) { Text("Cancel") } })
+    }
+
+    if (saveProfile) EditDialog("Save current settings as a profile", "", "Give it a name, for example Summer or Winter. It stores the settings the inverter has right now.",
+        KeyboardType.Text, onDismiss = { saveProfile = false }) { txt ->
+        if (txt.isNotBlank()) { Profiles.save(Profiles.fromSettings(txt, settings)); profiles = Profiles.all() }
+        saveProfile = false
+    }
+
+    applyProfile?.let { p ->
+        val changes = Profiles.diff(settings, p)
+        AlertDialog(onDismissRequest = { applyProfile = null },
+            title = { Text("Apply \"${p.name}\"?") },
+            text = {
+                Column {
+                    if (changes.isEmpty()) Text("The inverter already matches this profile.")
+                    else {
+                        Text("These ${changes.size} settings will be sent one at a time, each checked after sending. It stops at the first problem.", color = C.dim, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        changes.forEach { (s, v) -> Text("${s.label}: ${s.value} → $v", fontSize = 13.sp) }
+                    }
+                }
+            },
+            confirmButton = {
+                if (changes.isNotEmpty()) TextButton(onClick = {
+                    applyProfile = null
+                    gate {
+                        busy = true; msg = null
+                        scope.launch {
+                            var done = 0
+                            try { for ((s, v) in changes) { if (!sendOne(s, v)) break; done++ } }
+                            catch (e: Exception) { msg = "Stopped after $done change(s): ${e.message}"; msgOk = false }
+                            busy = false
+                        }
+                    }
+                }) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { applyProfile = null }) { Text("Close") } })
     }
 
     pending?.let { (s, value) ->
@@ -163,12 +276,9 @@ fun ControlScreen(v: Int) {
                 TextButton(onClick = {
                     pending = null; busy = true; msg = null
                     scope.launch {
-                        try {
-                            val r = withContext(Dispatchers.IO) { SolarApi.setSetting(s.key, value) }
-                            msg = "${s.label} → $value. $r"; msgOk = true
-                            delay(4000)   // give the inverter time to apply before reading back
-                        } catch (e: Exception) { msg = "${s.label} not changed: ${e.message}"; msgOk = false }
-                        reload++
+                        try { sendOne(s, value) }
+                        catch (e: Exception) { msg = "${s.label} not changed: ${e.message}"; msgOk = false }
+                        busy = false
                     }
                 }) { Text("Send") }
             },
