@@ -115,7 +115,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
                 Spacer(Modifier.width(8.dp))
                 if (st.chargeMode.isNotBlank()) Pill(st.chargeMode, C.batt)
                 Spacer(Modifier.weight(1f))
-                Text("${st.maxTemp.f0()}°C · fan ${st.fan.f0()}%", color = C.dim, fontSize = 12.sp)
+                Text("${st.observedTempsC.maxOrNull()?.let { "${it.f0()}°C" } ?: if (Demo.on) "${st.maxTemp.f0()}°C" else "Temp —"} · fan ${st.fan.f0()}%", color = C.dim, fontSize = 12.sp)
             }
             PowerFlow(st)
         }

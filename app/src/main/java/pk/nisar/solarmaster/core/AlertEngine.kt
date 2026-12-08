@@ -132,8 +132,9 @@ object AlertEngine {
             fire(ctx, "batt_low", "Battery low: ${s.battVolt} V",
                 "Battery is at ${s.battPct.toInt()}% and ${if (s.gridOn) "grid is available" else "there is no grid"}. Load ${s.loadW.toInt()} W.")
 
-        if (edge("temp", s.maxTemp >= thr("temp")) > 0)
-            fire(ctx, "temp", "Inverter is hot: ${s.maxTemp.toInt()} °C",
+        val observedTemperature = s.observedTempsC.maxOrNull()
+        if (edge("temp", observedTemperature != null && observedTemperature >= thr("temp")) > 0)
+            fire(ctx, "temp", "Inverter is hot: ${observedTemperature?.toInt() ?: "unknown"} °C",
                 "Fan at ${s.fan.toInt()}%. Check ventilation around the inverter and reduce the load.")
 
         val err = s.error.trim()
@@ -179,7 +180,7 @@ object AlertEngine {
             fire(ctx, "freq", "Frequency ${s.outFreq} Hz", "Output frequency is away from 50 Hz.")
 
         if (edge("fan", s.fan >= thr("fan")) > 0)
-            fire(ctx, "fan", "Fan at full speed", "The fan has stayed at ${s.fan.toInt()}%. Temperature ${s.maxTemp.toInt()} °C.")
+            fire(ctx, "fan", "Fan at full speed", "The fan has stayed at ${s.fan.toInt()}%. Temperature ${observedTemperature?.let { "${it.toInt()} °C" } ?: "unavailable"}.")
 
         if (edge("drain", s.gridOn && s.disW >= thr("drain")) > 0)
             fire(ctx, "drain", "Battery is draining while grid is on", "Discharging ${s.disW.toInt()} W. This is normal only in solar/SBU priority.")

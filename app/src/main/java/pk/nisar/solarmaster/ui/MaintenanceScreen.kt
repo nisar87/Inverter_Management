@@ -95,6 +95,17 @@ fun MaintenanceScreen() {
                 }
                 Text("Charging exposure can bring an inspection forward. It cannot measure electrolyte level, predict a safe refill volume, or replace the manufacturer's instructions.", color = C.dim, fontSize = T.cap)
             }
+            Section("Weather-aware equipment care")
+            GCard(Modifier.fillMaxWidth()) {
+                val care = snapshot.care
+                RowItem("Historical dry spell",care.dry?.let { "${it.days} days" } ?: "Not established",
+                    care.dry?.let { "Archive through ${it.through}; more recent rain may not be included" })
+                RowItem("Inverter temperature comparison",care.cooling?.let { "+${it.riseC.f1()}°C" } ?: "Not established",
+                    care.cooling?.let { "${it.recentDays} recent days vs ${it.referenceDays} reference days through ${it.through}" })
+                RowItem("Warm weather + charging",care.hotChargingThrough?.let { "Through $it" } ?: "Not established")
+                RowItem("Less wet / windy forecast",care.inspectionWeather?.toString() ?: "No suitable date identified")
+                Text("These are inspection cues, not measurements of dirt, electrolyte level or a cooling fault. A weather suggestion is for visual checks from a safe location, not clearance to work on a roof or energized equipment.",color=C.dim,fontSize=T.cap)
+            }
             Section("Maintenance history")
             OutlinedButton(onClick = { showHistory = !showHistory }) { Text(if (showHistory) "Hide records" else "Show records (${snapshot.history.size})") }
             if (showHistory) {
