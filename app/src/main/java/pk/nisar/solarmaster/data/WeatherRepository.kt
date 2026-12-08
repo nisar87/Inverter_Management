@@ -11,22 +11,51 @@ import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
-data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null)
+data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "")
 
 object WeatherRepository {
     val state = MutableStateFlow(WeatherSnapshot())
     private val client = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).followRedirects(false).build()
-    private val daily = "shortwave_radiation_sum,temperature_2m_min,temperature_2m_max,precipitation_sum,wind_speed_10m_max,sunshine_duration,sunrise,sunset,weather_code"
-    private val hourly = "temperature_2m,shortwave_radiation,cloud_cover,precipitation"
-    fun site(): SolarSite? = if (!Store.b("weather_consent", false)) null else SolarSite(Store.lat.toDouble(), Store.lon.toDouble(), Store.panelW / 1000.0).takeIf { it.valid }
-    private fun key(s: SolarSite) = "${s.latitude}|${s.longitude}|${s.panelKw}"
+    private val daily = "shortwave_radiation_sum,temperature_2m_min,temperature_2m_max,rain_sum,wind_speed_10m_max,sunshine_duration,sunrise,sunset,weather_code"
+    private val hourly = "temperature_2m,shortwave_radiation,cloud_cover,rain"
+    fun site(): SolarSite? = if (!Store.b("weather_consent", false)) null else SolarSite(Store.lat.toDouble(), Store.lon.toDouble(), Store.panelW / 1000.0).takeIf { it.valid && key(it) == Store.s("weather_confirmed_site","") }
+    fun key(s: SolarSite) = "${s.latitude}|${s.longitude}|${s.panelKw}"
+    /** Site consent and coordinates are written together; old cached predictions become invalid. */
+    @Synchronized fun confirmSite(lat: Double, lon: Double, confirmed: Boolean) {
+        val next = SolarSite(lat,lon,Store.panelW/1000.0)
+        require(next.valid) { "Invalid installation coordinates or panel capacity" }
+        val previous = Store.s("weather_confirmed_site","")
+        Store.set("weather_consent",false)
+        Store.set("lat",lat.toFloat()); Store.set("lon",lon.toFloat())
+        val actual = SolarSite(Store.lat.toDouble(),Store.lon.toDouble(),Store.panelW/1000.0)
+        val signature = key(actual)
+        if (previous.isNotBlank() && previous != signature)
+            Store.set("weather_training_from",MeterAccounting.date(System.currentTimeMillis()).toString())
+        Store.set("weather_confirmed_site",signature)
+        Store.set("weather_consent",confirmed)
+        state.value = WeatherSnapshot()
+    }
+
+    @Synchronized fun disable() {
+        Store.set("weather_consent",false)
+        for (kind in listOf("forecast","archive")) {
+            Store.quiet("weather_${kind}_json","")
+            Store.quiet("weather_${kind}_site","")
+            Store.quiet("weather_${kind}_time",0L)
+        }
+        state.value = WeatherSnapshot()
+    }
+
+    private fun trainingStart(today: LocalDate): LocalDate =
+        maxOf(today.minusDays(60),runCatching { LocalDate.parse(Store.s("weather_training_from","")) }.getOrDefault(today.minusDays(60)))
+
     private fun request(s: SolarSite, archive: Boolean, today: LocalDate): String {
         val url = (if (archive) "https://archive-api.open-meteo.com/v1/archive" else "https://api.open-meteo.com/v1/forecast").toHttpUrl().newBuilder()
             .addQueryParameter("latitude", s.latitude.toString()).addQueryParameter("longitude", s.longitude.toString())
             .addQueryParameter("timezone", "Asia/Karachi").addQueryParameter("daily", daily)
             .addQueryParameter("temperature_unit", "celsius").addQueryParameter("wind_speed_unit", "kmh")
-        if (archive) url.addQueryParameter("start_date", today.minusDays(60).toString()).addQueryParameter("end_date", today.minusDays(6).toString())
-        else url.addQueryParameter("forecast_days", "6").addQueryParameter("hourly", hourly)
+        if (archive) url.addQueryParameter("start_date", trainingStart(today).toString()).addQueryParameter("end_date", today.minusDays(7).toString())
+        else url.addQueryParameter("forecast_days", "7").addQueryParameter("hourly", hourly)
         client.newCall(Request.Builder().url(url.build()).build()).execute().use { response ->
             check(response.isSuccessful) { "Weather service unavailable (HTTP ${response.code})" }
             val body = response.body ?: error("Weather response missing")
@@ -39,21 +68,28 @@ object WeatherRepository {
     private fun JSONObject.number(k: String, i: Int): Double? = optJSONArray(k)?.optDouble(i)?.takeIf { it.isFinite() }
     private fun JSONObject.time(k: String, i: Int): LocalDateTime? = runCatching { LocalDateTime.parse(getJSONArray(k).getString(i)) }.getOrNull()
     fun days(text: String): List<WeatherDay> {
-        val d = JSONObject(text).getJSONObject("daily")
+        val root = JSONObject(text)
+        require(root.optInt("utc_offset_seconds",-1) == 18000)
+        val d = root.getJSONObject("daily")
+        val u = root.getJSONObject("daily_units")
+        require(u.optString("shortwave_radiation_sum") == "MJ/m²" && u.optString("temperature_2m_min") == "°C" && u.optString("temperature_2m_max") == "°C" && u.optString("rain_sum") == "mm")
         val times = d.getJSONArray("time")
         require(times.length() in 1..90)
         return (0 until times.length()).map { i ->
             WeatherDay(LocalDate.parse(times.getString(i)), d.number("shortwave_radiation_sum",i), d.number("temperature_2m_min",i),
-                d.number("temperature_2m_max",i), d.number("precipitation_sum",i), d.number("wind_speed_10m_max",i),
+                d.number("temperature_2m_max",i), d.number("rain_sum",i), d.number("wind_speed_10m_max",i),
                 d.number("sunshine_duration",i)?.div(3600), d.time("sunrise",i), d.time("sunset",i), d.number("weather_code",i)?.toInt())
-        }.distinctBy { it.date }.sortedBy { it.date }
+        }.also { require(it.zipWithNext().all { (a,b) -> b.date == a.date.plusDays(1) }) }
     }
     fun hours(text: String): List<WeatherHour> {
-        val h = JSONObject(text).optJSONObject("hourly") ?: return emptyList()
+        val root = JSONObject(text)
+        val h = root.optJSONObject("hourly") ?: return emptyList()
+        val u = root.getJSONObject("hourly_units")
+        require(u.optString("temperature_2m") == "°C" && u.optString("shortwave_radiation") == "W/m²" && u.optString("cloud_cover") == "%")
         val times = h.getJSONArray("time")
         require(times.length() in 1..168)
         return (0 until times.length()).map { i -> WeatherHour(LocalDateTime.parse(times.getString(i)), h.number("temperature_2m",i),
-            h.number("shortwave_radiation",i), h.number("cloud_cover",i), h.number("precipitation",i)) }
+            h.number("shortwave_radiation",i), h.number("cloud_cover",i), h.number("rain",i)) }
     }
     /** IO thread only. Requests are capped independently of inverter polling, including failed attempts. */
     @Synchronized fun refresh(force: Boolean = false, now: Long = System.currentTimeMillis()): WeatherSnapshot {
@@ -64,15 +100,19 @@ object WeatherRepository {
         fun cache(kind: String, interval: Long, archive: Boolean): Pair<String,Long> {
             val matches = Store.s("weather_${kind}_site", "") == signature
             val last = if (matches) Store.l("weather_${kind}_time",0) else 0L
-            val old = if (matches) Store.s("weather_${kind}_json","") else ""
+            val maxAge = if (archive) 7L*86_400_000 else WeatherPolicy.MAX_AGE_MS
+            val old = if (matches && last > 0 && now-last in 0..maxAge) Store.s("weather_${kind}_json","") else ""
             val attempt = Store.l("weather_${kind}_attempt",0)
-            val due = !matches || now-last !in 0 until interval || (force && !archive)
-            if (due && (attempt == 0L || now-attempt >= if (archive) 3600_000L else 300_000L)) {
+            val due = !matches || now-last !in 0 until interval
+            if (due && (attempt == 0L || now-attempt >= interval)) {
                 Store.quiet("weather_${kind}_attempt",now)
                 try {
                     val fresh = request(s,archive,today)
                     val parsed = days(fresh)
-                    if (!archive) require(parsed.any { it.date == today.plusDays(1) })
+                    if (!archive) {
+                        require(parsed.map { it.date } == listOf(today) + WeatherPolicy.dates(today))
+                        require(hours(fresh).size == 168)
+                    }
                     require(site() == s) { "Installation settings changed" }
                     Store.quiet("weather_${kind}_json",fresh)
                     Store.quiet("weather_${kind}_site",signature)
@@ -80,17 +120,18 @@ object WeatherRepository {
                     return fresh to now
                 } catch (e: Exception) { warning = "Weather update unavailable; showing cached data when available" }
             }
-            return old to last
+            return old to if (old.isBlank()) 0L else last
         }
         return try {
             val (forecast, fetched) = cache("forecast", 3600_000L, false)
-            val (archive, _) = cache("archive", 24*3600_000L, true)
-            val historical = if (archive.isBlank()) emptyList() else days(archive)
-            val points = History.forecastSamples(MeterAccounting.startOf(today.minusDays(60))/60000, MeterAccounting.startOf(today)/60000)
-            val model = SolarForecast.calibrate(SolarForecast.harvestDays(points,s.panelKw),historical,s.panelKw,today)
-            val predictions = if (forecast.isBlank()) emptyList() else days(forecast).filter { it.date in today.plusDays(1)..today.plusDays(5) }
+            val points = History.forecastSamples(MeterAccounting.startOf(trainingStart(today))/60000, MeterAccounting.startOf(today)/60000)
+            val harvest = SolarForecast.harvestDays(points,s.panelKw)
+            val archive = if (harvest.count { it.usable && !it.date.isAfter(today.minusDays(7)) } >= SolarForecast.MIN_LEARN_DAYS && !trainingStart(today).isAfter(today.minusDays(7))) cache("archive", 24*3600_000L, true).first else ""
+            val historical = if (archive.isBlank()) emptyList() else days(archive).filter { !it.date.isBefore(trainingStart(today)) }
+            val model = SolarForecast.calibrate(harvest,historical,s.panelKw,today)
+            val predictions = if (forecast.isBlank()) emptyList() else days(forecast).filter { it.date in today.plusDays(1)..today.plusDays(6) }
                 .map { SolarForecast.predict(it,s.panelKw,model,today) }
-            if (site() != s) WeatherSnapshot(error="Installation settings changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning)
+            if (site() != s) WeatherSnapshot(error="Installation settings changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature)
         } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
     }
 }

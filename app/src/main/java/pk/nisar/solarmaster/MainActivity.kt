@@ -39,6 +39,7 @@ fun Root(startTab: Int = 0) {
     val v by Store.version.collectAsState()
     var tab by remember { mutableIntStateOf(startTab) }
     var activityStart by remember { mutableIntStateOf(0) }
+    var energyStart by remember { mutableIntStateOf(0) }
     var settingsOpen by remember { mutableStateOf(false) }
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
     val shown = hasKey || Demo.on
@@ -69,7 +70,7 @@ fun Root(startTab: Int = 0) {
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
-                                onClick = { if (i != tab) activityStart = 0; tab = i; settingsOpen = false },
+                                onClick = { if (i != tab) { activityStart = 0; energyStart = 0 }; tab = i; settingsOpen = false },
                                 icon = { AppIcon(icon, if (tab == i && !settingsOpen) C.text else C.dim, 24) },
                                 label = { Text(label, fontSize = T.cap) },
                                 colors = NavigationBarItemDefaults.colors(indicatorColor = C.accent.copy(alpha = 0.35f))
@@ -82,8 +83,8 @@ fun Root(startTab: Int = 0) {
             AppBackground(glow = Engine.status.value?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
                 if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
                 else when (tab) {
-                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { tab = 1 }, onMaintenance = { activityStart = 3; tab = 2 })
-                    1 -> EnergyArea(v) { settingsOpen = true }
+                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 3; tab = 2 }, onForecast = { energyStart = 2; tab = 1 })
+                    1 -> EnergyArea(v, onGear = { settingsOpen = true }, startTab = energyStart)
                     else -> ActivityArea(v, onGear = { settingsOpen = true }, startTab = activityStart)
                 }
             } }

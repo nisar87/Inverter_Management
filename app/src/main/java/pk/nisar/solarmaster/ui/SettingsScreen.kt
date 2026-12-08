@@ -59,7 +59,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         if (pk.nisar.solarmaster.core.SystemProfile.current().goal == "units") "Fewest grid units first" else "Battery health first",
         onDismiss = { pickGoal = false }) { o -> Store.set("sp_goal", if (o.startsWith("Fewest")) "units" else "health"); pickGoal = false }
 
-    Screen("Settings", "Everything here stays on this phone", action = { Pill("Close", C.dim, onClick = onBack) }) {
+    Screen("Settings", "Local settings and optional connected services", action = { Pill("Close", C.dim, onClick = onBack) }) {
         Section("App updates")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Installed version", BuildConfigLite.version(ctx))
@@ -200,12 +200,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Electricity rate", "Rs ${Store.rate.toInt()} / unit") { num("Electricity rate (Rs per unit)", "rate", Store.rate) }
             RowItem("Inverter capacity", "${Store.capacityW.toInt()} W") { num("Inverter capacity (W)", "capacity_w", Store.capacityW, min = 100f) }
             RowItem("Solar panels (good weather)", "${Store.panelW.toInt()} W") { num("Solar panel output (W)", "panel_w", Store.panelW, min = 100f) }
-            RowItem("Location", "${Store.lat}, ${Store.lon}", "Used for sunrise and sunset") {
-                edit = Edit("Latitude, longitude", "${Store.lat}, ${Store.lon}", "For example 33.57, 72.64", KeyboardType.Text) {
-                    val p = it.split(",").mapNotNull { x -> x.trim().toFloatOrNull() }
-                    if (p.size == 2) { Store.set("lat", p[0]); Store.set("lon", p[1]) }
-                }
-            }
+            RowItem("Weather installation site", if (pk.nisar.solarmaster.data.WeatherRepository.site() != null) "Confirmed" else "Not confirmed", "Set or change the fixed site in Energy → Forecast.")
         }
 
         Section("Data")

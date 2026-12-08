@@ -18,8 +18,8 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun EnergyArea(v: Int, onGear: () -> Unit) =
-    AreaScaffold("Energy", listOf("Meters", "History"), onGear) { i -> if (i == 0) MetersScreen(v) else HistoryScreen(v) }
+fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
+    AreaScaffold("Energy", listOf("Meters", "History", "Forecast"), onGear, startTab) { i -> when(i) { 0 -> MetersScreen(v); 1 -> HistoryScreen(v); else -> ForecastScreen() } }
 
 @Composable
 fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =

@@ -80,3 +80,6 @@ Room v4 stores inspection and follow-up events. Activity → Maintenance and Hom
 
 ### Weather data integration
 Open-Meteo hourly and daily forecasts and historical radiation use confirmed fixed installation coordinates, explicit consent, separate hourly/daily refresh limits, bounded HTTPS responses, cached results and local telemetry calibration. No provider API key or paid service is required for personal noncommercial use. UI consent and forecast display, live endpoint verification, historical forecast scoring and maintenance adaptation remain open. Cache and coordinates are excluded from legacy preference exports.
+
+### Forecast UI checkpoint
+Energy → Forecast and Home outlook show tomorrow plus five further days, reference vs calibrated harvest, planning ranges, retrospective error, outdoor Celsius, precipitation, wind, sunshine and higher-radiation hours. Confirm fixed coordinates and consent before requests; disable and clear cached forecasts. Expired/future cache timestamps and changed site signatures are rejected. Requests are capped hourly/daily, not retried per screen tap. Site changes reset the training window. Manual coordinate confirmation is available; optional one-time GPS setup and live provider verification remain open. Weather is advisory, not a switching input.
