@@ -65,7 +65,7 @@ object Automation {
                 continue
             }
             try {
-                SolarApi.setSetting(t.key, to)
+                Commands.send(Source.AUTOMATION, t.key, from, to, pk.nisar.solarmaster.service.Engine.status.value)
             } catch (e: Exception) {
                 log("${t.title}: change was not sent (${e.message}). Automation turned off for safety.")
                 enabled = false
@@ -80,6 +80,7 @@ object Automation {
             var shown: String? = null
             try { delay(4000); shown = SolarApi.settings().firstOrNull { it.key == t.key }?.value } catch (e: Exception) { }
             val ok = shown == to
+            Commands.result(t.key, ok)
             ChangeLog.add(Change(System.currentTimeMillis(), t.key, setting.label + " (automation)", from, to, ok))
             log("${t.title}: ${setting.label} $from → $to. " + if (ok) "Confirmed by the inverter." else "Not confirmed yet (inverter shows ${shown ?: "nothing"}).")
             Notifier.show(ctx, 70, Notifier.CH_ALERT, "auto", "Automation changed ${setting.label}", "$from → $to (${t.title}).", log = true)

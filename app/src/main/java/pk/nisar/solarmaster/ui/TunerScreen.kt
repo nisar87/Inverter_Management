@@ -76,7 +76,7 @@ fun TunerScreen(v: Int, onBack: () -> Unit) {
                                                     val now = SolarApi.settings().firstOrNull { it.key == d.key }
                                                     if (now == null || now.value != d.to) "${d.label} is now ${now?.value ?: "unknown"}, so it was not changed."
                                                     else {
-                                                        SolarApi.setSetting(d.key, d.from)
+                                                        pk.nisar.solarmaster.core.Commands.send(pk.nisar.solarmaster.core.Source.RESTORE, d.key, d.to, d.from, null)
                                                         kotlinx.coroutines.delay(4000)
                                                         val shown = SolarApi.settings().firstOrNull { it.key == d.key }?.value
                                                         ChangeLog.add(Change(System.currentTimeMillis(), d.key, "${d.label} (undo)", d.to, d.from, shown == d.from))

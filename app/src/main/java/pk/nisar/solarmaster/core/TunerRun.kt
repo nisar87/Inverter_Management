@@ -90,10 +90,11 @@ object TunerRun {
 
     /** Sends one value, waits, reads it back and writes the change log. True when the inverter shows the new value. */
     private suspend fun send(s: pk.nisar.solarmaster.data.Setting, value: String, tag: String): Boolean {
-        SolarApi.setSetting(s.key, value)
+        Commands.send(if (tag.contains("restor", true)) Source.RESTORE else Source.TUNER, s.key, s.value, value, pk.nisar.solarmaster.service.Engine.status.value)
         delay(4000)
         val shown = try { SolarApi.settings().firstOrNull { it.key == s.key }?.value } catch (e: Exception) { null }
         val ok = shown == value
+        Commands.result(s.key, ok)
         ChangeLog.add(Change(System.currentTimeMillis(), s.key, "${s.label} $tag", s.value, value, ok))
         return ok
     }

@@ -114,12 +114,13 @@ fun ControlScreen(v: Int) {
 
     /** Sends one change, waits, reads the settings back and records what the inverter really shows. */
     suspend fun sendOne(s: Setting, value: String): Boolean {
-        val r = withContext(Dispatchers.IO) { SolarApi.setSetting(s.key, value) }
+        val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.core.Commands.send(pk.nisar.solarmaster.core.Source.MANUAL, s.key, s.value, value, null) }
         delay(4000)
         val now = withContext(Dispatchers.IO) { try { SolarApi.settings() } catch (e: Exception) { emptyList() } }
         if (now.isNotEmpty()) settings = now
         val shown = now.firstOrNull { it.key == s.key }?.value
         val ok = shown == value
+        pk.nisar.solarmaster.core.Commands.result(s.key, ok)
         ChangeLog.add(Change(System.currentTimeMillis(), s.key, s.label, s.value, value, ok))
         history = ChangeLog.all()
         msg = if (ok) "${s.label} is now $value (confirmed by the inverter). $r"

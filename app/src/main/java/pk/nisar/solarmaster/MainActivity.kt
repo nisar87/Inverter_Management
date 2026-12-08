@@ -23,6 +23,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
+        pk.nisar.solarmaster.core.Commands.reconcileAfterRestart()
         setContent { SolarTheme { Root() } }
     }
 }
