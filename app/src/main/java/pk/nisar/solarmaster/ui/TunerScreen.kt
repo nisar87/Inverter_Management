@@ -16,7 +16,7 @@ import pk.nisar.solarmaster.core.Change
 import pk.nisar.solarmaster.core.ChangeLog
 import pk.nisar.solarmaster.core.Tuner
 import pk.nisar.solarmaster.core.TunerRun
-import pk.nisar.solarmaster.data.SolarApi
+import pk.nisar.solarmaster.data.Store
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
