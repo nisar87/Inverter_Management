@@ -135,6 +135,11 @@ class AiBudget {
     return total;
   }
 
+  /** Cached reports, newest period first. Reports are text from the advisor, never commands. */
+  listReports(limit = 60) {
+    return [...this.reports.entries()].map(([key, report]) => ({ key, report })).sort((a, b) => (a.report.generatedAt < b.report.generatedAt ? 1 : -1)).slice(0, limit);
+  }
+
   remaining() { return Math.max(0, this.cap - this.spent()); }
 
   /** @returns {{ok:true,id:string}|{ok:false,reason:string,report?:object}} */

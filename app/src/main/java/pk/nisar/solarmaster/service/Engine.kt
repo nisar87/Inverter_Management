@@ -41,6 +41,7 @@ object Engine {
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
             try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
             try { SimController.evaluate() } catch (e: Exception) { }
             s
         }

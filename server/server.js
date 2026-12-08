@@ -41,6 +41,20 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
       const credential = req.headers['x-device-token'];
       const me = authority.authenticate(credential);
       if (!me) return send(res, 401, { error: 'Unknown device' });
+      if (req.url.startsWith('/api/device/ai/')) {
+        // Enrolled phones may request and read reports. They can never change the cap, resume spending or see the API key.
+        if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
+        if (req.method === 'GET' && req.url === '/api/device/ai/status')
+          return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended, note: 'Application ledger, not the provider balance.' });
+        if (req.method === 'GET' && req.url === '/api/device/ai/reports') return send(res, 200, { reports: ai.budget.listReports() });
+        if (req.method === 'POST' && req.url === '/api/device/ai/report') {
+          let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+          if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
+          return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' ? 400 : 409, r);
+        }
+        return send(res, 404, { error: 'Not found' });
+      }
       if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }

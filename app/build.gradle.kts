@@ -74,6 +74,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // the Android stub returns nothing on the JVM, so parsing tests need the real library
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")

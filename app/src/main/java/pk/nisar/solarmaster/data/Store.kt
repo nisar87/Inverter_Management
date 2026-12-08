@@ -94,6 +94,11 @@ object Store {
         return id
     }
 
+    /** Credential this phone received when the owner enrolled it with the optional server. Encrypted, never backed up or logged. */
+    var deviceToken: String
+        get() = sec?.getString("device_token", "") ?: ""
+        set(v) { checkNotNull(sec).edit().putString("device_token", v.trim()).apply(); bump() }
+
     var pin: String
         get() = sec?.getString("pin", "") ?: ""
         set(v) { checkNotNull(sec).edit().putString("pin", v).apply(); bump() }

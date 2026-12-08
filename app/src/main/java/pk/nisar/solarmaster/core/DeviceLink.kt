@@ -1,0 +1,137 @@
+package pk.nisar.solarmaster.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.UUID
+
+/** Text of a field, or null when it is missing or JSON null (Android's org.json would otherwise return the word "null"). */
+private fun JSONObject.text(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
+
+data class HttpReply(val code: Int, val body: String)
+
+/** One HTTP exchange with the optional Solar Master server. Throws IOException when the server cannot be reached. */
+interface Transport { @Throws(IOException::class) fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply }
+
+/** [value] is set only for a 2xx answer that parsed. [code] 0 means the server could not be reached. */
+data class LinkResult<T>(val value: T?, val code: Int, val reason: String?) {
+    val ok: Boolean get() = value != null && code in 200..299
+    val unreachable: Boolean get() = code == 0
+}
+
+data class AuthorityState(val controllerId: String?, val generation: Long, val state: String, val heartbeatAgeMs: Long?,
+                          val controllerHealthy: Boolean, val intentMode: String, val intentGen: Long, val intentBy: String?,
+                          val you: String?, val youAreController: Boolean)
+data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
+data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?)
+data class AiReport(val key: String, val summary: String, val findings: List<Pair<String, String>>, val generatedAt: String, val evidenceUsed: List<String>)
+data class AiOutcome(val status: String, val report: AiReport?)
+
+/** Where this phone stands. OFFLINE and UNLINKED never allow automation: a phone that cannot ask the server is not the controller. */
+enum class DeviceRole { UNLINKED, OFFLINE, NO_CONTROLLER, VIEWER, CONTROLLER }
+
+object DeviceRoles {
+    const val MAX_STATE_AGE_MS = 90_000L
+    const val MAX_AUTHORIZATION_AGE_MS = 20_000L
+
+    fun of(linked: Boolean, state: AuthorityState?, lastOkMs: Long?, nowMs: Long): DeviceRole = when {
+        !linked -> DeviceRole.UNLINKED
+        state == null || lastOkMs == null || nowMs - lastOkMs !in 0..MAX_STATE_AGE_MS -> DeviceRole.OFFLINE
+        state.state == "journal_corrupt" || state.state == "journal_fault" -> DeviceRole.OFFLINE
+        state.controllerId == null -> DeviceRole.NO_CONTROLLER
+        state.youAreController -> DeviceRole.CONTROLLER
+        else -> DeviceRole.VIEWER
+    }
+
+    /** Automation may run only as the controller, with a server approval obtained a few seconds ago, for the same generations. */
+    fun mayAutomate(role: DeviceRole, authorizedAtMs: Long?, authorizedGeneration: Long?, generationNow: Long?, nowMs: Long): Boolean =
+        role == DeviceRole.CONTROLLER && authorizedAtMs != null && nowMs - authorizedAtMs in 0..MAX_AUTHORIZATION_AGE_MS &&
+            authorizedGeneration != null && authorizedGeneration == generationNow
+}
+
+object ServerUrl {
+    /** https anywhere; plain http only for this machine or a private network address. Anything else is refused. */
+    fun normalize(text: String): String? {
+        val t = text.trim().trimEnd('/')
+        val m = Regex("^(https?)://([A-Za-z0-9.-]+)(:[0-9]{1,5})?$").matchEntire(t) ?: return null
+        val (scheme, host, port) = m.destructured
+        if (port.isNotEmpty() && port.drop(1).toInt() !in 1..65535) return null
+        if (scheme == "https") return t
+        val h = host.lowercase()
+        val octets = h.split(".").mapNotNull { it.toIntOrNull() }
+        val privateIp = octets.size == 4 && h.split(".").size == 4 && octets.all { it in 0..255 } &&
+            (octets[0] == 10 || octets[0] == 127 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] in 16..31))
+        return if (h == "localhost" || h.endsWith(".local") || privateIp) t else null
+    }
+}
+
+/**
+ * Client for the optional server. Identity is the device credential, never an id typed by the phone. Every call is
+ * bounded and reports "unreachable" as such; none of them can switch equipment.
+ */
+class DeviceLink(private val transport: Transport, private val token: () -> String?, private val newOpId: () -> String = { UUID.randomUUID().toString() }) {
+    private fun body(r: HttpReply): JSONObject = try { JSONObject(r.body) } catch (e: Exception) { JSONObject() }
+
+    private fun <T> call(method: String, path: String, payload: JSONObject?, parseAlways: Boolean = false, parse: (JSONObject) -> T?): LinkResult<T> {
+        val t = token()
+        if (t.isNullOrEmpty()) return LinkResult(null, -1, "not_linked")
+        val reply = try { transport.call(method, path, t, payload?.toString()) } catch (e: IOException) { return LinkResult(null, 0, "unreachable") }
+        val json = body(reply)
+        val reason = json.text("reason") ?: json.text("error")
+        val value = if (reply.code in 200..299 || parseAlways) try { parse(json) } catch (e: Exception) { null } else null
+        return LinkResult(value, reply.code, if (value == null || reply.code !in 200..299) reason ?: "http_${reply.code}" else null)
+    }
+
+    fun status(): LinkResult<AuthorityState> = call("GET", "/api/device/status", null) { j ->
+        val intent = j.getJSONObject("intent")
+        AuthorityState(j.text("controllerId"), j.getLong("generation"), j.getString("state"),
+            if (j.isNull("heartbeatAgeMs")) null else j.getLong("heartbeatAgeMs"), j.optBoolean("controllerHealthy", false),
+            intent.getString("mode"), intent.getLong("gen"), intent.text("by"),
+            j.text("you"), j.optBoolean("youAreController", false))
+    }
+
+    fun heartbeat(generation: Long): LinkResult<Boolean> = call("POST", "/api/device/heartbeat", JSONObject().put("generation", generation)) { it.optBoolean("ok", false).takeIf { ok -> ok } }
+
+    /** True only when the server says an automatic action is allowed right now. The reason is kept when it is not. */
+    fun authorize(controllerGeneration: Long, intentGen: Long): LinkResult<Boolean> =
+        call("POST", "/api/device/authorize", JSONObject().put("controllerGeneration", controllerGeneration).put("intentGen", intentGen)) { it.optBoolean("allowed", false).takeIf { ok -> ok } }
+
+    /** [expectedGen] is the intent generation the phone last saw; the server refuses a request made against an older instruction. */
+    fun submitIntent(mode: String, expectedGen: Long, opId: String = newOpId()): LinkResult<IntentAck> =
+        call("POST", "/api/device/intent", JSONObject().put("opId", opId).put("mode", mode).put("expectedGen", expectedGen)) { j ->
+            val i = j.getJSONObject("intent"); IntentAck(i.getString("mode"), i.getLong("gen"), j.optBoolean("duplicate", false))
+        }
+
+    fun beginTransfer(to: String): LinkResult<String> = call("POST", "/api/device/transfer/begin", JSONObject().put("to", to)) { it.getString("nonce") }
+    fun acceptTransfer(nonce: String): LinkResult<Long> = call("POST", "/api/device/transfer/accept", JSONObject().put("nonce", nonce)) { it.getLong("generation") }
+    fun cancelTransfer(): LinkResult<Boolean> = call("POST", "/api/device/transfer/cancel", JSONObject()) { it.optBoolean("ok", false).takeIf { ok -> ok } }
+
+    fun aiStatus(): LinkResult<AiStatus> = call("GET", "/api/device/ai/status", null) { j ->
+        AiStatus(j.getBoolean("enabled"), j.getLong("capMicroUsd"), j.getLong("spentMicroUsd"), j.getLong("remainingMicroUsd"),
+            j.text("suspended"))
+    }
+
+    fun aiReports(): LinkResult<List<AiReport>> = call("GET", "/api/device/ai/reports", null) { j ->
+        val a = j.getJSONArray("reports"); (0 until a.length()).mapNotNull { parseReport(a.getJSONObject(it).getJSONObject("report")) }
+    }
+
+    fun aiReport(kind: String, period: String, evidence: Map<String, Any>): LinkResult<AiOutcome> {
+        val ev = JSONObject(); evidence.forEach { (k, v) -> ev.put(k, v) }
+        // A refusal (400/409) carries a status such as over_cap or suspended; it is returned as an outcome, never as success.
+        return call("POST", "/api/device/ai/report", JSONObject().put("kind", kind).put("period", period).put("evidence", ev), parseAlways = true) { j ->
+            AiOutcome(j.getString("status"), j.optJSONObject("report")?.let { parseReport(it) })
+        }
+    }
+
+    companion object {
+        fun parseReport(o: JSONObject): AiReport? {
+            val f = o.optJSONArray("findings") ?: JSONArray()
+            val findings = (0 until f.length()).mapNotNull { i -> f.optJSONObject(i)?.let { it.optString("text") to it.optString("confidence") } }.filter { it.first.isNotBlank() }
+            val summary = o.optString("summary", "")
+            if (summary.isBlank()) return null
+            val used = o.optJSONArray("evidenceUsed")
+            return AiReport("${o.optString("kind")}:${o.optString("period")}", summary, findings, o.optString("generatedAt", ""),
+                if (used == null) emptyList() else (0 until used.length()).map { used.optString(it) })
+        }
+    }
+}

@@ -254,6 +254,13 @@ fun GridControl() {
     val scope = rememberCoroutineScope()
     var intent by remember { mutableStateOf(pk.nisar.solarmaster.service.SimController.intent) }
     val d by pk.nisar.solarmaster.service.SimController.latest.collectAsState()
+    val link by pk.nisar.solarmaster.data.DeviceLinkRepository.state.collectAsState()
+    // With a server link the shared instruction is shown, so every phone agrees on what the owner chose.
+    LaunchedEffect(link.status?.intentGen, link.role) {
+        pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent()?.let { shared ->
+            if (shared != intent) { intent = shared; pk.nisar.solarmaster.service.SimController.intent = shared }
+        }
+    }
     val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
     GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -267,7 +274,10 @@ fun GridControl() {
                 Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else androidx.compose.ui.graphics.Color.Transparent)
                     .clickable {
                         intent = i; pk.nisar.solarmaster.service.SimController.intent = i
-                        scope.launch(kotlinx.coroutines.Dispatchers.IO) { pk.nisar.solarmaster.service.SimController.evaluate(force = true) }
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            pk.nisar.solarmaster.data.DeviceLinkRepository.pushIntent(i)
+                            pk.nisar.solarmaster.service.SimController.evaluate(force = true)
+                        }
                     }, contentAlignment = Alignment.Center) {
                     Text(label, color = if (on) C.onAccent else C.dim, fontSize = T.body, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
                 }
@@ -284,5 +294,15 @@ fun GridControl() {
         d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull()?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
             color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        link.notice?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        if (link.linked) Text(roleText(link.role), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
     }
+}
+
+fun roleText(r: pk.nisar.solarmaster.core.DeviceRole) = when (r) {
+    pk.nisar.solarmaster.core.DeviceRole.CONTROLLER -> "This phone is the controller."
+    pk.nisar.solarmaster.core.DeviceRole.VIEWER -> "This phone is a viewer. Another phone is the controller."
+    pk.nisar.solarmaster.core.DeviceRole.NO_CONTROLLER -> "No phone is the controller right now, so nothing runs automatically."
+    pk.nisar.solarmaster.core.DeviceRole.OFFLINE -> "The server cannot be reached. This phone is not acting as the controller."
+    pk.nisar.solarmaster.core.DeviceRole.UNLINKED -> "Not linked to a server."
 }

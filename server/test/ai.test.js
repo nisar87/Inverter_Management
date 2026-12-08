@@ -473,3 +473,39 @@ test('stale-lock recovery cannot let two contenders both win', () => {
   assert.throws(() => new AiBudget({ file }), /recovery/);
   assert.ok(fs.existsSync(file + '.lock'));                                    // nothing was deleted by the loser
 });
+
+test('enrolled phones can request and read cached reports but cannot touch the cap, suspension or other devices\' routes', async () => {
+  const { Authority } = require('../authority');
+  const authority = new Authority({ file: null });
+  const provider = new Fake(ok());
+  const budget = new AiBudget({ file: null, now: () => Date.UTC(2026, 11, 9, 6) });
+  const advisor = new AiAdvisor({ budget, provider, prices, enabled: true });
+  const { server } = create({ apiKey: 'K', passcodeHash: hashPasscode('abcdef'), authority, ai: { budget, advisor }, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }) }) });
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const a = authority.enroll('phone-A-0001'), b = authority.enroll('phone-B-0002');
+    const call = (tok, method, u, body) => fetch(base + u, { method, headers: tok ? { 'X-Device-Token': tok } : {}, body: body ? JSON.stringify(body) : undefined });
+    assert.strictEqual((await call(null, 'GET', '/api/device/ai/status')).status, 401);
+    assert.strictEqual((await call('0'.repeat(64), 'GET', '/api/device/ai/reports')).status, 401);
+    const first = await call(a.token, 'POST', '/api/device/ai/report', { kind: 'daily', period: '2026-12-08', evidence });
+    assert.strictEqual(first.status, 200);
+    assert.strictEqual((await first.json()).status, 'ok');
+    // A second phone sees the cached report and does not cause a second paid call.
+    const second = await (await call(b.token, 'POST', '/api/device/ai/report', { kind: 'daily', period: '2026-12-08', evidence })).json();
+    assert.strictEqual(second.status, 'cached');
+    assert.strictEqual(provider.calls.length, 1);
+    const list = await (await call(b.token, 'GET', '/api/device/ai/reports')).json();
+    assert.strictEqual(list.reports.length, 1);
+    assert.strictEqual(list.reports[0].key, 'daily:2026-12-08');
+    const status = await (await call(b.token, 'GET', '/api/device/ai/status')).json();
+    assert.strictEqual(status.capMicroUsd, 500000);
+    assert.ok(status.spentMicroUsd > 0);
+    assert.doesNotMatch(JSON.stringify(status), /key|token/i);
+    for (const [m, u] of [['POST', '/api/device/ai/cap'], ['POST', '/api/device/ai/resume'], ['POST', '/api/ai/cap']]) assert.strictEqual((await call(a.token, m, u, { capMicroUsd: 99 })).status, u.startsWith('/api/ai') ? 401 : 404);
+    assert.strictEqual(budget.cap, 500000);
+    assert.strictEqual((await call(a.token, 'POST', '/api/device/ai/report', { kind: 'daily', period: 'bad', evidence })).status, 400);
+    authority.revoke('phone-B-0002');
+    assert.strictEqual((await call(b.token, 'GET', '/api/device/ai/reports')).status, 401);
+  } finally { server.close(); }
+});

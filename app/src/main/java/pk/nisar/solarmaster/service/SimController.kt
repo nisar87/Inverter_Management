@@ -102,20 +102,23 @@ object SimController {
             batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
             reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence
         )
-        val d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = profile.reservePct))
-        record(now, d, snap)
+        // With a server link the shared instruction applies (it never expires); without one, this phone's own choice.
+        val mode = pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent(now) ?: intent
+        val link = pk.nisar.solarmaster.data.DeviceLinkRepository.state.value
+        val d = EnergyDecisionEngine.evaluate(snap, mode, Policy(reservePct = profile.reservePct))
+        record(now, d, snap, mode, link.role.name + if (pk.nisar.solarmaster.data.DeviceLinkRepository.automationAllowed(now)) "+authorized" else "")
         latest.value = d
         return d
     }
 
-    private fun record(now: Long, d: Decision, s: Snapshot) {
-        val key = "${intent.name}|${d.action}|${d.reasons.joinToString(",")}"
+    private fun record(now: Long, d: Decision, s: Snapshot, mode: Intent, role: String) {
+        val key = "${mode.name}|${d.action}|${d.reasons.joinToString(",")}"
         if (key == Store.s("sim_last_key", "") && now - Store.l("sim_last_ms", 0) < 15 * 60_000L) return
         Store.quiet("sim_last_key", key); Store.quiet("sim_last_ms", now)
         val inputs = "solar=${s.solarW?.toInt() ?: "-"}W load=${s.loadW?.toInt() ?: "-"}W reserve=${s.reservePct?.toInt() ?: "-"}% " +
-            "discharge=${s.batteryDischargeW?.toInt() ?: "-"}W need=${s.reserveRequiredPct?.toInt() ?: "-"}% pump=${s.pumpEvidence} shortfall=${s.shortfall} " +
+            "phone=$role discharge=${s.batteryDischargeW?.toInt() ?: "-"}W need=${s.reserveRequiredPct?.toInt() ?: "-"}% pump=${s.pumpEvidence} shortfall=${s.shortfall} " +
             "breaker=${s.breakerClosed ?: "unknown"} inverterAge=${s.inverterAgeSec ?: "-"}s tuyaAge=${s.tuyaAgeSec ?: "-"}s " +
             "meterLeft=${s.remainingHundredths?.let { it / 100.0 } ?: "unknown"}kWh"
-        History.addDecision(DecisionRow(0, now, intent.name, d.action.name, d.reasons.joinToString(","), false, "SIMULATION", inputs))
+        History.addDecision(DecisionRow(0, now, mode.name, d.action.name, d.reasons.joinToString(","), false, "SIMULATION", inputs))
     }
 }
