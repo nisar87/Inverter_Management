@@ -43,9 +43,7 @@ fun AlertsScreen(v: Int) {
     }
 
     Screen("Alerts", "Notifications follow your phone's sound mode") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Inbox", "Outages and errors", "Rules").forEachIndexed { i, t -> Pill(t, if (sub == i) C.batt else C.dim) { sub = i } }
-        }
+        SegmentedTabs(listOf("Inbox", "Outages and errors", "Rules"), sub, 0.dp) { sub = it }
         Spacer(Modifier.height(12.dp))
         when (sub) {
             0 -> {

@@ -154,16 +154,19 @@ fun Page(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** Set by the main screen so every area header shows the gear that opens app settings. */
+val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
+
 /** A sub-screen with its own title and a back button, for steps that open from a tab. */
 @Composable
 fun Screen(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
                 if (subtitle != null) Text(subtitle, color = C.dim, fontSize = T.cap)
             }
-            action?.invoke()
+            if (action != null) action() else LocalOpenSettings.current?.let { GearButton(it) }
         }
         content()
         Spacer(Modifier.height(24.dp))
@@ -278,8 +281,8 @@ fun RingGauge(fraction: Float, color: Color, big: String, small: String, size: I
 
 /** Swipeable tabs under an area title. The tab row scrolls when there are many. */
 @Composable
-fun SegmentedTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)
+fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.unit.Dp = 20.dp, onSelect: (Int) -> Unit) {
+    Row(Modifier.padding(horizontal = edge).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)
         .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         tabs.forEachIndexed { i, t ->
             val on = i == selected
@@ -302,7 +305,7 @@ fun AreaScaffold(title: String, tabs: List<String>, onGear: () -> Unit, startTab
             Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             GearButton(onGear)
         }
-        if (tabs.size > 1) { Spacer(Modifier.height(8.dp)); SegmentedTabs(tabs, pager.currentPage) { scope.launch { pager.animateScrollToPage(it) } } }
+        if (tabs.size > 1) { Spacer(Modifier.height(8.dp)); SegmentedTabs(tabs, pager.currentPage, 20.dp) { scope.launch { pager.animateScrollToPage(it) } } }
         Spacer(Modifier.height(8.dp))
         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { i -> page(i) }
     }

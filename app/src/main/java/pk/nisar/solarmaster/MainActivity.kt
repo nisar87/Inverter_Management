@@ -70,7 +70,8 @@ fun Root() {
                 }
             }
         ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize().background(C.bg)) {
+            CompositionLocalProvider(LocalOpenSettings provides { settingsOpen = true }) {
+            AppBackground(glow = Engine.status.value?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
                 if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
                 else when (tab) {
                     0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { tab = 1 })
@@ -79,6 +80,7 @@ fun Root() {
                     3 -> AlertsScreen(v)
                     else -> ControlScreen(v)
                 }
+            } }
             }
         }
     }

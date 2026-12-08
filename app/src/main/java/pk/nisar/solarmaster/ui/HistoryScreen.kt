@@ -40,11 +40,7 @@ fun HistoryScreen(v: Int) {
     var busy by remember { mutableStateOf(false) }
 
     Screen("Energy", "Daily energy and today's power curve") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("This cycle", "This month", "All saved").forEachIndexed { i, t ->
-                Pill(t, if (range == i) C.batt else C.dim) { range = i }
-            }
-        }
+        SegmentedTabs(listOf("This cycle", "This month", "All saved"), range, 0.dp) { range = it }
         Spacer(Modifier.height(12.dp))
         GCard(Modifier.fillMaxWidth()) {
             Row {

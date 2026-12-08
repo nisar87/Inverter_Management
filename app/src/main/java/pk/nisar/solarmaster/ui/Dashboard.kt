@@ -73,7 +73,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
     val err by Engine.error.collectAsState()
     val st = s
     Screen("Solar Master", if (st != null) "Updated ${st.lastUpdate}" else "Connecting…",
-        action = { Pill("Settings", C.dim, onClick = onSettings) }) {
+        action = { GearButton(onSettings) }) {
         val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
         if (upd is pk.nisar.solarmaster.data.UpdateState.Available || upd is pk.nisar.solarmaster.data.UpdateState.Ready)
             Pill("Update available", C.accent, Modifier.padding(bottom = 12.dp), onClick = onSettings)
