@@ -84,6 +84,10 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
             Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.accent) }
             return@Screen
         }
+        if (st.stale) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
+            Text("No fresh data", color = C.warn, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text("The inverter's WiFi module last reported ${st.updateAgeMin} minutes ago (${st.lastUpdate}). The numbers below are old.", color = C.text, fontSize = 13.sp)
+        }
         if (!st.gridOn) {
             val since = Store.l("grid_changed", 0)
             GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.danger) {

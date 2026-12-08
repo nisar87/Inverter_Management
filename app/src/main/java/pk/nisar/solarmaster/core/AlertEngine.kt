@@ -22,7 +22,8 @@ object AlertEngine {
         Rule("temp", "Inverter temperature high", "Inverter is running hot", true, 65f, "°C"),
         Rule("fault", "Inverter fault or error", "Any error reported by the inverter", true),
         Rule("offline", "Device offline", "No fresh data from the WiFi module", true, 15f, "min"),
-        Rule("pv_volt", "Solar voltage near limit", "Panel voltage reached the top of the inverter's working range (120 to 450 V; 500 V is the absolute maximum)", true, 450f, "V"),
+        Rule("pv_volt", "Solar voltage high", "Panel voltage is close to the 500 V absolute maximum of the inverter (working range 120 to 450 V)", true, 485f, "V"),
+        Rule("pv_volt_crit", "Solar voltage critical", "Panel voltage is within a few volts of the 500 V absolute maximum", true, 495f, "V"),
         Rule("batt_over", "Battery over-voltage", "Battery voltage above the bulk charging level", true, 29.8f, "V", 2),
         Rule("grid_hi", "Grid voltage too high", "Grid voltage above a safe level", true, 265f, "V", 2),
         Rule("grid_lo", "Grid voltage too low", "Grid voltage below a useful level", true, 180f, "V", 2),
@@ -129,7 +130,12 @@ object AlertEngine {
                 "Last update was ${s.updateAgeMin} minutes ago (${s.lastUpdate}). Check the WiFi module and the inverter.")
 
         if (edge("pv_volt", s.pvVolt >= thr("pv_volt")) > 0)
-            fire(ctx, "pv_volt", "Solar voltage high: ${s.pvVolt.toInt()} V", "This is close to the inverter's maximum input voltage.")
+            fire(ctx, "pv_volt", "Solar voltage high: ${s.pvVolt.toInt()} V", "The inverter's absolute maximum is 500 V and panel voltage rises in cold weather. Ask the installer to check the string's open-circuit voltage.")
+
+        if (edge("pv_volt_crit", s.pvVolt >= thr("pv_volt_crit")) > 0)
+            fire(ctx, "pv_volt_crit", "Solar voltage CRITICAL: ${s.pvVolt.toInt()} V", "Within a few volts of the 500 V limit. Above it the inverter can be damaged. If this repeats, one panel should come out of the string.")
+
+        PvMax.record(s.pvVolt)
 
         if (edge("pv_power", s.pvWatt >= thr("pv_power")) > 0)
             fire(ctx, "pv_power", "Solar power high: ${s.pvWatt.toInt()} W", "Solar input is close to the inverter's limit.")

@@ -24,10 +24,22 @@ object Engine {
     val error = MutableStateFlow<String?>(null)
     @Volatile var serviceRunning = false
     private val mutex = Mutex()
+    private val statusMutex = Mutex()
+    @Volatile private var lastPoll = 0L
 
+    /** One check at a time. A second caller that arrives within 20 seconds gets the result just fetched. */
     suspend fun pollStatus(ctx: Context): Status? = withContext(Dispatchers.IO) {
         if (Store.apiKey.isEmpty()) return@withContext null
-        try {
+        statusMutex.withLock {
+            val cached = status.value
+            if (cached != null && System.currentTimeMillis() - lastPoll < 20_000L) return@withLock cached
+            lastPoll = System.currentTimeMillis()
+            pollOnce(ctx)
+        }
+    }
+
+    private suspend fun pollOnce(ctx: Context): Status? {
+        return try {
             val s = SolarApi.status()
             status.value = s
             error.value = null

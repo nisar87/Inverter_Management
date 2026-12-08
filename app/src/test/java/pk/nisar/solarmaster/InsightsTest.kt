@@ -47,3 +47,29 @@ class InsightsTest {
         assertNotNull(t)
     }
 }
+
+class PvMaxAndGapTest {
+    @org.junit.Test fun dailyMaximumKeepsTheHighest() {
+        var log = pk.nisar.solarmaster.core.PvMax.update("", "2026-12-08", 338.7)
+        log = pk.nisar.solarmaster.core.PvMax.update(log, "2026-12-08", 474.2)
+        log = pk.nisar.solarmaster.core.PvMax.update(log, "2026-12-08", 455.6)
+        log = pk.nisar.solarmaster.core.PvMax.update(log, "2026-12-09", 300.0)
+        val p = pk.nisar.solarmaster.core.PvMax.parse(log)
+        org.junit.Assert.assertEquals(2, p.size)
+        org.junit.Assert.assertEquals(300.0, p[0].second, 0.01)
+        org.junit.Assert.assertEquals(474.2, p[1].second, 0.01)
+        org.junit.Assert.assertEquals("2026-12-08", pk.nisar.solarmaster.core.PvMax.best(p)!!.first)
+    }
+
+    @org.junit.Test fun logIsLimited() {
+        var log = ""
+        for (i in 1..130) log = pk.nisar.solarmaster.core.PvMax.update(log, "d$i", 100.0)
+        org.junit.Assert.assertEquals(120, pk.nisar.solarmaster.core.PvMax.parse(log).size)
+    }
+
+    @org.junit.Test fun longestGap() {
+        val m = 60_000L
+        org.junit.Assert.assertNull(pk.nisar.solarmaster.core.CallGaps.longestMinutes(listOf(5L)))
+        org.junit.Assert.assertEquals(7L, pk.nisar.solarmaster.core.CallGaps.longestMinutes(listOf(0, m, 8 * m, 9 * m)))
+    }
+}

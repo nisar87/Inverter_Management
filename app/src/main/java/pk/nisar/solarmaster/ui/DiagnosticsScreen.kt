@@ -27,6 +27,18 @@ fun DiagnosticsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Live monitoring service", if (Engine.serviceRunning) "Running" else "Not running")
             RowItem("Requests in the last minute", "${SolarApi.requestsLastMinute} of ${SolarApi.MAX_PER_MIN}")
             RowItem("Safety pause", if (System.currentTimeMillis() < paused) "Until ${hms(paused)}" else "None")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            val free = pm.isIgnoringBatteryOptimizations(ctx.packageName)
+            RowItem("Battery restriction", if (free) "Unrestricted" else "Restricted",
+                if (free) "Android will not pause the checks" else "Tap to ask Android to let the app run unrestricted. Checks may be late while the phone sleeps.") {
+                if (!free) try {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:${ctx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) { }
+            }
+            val gap = pk.nisar.solarmaster.core.CallGaps.longestMinutes(SolarApi.recentCalls().filter { it.what.contains("status.php") }.map { it.time })
+            RowItem("Longest gap between status checks", gap?.let { "$it min" } ?: "-", "Of the last calls listed below. Should stay near 1 minute.")
             RowItem("Last usage sync", hms(Store.l("last_usage_sync", 0)))
             RowItem("Last fault sync", hms(Store.l("last_fault_sync", 0)))
             RowItem("Last settings sync", hms(Store.l("last_settings_sync", 0)))

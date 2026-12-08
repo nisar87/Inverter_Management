@@ -29,7 +29,7 @@ class StatusWidget : AppWidgetProvider() {
 
         fun lines(s: Status?): List<String> = if (s == null) listOf("Solar Master", "Waiting for data", "", "")
         else listOf(
-            if (s.gridOn) "Grid ON  ${s.acVolt.toInt()} V" else "Grid OFF",
+            (if (s.stale) "No fresh data · " else "") + if (s.gridOn) "Grid ON  ${s.acVolt.toInt()} V" else "Grid OFF",
             "Battery ${s.battPct.toInt()}%  ${s.battVolt} V",
             "Load ${s.loadW.toInt()} W   Solar ${s.pvWatt.toInt()} W",
             "Updated " + SimpleDateFormat("HH:mm", Locale.US).format(Date(s.fetchedAt))

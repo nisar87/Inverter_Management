@@ -32,6 +32,11 @@ fun InsightsCard() {
         Insights.solarPerformancePct(todayPv, past.takeLast(30).map { it.pv })?.let {
             RowItem("Solar today vs best recent day", "${it.toInt()}%", "%.1f units today".format(todayPv))
         }
+        val pvEver = Store.f("pv_max_ever", 0f)
+        if (pvEver > 0f) {
+            val today = pk.nisar.solarmaster.core.PvMax.parse(Store.s("pv_max_log", "")).firstOrNull { it.first == LocalDate.now().toString() }?.second
+            RowItem("Highest panel voltage ever seen", "${pvEver.toInt()} V", "on ${Store.s("pv_max_ever_date", "")}; today ${today?.toInt() ?: "-"} V; limit 500 V")
+        }
         val rt = Insights.roundTrip(past.takeLast(30))
         RowItem("Battery health (energy returned)", rt?.let { "${(it * 100).toInt()}%" } ?: "-", Insights.roundTripLabel(rt))
         val st = Insights.outageStats(Insights.decodeOutages(Store.s("outages", "")), System.currentTimeMillis() - 30 * 86_400_000L)

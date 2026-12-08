@@ -107,6 +107,9 @@ object SolarApi {
 
     fun status(): Status {
         val d = get("status.php").getJSONObject("data")
+        // A reply without the battery or load figures is not usable; a missing field must never be read as 0.
+        for (k in listOf("Batt_Volt", "Output_Load_W")) if (d.str(k).isBlank())
+            throw ApiException(200, "The provider's reply is incomplete ($k is missing)")
         val temps = nums(d.str("Inv_Temp"))
         val upd = d.str("Last_Update")
         return Status(
@@ -125,7 +128,8 @@ object SolarApi {
             mode = d.str("In_Mode", "Inv_Mode"), error = d.str("Dev_Error"),
             chargeMode = d.str("Batt_Charg_Mode"),
             lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
-            fetchedAt = System.currentTimeMillis()
+            fetchedAt = System.currentTimeMillis(),
+            acKnown = d.str("AC_Volt").isNotBlank()
         )
     }
 

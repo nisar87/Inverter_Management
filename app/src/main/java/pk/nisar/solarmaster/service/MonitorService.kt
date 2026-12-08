@@ -40,9 +40,15 @@ class MonitorService : Service() {
             scope.launch {
                 while (isActive) {
                     if (!Store.liveEnabled) { stopSelf(); break }
-                    val s = Engine.pollStatus(this@MonitorService)
-                    Engine.syncUsage(this@MonitorService)
-                    update(build(s ?: Engine.status.value, if (s == null) Engine.error.value else null))
+                    // Keep the CPU awake for the length of one check so Android does not suspend it half-way.
+                    val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                    val wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "solarmaster:check")
+                    try {
+                        wl.acquire(90_000L)
+                        val s = Engine.pollStatus(this@MonitorService)
+                        Engine.syncUsage(this@MonitorService)
+                        update(build(s ?: Engine.status.value, if (s == null) Engine.error.value else null))
+                    } finally { if (wl.isHeld) wl.release() }
                     delay(Store.pollSec * 1000L)
                 }
             }
