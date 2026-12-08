@@ -1,0 +1,77 @@
+package pk.nisar.solarmaster.core
+
+enum class Intent { AUTO, KEEP_ON, KEEP_OFF }
+enum class Commissioning { MANUAL_ONLY, SIMULATION, AUTO_ENABLED }
+enum class Action { HOLD, REQUEST_ON, REQUEST_OFF, ALERT_ONLY }
+
+data class Snapshot(
+    val inverterAgeSec: Long?, val tuyaAgeSec: Long?,
+    val breakerClosed: Boolean?,                 // reported position, null = unknown
+    val solarW: Double?, val loadW: Double?,
+    val reservePct: Double?,                     // estimated usable reserve, null = unknown
+    val externalLoadW: Double?,                  // grid-only load such as the pump, null = unknown
+    val remainingHundredths: Long?, val baselineKnown: Boolean,
+    val faultOrTrip: Boolean, val prepaidLow: Boolean,
+    val solarSustainedMin: Int,                  // minutes the current solar band has held
+    val minutesSinceSwitch: Int?, val transitionsLastHour: Int,
+    val commissioning: Commissioning
+)
+
+data class Policy(
+    val solarOffW: Double = 500.0, val solarOnW: Double = 400.0, val dwellMin: Int = 10,
+    val maxTransitionsPerHour: Int = 2, val maxDataAgeSec: Long = 180,
+    val reservePct: Double = 45.0, val heavyExternalW: Double = 1500.0
+)
+
+data class Decision(val action: Action, val reasons: List<String>, val actuate: Boolean)
+
+/**
+ * Pure policy: no network, no storage. Order: safety and data first, then the owner's intent (which is never cancelled
+ * by sunshine, a pump stopping or the date), then heavy-load protection, then the meter budget, then battery, then cost.
+ * "Hold" is always a valid answer. The command door runs its own checks again before anything is sent.
+ */
+object EnergyDecisionEngine {
+    fun evaluate(s: Snapshot, intent: Intent, p: Policy = Policy()): Decision {
+        fun d(a: Action, vararg r: String) = Decision(a, r.toList(), a != Action.HOLD && a != Action.ALERT_ONLY && s.commissioning == Commissioning.AUTO_ENABLED)
+
+        if (s.faultOrTrip) return d(Action.ALERT_ONLY, "BREAKER_FAULT")                    // never reclose after a trip
+        if (s.prepaidLow) return d(Action.ALERT_ONLY, "PREPAID_LOW")
+        val breakerFresh = s.tuyaAgeSec != null && s.tuyaAgeSec <= p.maxDataAgeSec && s.breakerClosed != null
+        if (!breakerFresh) return d(Action.HOLD, "BREAKER_STATE_UNKNOWN")
+        val closed = s.breakerClosed == true
+        val budgetOk = MeterLedger.reconnectAllowed(s.remainingHundredths, s.baselineKnown)
+        val heavy = s.externalLoadW == null || s.externalLoadW >= p.heavyExternalW
+
+        when (intent) {
+            Intent.KEEP_ON -> return if (closed) d(Action.HOLD, "MANUAL_ON")
+                else if (!budgetOk) d(Action.ALERT_ONLY, "MANUAL_ON", "METER_LOCKED")
+                else d(Action.REQUEST_ON, "MANUAL_ON")
+            Intent.KEEP_OFF -> return if (!closed) d(Action.HOLD, "MANUAL_OFF")
+                else if (heavy) d(Action.ALERT_ONLY, "MANUAL_OFF", if (s.externalLoadW == null) "EXTERNAL_LOAD_UNKNOWN" else "HEAVY_LOAD_ACTIVE")
+                else d(Action.REQUEST_OFF, "MANUAL_OFF")
+            Intent.AUTO -> Unit
+        }
+
+        // Automatic control needs fresh inverter data and a full set of numbers.
+        val fresh = s.inverterAgeSec != null && s.inverterAgeSec <= p.maxDataAgeSec
+        if (!fresh || s.solarW == null || s.loadW == null || s.reservePct == null) return d(Action.HOLD, "DATA_STALE")
+        if (s.minutesSinceSwitch != null && s.minutesSinceSwitch < p.dwellMin) return d(Action.HOLD, "DWELL")
+        if (s.transitionsLastHour >= p.maxTransitionsPerHour) return d(Action.HOLD, "TRANSITION_LIMIT")
+
+        if (closed) {
+            // Grid is on. Candidate OFF only on a stable surplus with a safe reserve and no grid-only load.
+            val surplus = s.solarW >= p.solarOffW && s.solarW >= s.loadW
+            if (!surplus) return d(Action.HOLD, "SOLAR_NOT_SUFFICIENT")
+            if (heavy) return d(Action.HOLD, if (s.externalLoadW == null) "EXTERNAL_LOAD_UNKNOWN" else "HEAVY_LOAD_ACTIVE")
+            if (s.reservePct < p.reservePct) return d(Action.HOLD, "RESERVE_LOW")
+            if (s.solarSustainedMin < p.dwellMin) return d(Action.HOLD, "WAITING_FOR_STABLE_SUN")
+            return d(Action.REQUEST_OFF, "SOLAR_SUFFICIENT")
+        } else {
+            // Grid is off. Candidate ON on low sun or a low reserve; the meter must allow it.
+            val need = s.solarW <= p.solarOnW || s.reservePct < p.reservePct
+            if (!need) return d(Action.HOLD, "SOLAR_IN_BAND")
+            if (!budgetOk) return d(Action.ALERT_ONLY, "METER_LOCKED")
+            return d(Action.REQUEST_ON, if (s.reservePct < p.reservePct) "RESERVE_NEEDED" else "LOW_SOLAR")
+        }
+    }
+}
