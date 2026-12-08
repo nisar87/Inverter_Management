@@ -1,6 +1,13 @@
 package pk.nisar.solarmaster.core
 
 import pk.nisar.solarmaster.data.SolarApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import pk.nisar.solarmaster.data.Setting
+import pk.nisar.solarmaster.data.db.History
+import pk.nisar.solarmaster.data.db.InverterOperation
 import pk.nisar.solarmaster.data.Status
 import pk.nisar.solarmaster.data.Store
 
@@ -16,7 +23,8 @@ data class Cmd(val id: Long, val time: Long, val source: Source, val key: String
  */
 object Commands {
     private const val SEP = '\u001f'
-    private const val KEEP = 200
+    private val active = Mutex()
+    private var recovered = false
     /** Automatic changes need data that is both fresh from the provider and fetched recently by this app. */
     const val MAX_FETCH_AGE_MS = 10 * 60_000L
 
@@ -61,62 +69,63 @@ object Commands {
 
     fun parse(log: String): List<Cmd> = log.lines().mapNotNull { if (it.isBlank()) null else decode(it) }
 
-    /** Marks the newest accepted entry for [key] as confirmed or unconfirmed. */
-    fun withResult(log: List<Cmd>, key: String, confirmed: Boolean): List<Cmd> {
-        val i = log.indexOfFirst { it.key == key && it.state == CmdState.ACCEPTED }
-        if (i < 0) return log
-        return log.toMutableList().also { it[i] = it[i].copy(state = if (confirmed) CmdState.CONFIRMED else CmdState.UNCONFIRMED) }
-    }
-
-    fun all(): List<Cmd> = parse(Store.s("cmd_journal", ""))
-    private fun save(l: List<Cmd>) = Store.quiet("cmd_journal", l.take(KEEP).joinToString("\n") { encode(it) })
-
-    /** After a crash, an entry still marked REQUESTED means the app does not know whether the inverter got it. */
-    @Synchronized fun reconcileAfterRestart() {
-        if (!Store.ready) return
-        val l = all()
-        val pending = setOf(CmdState.REQUESTED, CmdState.ACCEPTED)
-        if (l.none { it.state in pending }) return
-        save(l.map { if (it.state in pending) it.copy(state = CmdState.UNCONFIRMED, note = "App stopped before confirmation") else it })
-    }
-
-    /** Records, sends and records the answer. Throws what the provider threw. Never retries. */
-    @Synchronized fun send(source: Source, key: String, from: String, to: String, status: Status?, options: List<String> = emptyList()): String {
-        val now = System.currentTimeMillis()
-        val age = status?.updateAgeMin ?: -1
-        val id = now
-        val st = status ?: pk.nisar.solarmaster.service.Engine.status.value
-        val block = gate(source, st, now, key, to, options, if (Store.ready) SystemProfile.current() else null)
-            ?: if (options.isEmpty()) "No verified setting options are available" else null
-        if (block != null) {
-            save(listOf(Cmd(id, now, source, key, from, to, age, CmdState.BLOCKED, block)) + all())
-            throw pk.nisar.solarmaster.data.ApiException(-3, "Not sent: $block")
+    @Synchronized private fun journal(): pk.nisar.solarmaster.data.db.OperationDao {
+        val dao = History.meterDatabase()?.operations() ?: error("Command history unavailable")
+        if (!recovered) {
+            dao.recover()
+            recovered = true
         }
-        save(listOf(Cmd(id, now, source, key, from, to, age, CmdState.REQUESTED, "")) + all())
+        return dao
+    }
+
+    fun all(): List<Cmd> {
+        val recent = journal().recent().map {
+            Cmd(it.id,it.time,Source.valueOf(it.source),it.setting,it.oldValue,it.requested,it.dataAge,CmdState.valueOf(it.state),it.note)
+        }
+        val legacy = parse(Store.s("cmd_journal","")).map {
+            if (it.state in setOf(CmdState.REQUESTED,CmdState.ACCEPTED))
+                it.copy(state=CmdState.UNCONFIRMED,note="Earlier session ended before confirmation") else it
+        }
+        return (recent+legacy).take(200)
+    }
+
+    data class Receipt(val settings: List<Setting>, val confirmed: Boolean)
+
+    /** Refuse concurrent requests. Never queue a previously authorized write behind a newer observation. */
+    suspend fun execute(source: Source, key: String, from: String, to: String, generation: String): Receipt = withContext(Dispatchers.IO) {
+        check(active.tryLock()) { "Another change is awaiting confirmation." }
         try {
-            val msg = SolarApi.setSetting(key, to)
-            save(all().map { if (it.id == id) it.copy(state = CmdState.ACCEPTED, note = msg) else it })
-            return msg
-        } catch (e: Exception) {
-            // A transport failure can happen after the device accepted a POST. Never replay blindly.
-            save(all().map { if (it.id == id) it.copy(state = CmdState.UNCONFIRMED, note = "Write outcome unknown; verify the actual setting") else it })
-            throw e
+            val dao = journal()
+            check(!source.auto && Store.secureOk && generation.isNotBlank() && generation == Store.loadGeneration()) {
+                "Manual review of the current inverter is required."
+            }
+            val observed = SolarApi.settings(generation).singleOrNull { it.key == key }
+            val status = SolarApi.status(generation)
+            val now = System.currentTimeMillis()
+            val block = when {
+                observed == null || observed.value != from -> "The inverter setting changed. Refresh and review."
+                to !in observed.options -> "The requested value is unavailable."
+                else -> gate(source,status,now,key,to,observed.options,SystemProfile.current())
+            }
+            val id = dao.reserve(InverterOperation(generation=generation,time=now,source=source.name,setting=key,
+                oldValue=from,requested=to,dataAge=status.updateAgeMin,state=if (block==null) "REQUESTED" else "BLOCKED",note=block.orEmpty()))
+            check(block==null) { block.orEmpty() }
+            var phase = "REQUESTED"
+            try {
+                SolarApi.setSetting(key,to,generation)
+                check(dao.transition(id,phase,"ACCEPTED","") == 1)
+                phase = "ACCEPTED"
+                delay(4000)
+                val settings = SolarApi.settings(generation)
+                val confirmed = generation == Store.loadGeneration() && settings.singleOrNull { it.key==key }?.value == to
+                check(dao.transition(id,phase,if (confirmed) "CONFIRMED" else "UNCONFIRMED","") == 1)
+                Receipt(settings,confirmed)
+            } catch (e: Exception) {
+                dao.transition(id,phase,"UNCONFIRMED","Outcome uncertain. Check the inverter before any further change.")
+                throw e
+            }
+        } finally {
+            active.unlock()
         }
     }
-
-    /**
-     * Reads the setting back up to [attempts] times, waiting [waitMs] before each, and returns what the inverter shows (or null).
-     * At most three requests per change, so the provider's limit is never at risk.
-     */
-    suspend fun readBack(key: String, expected: String, attempts: Int = 3, waitMs: Long = 4000): String? {
-        var shown: String? = null
-        for (i in 1..attempts.coerceIn(1, 3)) {
-            kotlinx.coroutines.delay(waitMs)
-            shown = try { SolarApi.settings().firstOrNull { it.key == key }?.value } catch (e: Exception) { null }
-            if (shown == expected) break
-        }
-        return shown
-    }
-
-    @Synchronized fun result(key: String, confirmed: Boolean) { if (Store.ready) save(withResult(all(), key, confirmed)) }
 }

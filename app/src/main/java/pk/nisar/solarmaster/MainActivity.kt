@@ -25,7 +25,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
-        pk.nisar.solarmaster.core.Commands.reconcileAfterRestart()
         val demo = intent?.getBooleanExtra("demo", false) == true
         if (demo) Demo.enter()
         val dark = if (intent?.hasExtra("dark") == true) intent.getBooleanExtra("dark", true) else null

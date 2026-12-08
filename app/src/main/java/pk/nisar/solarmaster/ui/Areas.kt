@@ -66,10 +66,17 @@ fun intentText(i: String) = when (i) { "KEEP_ON" -> "Keep ON"; "KEEP_OFF" -> "Ke
 /** Every inverter setting change, with who asked for it and whether the inverter confirmed it. */
 @Composable
 fun ChangesScreen(v: Int) {
-    val journal = remember(v) { Commands.all() }
+    var journal by remember { mutableStateOf<List<pk.nisar.solarmaster.core.Cmd>>(emptyList()) }
+    var unavailable by remember { mutableStateOf(false) }
+    LaunchedEffect(v) {
+        val result = withContext(Dispatchers.IO) { runCatching { Commands.all() } }
+        unavailable = result.isFailure
+        journal = result.getOrDefault(emptyList())
+    }
     val old = remember(v) { ChangeLog.all() }
     Screen("Changes", null) {
-        if (journal.isEmpty() && old.isEmpty()) EmptyState(Ic.Wrench, "No changes yet.")
+        if (unavailable) Text("Command history unavailable",color=C.warn)
+        else if (journal.isEmpty() && old.isEmpty()) EmptyState(Ic.Wrench, "No changes yet.")
         journal.take(60).forEach { c ->
             GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                 Row {

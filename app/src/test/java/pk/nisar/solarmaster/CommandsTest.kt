@@ -66,10 +66,22 @@ class CommandsTest {
         assertNull(Commands.decode("junk"))
     }
 
-    @Test fun resultMarksOnlyTheNewestAcceptedEntry() {
-        val l = listOf(Cmd(2, 2, Source.MANUAL, "k", "1", "2", 0, CmdState.ACCEPTED, ""), Cmd(1, 1, Source.MANUAL, "k", "0", "1", 0, CmdState.ACCEPTED, ""))
-        val r = Commands.withResult(l, "k", true)
-        assertEquals(CmdState.CONFIRMED, r[0].state); assertEquals(CmdState.ACCEPTED, r[1].state)
-        assertEquals(l, Commands.withResult(l, "other", true))
+    @Test fun confirmationUsesOperationIdAndExpectedPhaseAcrossRestart() {
+        java.sql.DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            val st = db.createStatement()
+            st.execute(pk.nisar.solarmaster.data.db.HistoryMigrations.V6_V7)
+            val sql = "INSERT INTO inverter_operation(generation,time,source,setting,oldValue,requested,dataAge,state,note) VALUES('sample',1,'MANUAL','same','a','b',0,'ACCEPTED','')"
+            st.execute(sql)
+            st.execute(sql)
+            fun confirm(id: Long) = db.prepareStatement(pk.nisar.solarmaster.data.db.OPERATION_TRANSITION).use {
+                it.setString(1,"CONFIRMED"); it.setString(2,""); it.setLong(3,id); it.setString(4,"ACCEPTED")
+                it.executeUpdate()
+            }
+            assertEquals(1,confirm(1))
+            assertEquals(0,confirm(1))
+            assertEquals(1,st.executeUpdate(pk.nisar.solarmaster.data.db.OPERATION_RECOVERY))
+            assertEquals(0,confirm(2))
+            assertEquals(0,st.executeUpdate(pk.nisar.solarmaster.data.db.OPERATION_RECOVERY))
+        }
     }
 }

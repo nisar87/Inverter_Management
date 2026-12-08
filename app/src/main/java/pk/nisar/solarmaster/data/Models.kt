@@ -51,7 +51,7 @@ data class Fault(val date: String, val start: String, val end: String, val text:
     val isGridFail: Boolean get() = text.contains("Grid Line Fail", true)
 }
 
-data class Setting(val key: String, val label: String, val value: String, val options: List<String>)
+data class Setting(val key: String, val label: String, val value: String, val options: List<String>, val generation: String = "")
 
 data class ChartPoint(val time: String, val loadW: Float, val pvW: Float, val battV: Float, val acVolt: Float)
 

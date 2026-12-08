@@ -30,6 +30,8 @@ object SolarApi {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    private val writeClient = client.newBuilder().retryOnConnectionFailure(false)
+        .followRedirects(false).followSslRedirects(false).build()
     private val stamps = ArrayDeque<Long>()
     private val callLog = ArrayDeque<ApiCall>()
 
@@ -67,8 +69,12 @@ object SolarApi {
         if (Store.ready) Store.quiet("api_stamps", RateWindow.encode(stamps.toList()))
     }
 
-    private fun exec(req: Request.Builder): JSONObject {
-        val key = Store.apiKey
+    private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {
+        val key = synchronized(Store) {
+            if (expectedGeneration != null && Store.loadGeneration() != expectedGeneration)
+                throw ApiException(-3,"Inverter configuration changed")
+            Store.apiKey
+        }
         if (key.isEmpty()) throw ApiException(401, "API key is not set")
         permit()
         val built = req.header("X-API-KEY", key).header("Accept", "application/json").build()
@@ -87,7 +93,8 @@ object SolarApi {
     }
 
     private fun run(built: Request): JSONObject {
-        client.newCall(built).execute().use { r ->
+        val transport = if (built.method == "POST") writeClient else client
+        transport.newCall(built).execute().use { r ->
             val body = r.body?.string() ?: ""
             if (r.code == 403) {
                 Store.quiet("paused_until", System.currentTimeMillis() + 65 * 60_000L)
@@ -102,7 +109,7 @@ object SolarApi {
         }
     }
 
-    private fun get(path: String) = exec(Request.Builder().url(BASE + path).get())
+    private fun get(path: String, generation: String? = null) = exec(Request.Builder().url(BASE + path).get(),generation)
 
     private val numRe = Regex("-?\\d+(\\.\\d+)?")
     fun num(s: String?): Double = s?.let { numRe.find(it)?.value?.toDoubleOrNull() } ?: 0.0
@@ -113,8 +120,8 @@ object SolarApi {
         return ""
     }
 
-    fun status(): Status {
-        val d = get("status.php").getJSONObject("data")
+    fun status(generation: String? = null): Status {
+        val d = get("status.php",generation).getJSONObject("data")
         // A reply without the battery or load figures is not usable; a missing field must never be read as 0.
         val observation = pk.nisar.solarmaster.core.VendorObservation
         val measuredV = observation.volts(d.str("Batt_Volt"))
@@ -199,19 +206,25 @@ object SolarApi {
         }
     }
 
-    fun settings(): List<Setting> {
-        val a = get("isetting.php").optJSONArray("data") ?: JSONArray()
+    fun settings(generation: String = Store.loadGeneration()): List<Setting> {
+        val a = get("isetting.php",generation).optJSONArray("data") ?: JSONArray()
         return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
             val opts = o.optJSONArray("options") ?: JSONArray()
             Setting(o.optString("key"), o.optString("label"), o.optString("value"),
-                (0 until opts.length()).map { opts.optString(it) })
+                (0 until opts.length()).map { opts.optString(it) },generation)
         }
     }
 
     /** Sends one setting to the inverter. Returns the server message; throws when the inverter rejects it. */
-    fun setSetting(key: String, value: String): String {
+    internal fun setSetting(key: String, value: String, generation: String): String {
         val body = FormBody.Builder().add("key", key).add("value", value).build()
-        val o = exec(Request.Builder().url(BASE + "isetting.php").post(body))
+        val singleUse = object : okhttp3.RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun isOneShot() = true
+            override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+        }
+        val o = exec(Request.Builder().url(BASE + "isetting.php").post(singleUse),generation)
         val notice = o.str("dev_notice", "Dev_Notice")
         if (notice.isNotBlank() && notice != "null") throw ApiException(200, notice)
         val msg = o.optString("message", "Done")

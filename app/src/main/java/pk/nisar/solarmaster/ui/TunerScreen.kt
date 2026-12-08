@@ -66,17 +66,13 @@ fun TunerScreen(v: Int, onBack: () -> Unit) {
                                         scope.launch {
                                             msg = try {
                                                 withContext(Dispatchers.IO) {
-                                                    val now = SolarApi.settings().firstOrNull { it.key == d.key }
-                                                    if (now == null || now.value != d.to) "${d.label} is now ${now?.value ?: "unknown"}, so it was not changed."
-                                                    else {
-                                                        pk.nisar.solarmaster.core.Commands.send(pk.nisar.solarmaster.core.Source.RESTORE, d.key, d.to, d.from, null, now.options)
-                                                        val shown = pk.nisar.solarmaster.core.Commands.readBack(d.key, d.from)
-                                                        pk.nisar.solarmaster.core.Commands.result(d.key, shown == d.from)
-                                                        ChangeLog.add(Change(System.currentTimeMillis(), d.key, "${d.label} (undo)", d.to, d.from, shown == d.from))
-                                                        if (shown == d.from) "${d.label} is back to ${d.from}." else "Sent, but the inverter shows ${shown ?: "nothing"}."
-                                                    }
+                                                    val receipt = pk.nisar.solarmaster.core.Commands.execute(pk.nisar.solarmaster.core.Source.RESTORE,
+                                                        d.key,d.to,d.from,Store.loadGeneration())
+                                                    ChangeLog.add(Change(System.currentTimeMillis(), d.key, "${d.label} (undo)", d.to, d.from, receipt.confirmed))
+                                                    if (receipt.confirmed) "${d.label} is back to ${d.from}." else "The inverter has not confirmed the change."
+
                                                 }
-                                            } catch (e: Exception) { "Not changed: ${e.message}" }
+                                            } catch (e: Exception) { "Change unconfirmed. ${e.message.orEmpty()}" }
                                             tick++
                                         }
                                     }
