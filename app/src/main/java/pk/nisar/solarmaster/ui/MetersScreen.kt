@@ -73,6 +73,7 @@ fun MetersScreen(v: Int) {
                         Text("Projected ${fc.projected.f0()} by ${MeterEngine.fmt(next)}", color = if (fc.projected >= limit) C.warn else C.dim, fontSize = 13.sp)
                         if (fc.crossDate != null && u < limit)
                             Text("Crosses limit around ${MeterEngine.fmt(fc.crossDate)}", color = C.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (u < limit) Text("Budget: ${MeterEngine.budget(m).f1()} units a day to stay under the limit", color = C.dim, fontSize = 12.sp)
                         if (u >= limit) Text("Limit crossed", color = C.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -111,6 +112,7 @@ fun MetersScreen(v: Int) {
             KeyboardType.Decimal, onDismiss = { adjust = null }) { txt ->
             txt.toFloatOrNull()?.let { real ->
                 val base = MeterEngine.units(m) - MeterEngine.adjust(m)
+                MeterEngine.logReading(m, real.toDouble())
                 MeterEngine.setAdjust(m, (real - base).toFloat())
             }
             adjust = null

@@ -94,6 +94,25 @@ object MeterEngine {
         return d
     }
 
+    /** Daily units that keep meter [m] under the limit until the next reading. */
+    fun budget(m: Int): Double {
+        val today = LocalDate.now()
+        val days = java.time.temporal.ChronoUnit.DAYS.between(today, nextReading(today)).toInt().coerceAtLeast(1)
+        return MeterMath.dailyBudget(Store.limit.toDouble(), units(m), days)
+    }
+
+    /** Adds the real reading to the log and tunes the pump estimate from the gap to what the app counted. */
+    fun logReading(m: Int, real: Double) {
+        val counted = units(m) - adjust(m)
+        val days = java.time.temporal.ChronoUnit.DAYS.between(cycleStart(), LocalDate.now()).toInt().coerceAtLeast(1)
+        val log = Store.s("reading_log", "")
+        val line = "${LocalDate.now()}|$m|%.1f|%.1f".format(Locale.ENGLISH, counted, real)
+        Store.set("reading_log", (listOf(line) + log.lines().filter { it.isNotBlank() }).take(24).joinToString("\n"))
+        if (days >= 7) Store.set("pump_month", MeterMath.calibratedPump(Store.pumpPerMonth.toDouble(), counted, real, days).toFloat())
+    }
+
+    fun readingLog(): List<List<String>> = Store.s("reading_log", "").lines().filter { it.isNotBlank() }.map { it.split("|") }
+
     fun markReadToday() { Store.set("reading_override", LocalDate.now().toEpochDay()) }
 
     private fun adjKey(m: Int, cs: LocalDate) = "adjust_${m}_$cs"
@@ -190,7 +209,7 @@ object MeterEngine {
         if (AlertEngine.enabled("m_total")) {
             val k = "$cs|total"
             val proj = forecast(0).projected + forecast(1).projected
-            if (proj > 2 * limit && k !in fired) {
+            if (MeterMath.totalOnCourse(forecast(0).projected, forecast(1).projected, limit.toDouble()) && k !in fired) {
                 fired.add(k); changed = true
                 Notifier.show(ctx, 65, Notifier.CH_METER, "m_total", "Both meters will pass the limit",
                     "Together the meters are on course for about %.0f units this cycle, but only %d are allowed. Switching meters cannot fix this; only less grid use can.".format(proj, (2 * limit).toInt()))
