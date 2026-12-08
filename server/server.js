@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
-const { AiBudget } = require('./ai-budget');
+const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
@@ -38,11 +38,14 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
     if (req.url.startsWith('/api/device/')) {
       // A phone proves who it is with the credential issued at enrollment. Any device id in the body is ignored.
       if (!authority) return send(res, 404, { error: 'Authority is not configured' });
-      const me = authority.authenticate(req.headers['x-device-token']);
+      const credential = req.headers['x-device-token'];
+      const me = authority.authenticate(credential);
       if (!me) return send(res, 401, { error: 'Unknown device' });
       if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+        // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
+        if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
         if (req.url === '/api/device/authorize') {
           const r = authority.authorizeAutomatic({ deviceId: me, controllerGeneration: b.controllerGeneration, intentGen: b.intentGen });
           return send(res, r.allowed ? 200 : 409, r);
@@ -52,7 +55,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
           '/api/device/transfer/begin': () => authority.beginTransfer(me, b.to),
           '/api/device/transfer/accept': () => authority.acceptTransfer(me, b.nonce),
           '/api/device/transfer/cancel': () => authority.cancelTransfer(me),
-          '/api/device/intent': () => authority.submitIntent({ deviceId: me, opId: b.opId, mode: b.mode }),
+          '/api/device/intent': () => authority.submitIntent({ deviceId: me, opId: b.opId, mode: b.mode, expectedGen: b.expectedGen }),
         };
         if (routes[req.url]) { const r = routes[req.url](); return send(res, r.ok ? 200 : 409, r); }
       }
@@ -83,11 +86,15 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority }) {
       // Optional, read-only advisor. It never receives or returns anything that can drive equipment.
       if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
       if (req.method === 'GET' && req.url === '/api/ai/status')
-        return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), note: 'Application ledger, not the provider balance.' });
+        return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended, note: 'Application ledger, not the provider balance.' });
       if (req.method === 'POST' && req.url === '/api/ai/report') {
         let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
         return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' ? 400 : 409, r);
+      }
+      if (req.method === 'POST' && req.url === '/api/ai/resume') {
+        // Owner-only (passcode session, like the cap): lifts a spending suspension.
+        try { ai.budget.resume(); return send(res, 200, { suspended: ai.budget.suspended }); } catch (e) { return send(res, 503, { error: 'Ledger unavailable' }); }
       }
       if (req.method === 'POST' && req.url === '/api/ai/cap') {
         try { ai.budget.setCap(JSON.parse(await readBody(req)).capMicroUsd); return send(res, 200, { capMicroUsd: ai.budget.cap }); }
@@ -114,7 +121,13 @@ if (require.main === module) {
     if (!e.OPENAI_API_KEY || !e.AI_MODEL || !(prices.inputUsdPerMTok >= 0) || !(prices.outputUsdPerMTok >= 0) || e.AI_INPUT_USD_PER_MTOK === '' || e.AI_OUTPUT_USD_PER_MTOK === '') {
       console.error('AI_ENABLED needs OPENAI_API_KEY, AI_MODEL, AI_INPUT_USD_PER_MTOK and AI_OUTPUT_USD_PER_MTOK.'); process.exit(1);
     }
-    const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: Number(e.AI_CAP_MICRO_USD) || undefined });
+    // An explicit 0 disables spending; anything that is not a whole number in range stops startup instead of being ignored.
+    let cap;
+    if (e.AI_CAP_MICRO_USD !== undefined && e.AI_CAP_MICRO_USD !== '') {
+      cap = /^\d+$/.test(e.AI_CAP_MICRO_USD) ? Number(e.AI_CAP_MICRO_USD) : NaN;
+      if (!validCap(cap)) { console.error('AI_CAP_MICRO_USD must be a whole number from 0 to 100000000.'); process.exit(1); }
+    }
+    const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: cap });
     ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });

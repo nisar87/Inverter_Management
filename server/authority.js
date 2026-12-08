@@ -9,6 +9,7 @@
 // stopped from here, so standalone mode must keep exactly one controller. This module never switches equipment.
 const fs = require('fs');
 const crypto = require('crypto');
+const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
 
 const MODES = new Set(['AUTO', 'KEEP_ON', 'KEEP_OFF']);
 const HEARTBEAT_FRESH_MS = 30_000;
@@ -16,36 +17,76 @@ const TAKEOVER_STALE_MS = 120_000;
 const TRANSFER_TTL_MS = 5 * 60_000;
 const MAX_OPS = 200_000;
 const ID = /^[A-Za-z0-9_-]{8,64}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+const monoNow = () => Number(process.hrtime.bigint() / 1_000_000n);
+const isTime = (v) => Number.isFinite(v) && v >= 0;
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
 class Authority {
-  constructor({ file, now = Date.now }) {
+  /**
+   * @param now  wall clock, journaled and used for transfer expiry only
+   * @param mono monotonic clock for heartbeat age and host uptime. Defaults to the process monotonic clock; when a test
+   *             injects only [now] it serves both, which keeps rollback behaviour testable.
+   */
+  constructor({ file, now = Date.now, mono }) {
     this.file = file; this.now = now;
-    this.startedAt = now();
+    this.mono = mono || (now === Date.now ? monoNow : now);
+    this.startedAt = this.mono();
     this.devices = new Map();            // id -> { name, enrolledAt, revoked, tokenHash }
     this.byToken = new Map();            // tokenHash -> id (active devices only)
     this.controllerId = null; this.generation = 0;
     this.transfer = null;                // { from, to, nonce, at }
     this.intent = { mode: 'AUTO', gen: 0, by: null, opId: null, at: null };
     this.ops = new Map();                // opId -> { fp, result }  durable: replayed from the journal, never evicted
-    this.heartbeatAt = null;             // memory only: after a restart the controller is "unknown" until it speaks
-    this.corrupt = false;
+    this.heartbeatState = null;          // { at (monotonic), gen } memory only: after a restart the controller is "unknown"
+    this.corrupt = null;                 // reason string when the journal cannot be trusted
+    this.fault = false;                  // set after an uncertain write; cleared only by restarting
+    this.lock = null;
     this._load();
   }
 
+  close() { if (this.lock) { this.lock.release(); this.lock = null; } }
+
   _load() {
-    if (!this.file || !fs.existsSync(this.file)) return;
-    const lines = fs.readFileSync(this.file, 'utf8').split('\n');
-    lines.forEach((line, i) => {
-      if (!line.trim()) return;
-      let e;
-      try { e = JSON.parse(line); } catch (err) {
-        // Only a torn final line is tolerated. Damage in the middle means authority state cannot be trusted.
-        if (i < lines.length - 1 && lines.slice(i + 1).some((l) => l.trim())) this.corrupt = true;
-        return;
-      }
+    if (!this.file) return;
+    this.lock = acquireLock(this.file);                  // throws if another process owns the journal
+    const { events, corrupt } = loadAndRepair(this.file);
+    if (corrupt) this.corrupt = corrupt;
+    for (const e of events) {
+      const bad = this._validate(e);
+      if (bad) { this.corrupt = `invalid record: ${bad}`; break; }
       this._apply(e);
-    });
+    }
+  }
+
+  /** Strict schema and state-transition check, run on recovery and before every append. Returns an error string or null. */
+  _validate(e) {
+    const isId = (v) => typeof v === 'string' && ID.test(v);
+    if (!isTime(e.at)) return 'bad time';
+    switch (e.t) {
+      case 'enroll':
+        if (!isId(e.id) || !HEX64.test(e.tokenHash) || typeof e.name !== 'string' || e.name.length > 40) return 'enroll fields';
+        if (this._active(e.id) || this.byToken.has(e.tokenHash)) return 'enroll duplicate';
+        return null;
+      case 'rotate':
+        if (!HEX64.test(e.tokenHash) || !this._active(e.id) || this.byToken.has(e.tokenHash)) return 'rotate';
+        return null;
+      case 'revoke': return this._active(e.id) ? null : 'revoke of unknown device';
+      case 'controller':
+        if (!this._active(e.id) || e.gen !== this.generation + 1) return 'controller transition';
+        return null;
+      case 'transfer':
+        if (!this.controllerId || e.from !== this.controllerId || !this._active(e.to) || e.to === e.from || this.transfer) return 'transfer transition';
+        if (typeof e.nonce !== 'string' || !/^[0-9a-f]{24}$/.test(e.nonce)) return 'transfer nonce';
+        return null;
+      case 'transfer_cancel': return this.transfer ? null : 'cancel without transfer';
+      case 'intent':
+        if (!MODES.has(e.mode) || !isId(e.opId) || !isId(e.by) || !this._active(e.by)) return 'intent fields';
+        if (e.gen !== this.intent.gen + 1 || this.ops.has(e.opId)) return 'intent transition';
+        if (!Number.isInteger(e.expectedGen) || e.expectedGen !== this.intent.gen) return 'intent expected generation';
+        return null;
+      default: return 'unknown record type';
+    }
   }
 
   _apply(e) {
@@ -60,36 +101,40 @@ class Authority {
       case 'revoke': {
         const d = this.devices.get(e.id);
         if (d) { d.revoked = true; this.byToken.delete(d.tokenHash); }
-        if (this.transfer && (this.transfer.from === e.id || this.transfer.to === e.id)) this.transfer = null;
-        if (this.controllerId === e.id) { this.controllerId = null; this.generation++; this.heartbeatAt = null; }
+        if (this.transfer && (this.transfer.from === e.id || this.transfer.to === e.id)) { this.transfer = null; this.generation++; }
+        if (this.controllerId === e.id) { this.controllerId = null; this.generation++; this.heartbeatState = null; }
         break;
       }
-      case 'controller': this.controllerId = e.id; this.generation = e.gen; this.transfer = null; break;
-      case 'transfer': this.transfer = { from: e.from, to: e.to, nonce: e.nonce, at: e.at }; break;
-      case 'transfer_cancel': this.transfer = null; break;
+      case 'controller': this.controllerId = e.id; this.generation = e.gen; this.transfer = null; this.heartbeatState = null; break;
+      // Starting and ending a transfer both advance the generation, so anything the old controller prepared or was
+      // authorized before the change is fenced, and it must announce itself again under the new generation.
+      case 'transfer': this.transfer = { from: e.from, to: e.to, nonce: e.nonce, at: e.at }; this.generation++; break;
+      case 'transfer_cancel': this.transfer = null; this.generation++; break;
       case 'intent':
         this.intent = { mode: e.mode, gen: e.gen, by: e.by, opId: e.opId, at: e.at };
-        this.ops.set(e.opId, { fp: `${e.by}|${e.mode}`, result: { ok: true, intent: { ...this.intent } } });
+        this.ops.set(e.opId, { fp: `${e.by}|${e.mode}|${e.expectedGen}`, result: { ok: true, intent: { ...this.intent } } });
         break;
       default: break;
     }
   }
 
+  /** Validate, make durable, then apply. A failed or uncertain write never leaves memory ahead of the disk. */
   _append(e) {
+    const bad = this._validate(e);
+    if (bad) throw new Error('refused invalid record: ' + bad);
     if (this.file) {
-      // A failed write throws before any state changes, so nothing is acted on that was not made durable.
-      const fd = fs.openSync(this.file, 'a', 0o600);
-      try { fs.writeSync(fd, JSON.stringify(e) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { appendDurable(this.file, e); }
+      catch (err) { if (err.uncertain) this.fault = true; throw err; }
     }
     this._apply(e);
   }
 
   _active(id) { const d = this.devices.get(id); return !!d && !d.revoked; }
-  _guard() { return this.corrupt ? { ok: false, reason: 'journal_corrupt' } : null; }
+  _guard() { return this.corrupt ? { ok: false, reason: 'journal_corrupt' } : this.fault ? { ok: false, reason: 'journal_fault' } : null; }
 
   /** Resolve a presented credential to a device id, or null. Revoked and rotated credentials stop working at once. */
   authenticate(token) {
-    if (this.corrupt || typeof token !== 'string' || token.length < 32 || token.length > 128) return null;
+    if (this.corrupt || this.fault || typeof token !== 'string' || token.length < 32 || token.length > 128) return null;
     const id = this.byToken.get(sha(token));
     return id && this._active(id) ? id : null;
   }
@@ -121,17 +166,18 @@ class Authority {
   }
 
   _age() {
-    if (this.heartbeatAt == null) return null;
-    return this.now() - this.heartbeatAt;                // negative after a clock rollback: treated as not fresh
+    if (!this.heartbeatState) return null;
+    return this.mono() - this.heartbeatState.at;          // negative only if the injected/monotonic clock went backwards
   }
-  _fresh() { const a = this._age(); return a != null && a >= 0 && a <= HEARTBEAT_FRESH_MS; }
+  /** Fresh only if recent AND sent under the current generation, so a transfer or cancellation forces a new heartbeat. */
+  _fresh() { const a = this._age(); return a != null && a >= 0 && a <= HEARTBEAT_FRESH_MS && this.heartbeatState.gen === this.generation; }
 
   status() {
     return {
       controllerId: this.controllerId, generation: this.generation,
-      state: this.corrupt ? 'journal_corrupt' : this.transfer ? 'transferring' : this.controllerId ? 'active' : 'vacant',
+      state: this.corrupt ? 'journal_corrupt' : this.fault ? 'journal_fault' : this.transfer ? 'transferring' : this.controllerId ? 'active' : 'vacant',
       heartbeatAgeMs: this._age(),
-      controllerHealthy: !this.corrupt && this.controllerId != null && this._fresh() && !this.transfer,
+      controllerHealthy: !this.corrupt && !this.fault && this.controllerId != null && this._fresh() && !this.transfer,
       intent: { ...this.intent },
     };
   }
@@ -139,7 +185,7 @@ class Authority {
   heartbeat(id, generation) {
     const g = this._guard(); if (g) return g;
     if (this.controllerId == null || id !== this.controllerId || generation !== this.generation) return { ok: false, reason: 'not_controller' };
-    this.heartbeatAt = this.now();
+    this.heartbeatState = { at: this.mono(), gen: this.generation };
     return { ok: true };
   }
 
@@ -168,7 +214,6 @@ class Authority {
     if (!t || t.to !== to || t.nonce !== nonce || !this._active(to) || !this._active(t.from) || t.from !== this.controllerId)
       return { ok: false, reason: 'no_matching_transfer' };
     this._append({ t: 'controller', id: to, gen: this.generation + 1, at: this.now() });
-    this.heartbeatAt = null;
     return { ok: true, generation: this.generation };
   }
 
@@ -193,23 +238,25 @@ class Authority {
     if (this.controllerId != null) {
       const age = this._age();
       if (age != null && (age < 0 || age < TAKEOVER_STALE_MS)) return { ok: false, reason: 'controller_recently_active' };
-      if (age == null && this.now() - this.startedAt < TAKEOVER_STALE_MS) return { ok: false, reason: 'controller_status_unknown' };
+      if (age == null && this.mono() - this.startedAt < TAKEOVER_STALE_MS) return { ok: false, reason: 'controller_status_unknown' };
     }
     this._append({ t: 'controller', id: to, gen: this.generation + 1, at: this.now() });
-    this.heartbeatAt = null;
     return { ok: true, generation: this.generation };
   }
 
   /** Authenticated device records the owner's intent. Idempotent by opId; the same opId with different content is refused. */
-  submitIntent({ deviceId, opId, mode }) {
+  submitIntent({ deviceId, opId, mode, expectedGen }) {
     const g = this._guard(); if (g) return g;
     if (!this._active(deviceId)) return { ok: false, reason: 'not_enrolled' };
     if (typeof opId !== 'string' || !ID.test(opId) || !MODES.has(mode)) return { ok: false, reason: 'invalid' };
-    const fp = `${deviceId}|${mode}`;
+    if (!Number.isInteger(expectedGen) || expectedGen < 0) return { ok: false, reason: 'invalid' };
+    const fp = `${deviceId}|${mode}|${expectedGen}`;
     const seen = this.ops.get(opId);
     if (seen) return seen.fp === fp ? { ...seen.result, duplicate: true } : { ok: false, reason: 'op_conflict' };
+    // A request composed against an older instruction must not overwrite a newer one: the caller re-reads and decides again.
+    if (expectedGen !== this.intent.gen) return { ok: false, reason: 'stale_generation', currentGen: this.intent.gen };
     if (this.ops.size >= MAX_OPS) return { ok: false, reason: 'ledger_full' };
-    this._append({ t: 'intent', mode, gen: this.intent.gen + 1, by: deviceId, opId, at: this.now() });
+    this._append({ t: 'intent', mode, gen: this.intent.gen + 1, expectedGen, by: deviceId, opId, at: this.now() });
     return this.ops.get(opId).result;
   }
 
@@ -219,6 +266,7 @@ class Authority {
    */
   authorizeAutomatic({ deviceId, controllerGeneration, intentGen }) {
     if (this.corrupt) return { allowed: false, reason: 'journal_corrupt' };
+    if (this.fault) return { allowed: false, reason: 'journal_fault' };
     if (this.controllerId == null || !this._active(this.controllerId)) return { allowed: false, reason: 'no_controller' };
     if (deviceId !== this.controllerId || controllerGeneration !== this.generation) return { allowed: false, reason: 'not_controller' };
     if (this._transferLive()) return { allowed: false, reason: 'transfer_in_progress' };

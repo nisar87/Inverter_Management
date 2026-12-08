@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AiBudget, estimateMicroUsd, inputTokenCeiling, monthOf } = require('../ai-budget');
-const { AiAdvisor, sanitizeEvidence, parseReport, validPeriod, SYSTEM } = require('../ai-advisor');
+const { AiAdvisor, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, PROVIDER_OVERHEAD_TOKENS, SYSTEM } = require('../ai-advisor');
 
 const prices = { inputUsdPerMTok: 1, outputUsdPerMTok: 4 };
 const good = JSON.stringify({ summary: 'Solar covered most demand; data coverage was high.', findings: [{ text: 'Reserve stayed above the low mark.', confidence: 'medium' }] });
@@ -17,8 +17,8 @@ class Fake {
 const ok = (text = good) => ({ text, usage: { inputTokens: 300, outputTokens: 100 } });
 const evidence = { pvKwh: 18.4, loadKwh: 11.2, meterRemainingKwh: 120.5 };
 const estimateFor = (kind, period, ev) => {
-  const user = JSON.stringify({ kind, period, data: sanitizeEvidence(ev) });
-  return estimateMicroUsd({ inputTokens: inputTokenCeiling(SYSTEM, user), maxOutputTokens: 400, ...prices });
+  const user = JSON.stringify({ kind, period, data: sanitizeEvidence(ev, kind) });
+  return estimateMicroUsd({ inputTokens: inputTokenCeiling(SYSTEM, user, JSON.stringify(REPORT_SCHEMA)) + PROVIDER_OVERHEAD_TOKENS, maxOutputTokens: 400, ...prices });
 };
 const make = (file, extra = {}, now = () => Date.UTC(2026, 11, 9, 6)) => {
   const budget = new AiBudget({ file, now, ...(extra.cap ? { capMicroUsd: extra.cap } : {}) });
@@ -69,8 +69,8 @@ test('simultaneous requests from two phones produce one paid call', async () => 
   let release; const gate = new Promise((r) => { release = r; });
   const provider = new Fake(async () => { await gate; return ok(); });
   const { advisor } = make(null, { provider });
-  const a = advisor.report({ kind: 'weekly', period: '2026-12-08', evidence });
-  const b = advisor.report({ kind: 'weekly', period: '2026-12-08', evidence });
+  const a = advisor.report({ kind: 'weekly', period: '2026-12-07', evidence });
+  const b = advisor.report({ kind: 'weekly', period: '2026-12-07', evidence });
   assert.strictEqual((await b).status, 'in_flight');
   release();
   assert.strictEqual((await a).status, 'ok');
@@ -274,7 +274,6 @@ test('the reservation is a demonstrable upper bound on input tokens, including m
 test('a ledger that cannot be written stops the request before the provider is called', async () => {
   const file = path.join(dir(), 'ledger.jsonl');
   const t = make(file);
-  fs.unlinkSync(t.budget.lockPath);               // keep the lock bookkeeping simple for this test
   fs.rmSync(path.dirname(file), { recursive: true });
   const r = await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence });
   assert.strictEqual(r.status, 'ledger_error');
@@ -289,10 +288,10 @@ test('a corrupted ledger locks spending; a torn final line does not', async () =
   a.close();
   const good = fs.readFileSync(file, 'utf8');
   fs.writeFileSync(file, good + '{"t":"res');
-  const torn = new AiBudget({ file }); assert.strictEqual(torn.corrupt, false); torn.close();
+  const torn = new AiBudget({ file }); assert.strictEqual(torn.corrupt, null); torn.close();
   const lines = good.trim().split('\n'); lines.splice(1, 0, '{{garbage'); fs.writeFileSync(file, lines.join('\n') + '\n');
   const bad = make(file);
-  assert.strictEqual(bad.budget.corrupt, true);
+  assert.ok(bad.budget.corrupt);
   assert.strictEqual((await bad.advisor.report({ kind: 'daily', period: '2026-12-08', evidence })).status, 'ledger_corrupt');
   assert.strictEqual(bad.provider.calls.length, 0);
 });
@@ -302,9 +301,9 @@ test('two processes cannot share one ledger; a dead process lock is replaced', (
   const first = new AiBudget({ file });
   assert.throws(() => new AiBudget({ file }), /in use/);
   first.close();
-  fs.writeFileSync(file + '.lock', '2147483646');   // a pid that does not exist
+  fs.writeFileSync(file + '.lock', '2147483646:deadbeef');   // a pid that does not exist
   const second = new AiBudget({ file });
-  assert.ok(second.lockPath);
+  assert.ok(second.lock);
   second.close();
   assert.strictEqual(fs.existsSync(file + '.lock'), false);
 });
@@ -318,4 +317,159 @@ test('OpenAI adapter caps the response size and applies one deadline to the whol
   // A server that sends headers and then stalls is cut off by the same deadline.
   const stalls = (url, init) => Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, body: { getReader: () => ({ read: () => new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))), cancel: async () => {} }) } });
   await assert.rejects(call(stalls, { timeoutMs: 40 }), (e) => e.notSent === false);
+});
+
+// ---- Review checkpoint 2 ----
+const { validCap } = require('../ai-budget');
+
+test('an explicit cap of zero disables spending and the configured cap is a ceiling', async () => {
+  const zero = make(null, { cap: undefined });
+  const off = new AiBudget({ file: null, now: () => Date.UTC(2026, 11, 9, 6), capMicroUsd: 0 });
+  assert.strictEqual(off.cap, 0);
+  assert.strictEqual(off.reserve('daily:2026-12-08', 1).reason, 'over_cap');
+  assert.throws(() => off.setCap(1), /Invalid cap/);
+  const adv = new AiAdvisor({ budget: off, provider: zero.provider, prices, enabled: true });
+  assert.strictEqual((await adv.report({ kind: 'daily', period: '2026-12-08', evidence })).status, 'over_cap');
+  assert.strictEqual(zero.provider.calls.length, 0);
+  const capped = new AiBudget({ file: null, capMicroUsd: 1000 });
+  assert.throws(() => capped.setCap(2000), /Invalid cap/);
+  capped.setCap(500); assert.strictEqual(capped.cap, 500);
+  const free = new AiBudget({ file: null });
+  assert.strictEqual(free.cap, 500_000);
+  free.setCap(900_000); assert.strictEqual(free.cap, 900_000);
+});
+
+test('the initial configured cap is validated', () => {
+  for (const bad of [-1, 1.5, NaN, Infinity, '500', null, 100_000_001]) assert.throws(() => new AiBudget({ file: null, capMicroUsd: bad }), /Invalid initial cap/, String(bad));
+  assert.strictEqual(validCap(0), true);
+  assert.strictEqual(validCap(100_000_000), true);
+});
+
+test('a journaled owner cap never exceeds the configured ceiling after restart', () => {
+  const file = path.join(dir(), 'l.jsonl');
+  const a = new AiBudget({ file }); a.setCap(900_000); a.close();
+  const b = new AiBudget({ file, capMicroUsd: 100_000 });
+  assert.strictEqual(b.cap, 100_000);
+  b.close();
+});
+
+test('the reservation covers the schema and provider overhead', async () => {
+  const { advisor, provider, budget } = make(null);
+  await advisor.report({ kind: 'daily', period: '2026-12-08', evidence });
+  const withoutSchema = estimateMicroUsd({ inputTokens: inputTokenCeiling(SYSTEM, provider.calls[0].user), maxOutputTokens: 400, ...prices });
+  const reserved = estimateFor('daily', '2026-12-08', evidence);
+  assert.ok(reserved > withoutSchema + PROVIDER_OVERHEAD_TOKENS - 1);
+  assert.ok(JSON.stringify(REPORT_SCHEMA).length > 100 && PROVIDER_OVERHEAD_TOKENS >= 256);
+});
+
+test('usage above the reserved bound is charged in full and suspends all further spending until the owner resumes', async () => {
+  const file = path.join(dir(), 'l.jsonl');
+  const t = make(file, { provider: new Fake({ text: good, usage: { inputTokens: 5_000_000, outputTokens: 10 } }) });
+  const r = await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence });
+  assert.strictEqual(r.status, 'ok');
+  assert.ok(r.costMicroUsd > estimateFor('daily', '2026-12-08', evidence));
+  assert.ok(t.budget.suspended);
+  assert.strictEqual((await t.advisor.report({ kind: 'daily', period: '2026-12-07', evidence })).status, 'suspended');
+  assert.strictEqual(t.provider.calls.length, 1);
+  t.budget.close();
+  const again = make(file);                                                    // suspension survives a restart
+  assert.ok(again.budget.suspended);
+  assert.strictEqual((await again.advisor.report({ kind: 'daily', period: '2026-12-06', evidence })).status, 'suspended');
+  again.budget.resume(); assert.strictEqual(again.budget.suspended, null);
+  again.budget.setCap(100_000_000);
+  assert.strictEqual((await again.advisor.report({ kind: 'daily', period: '2026-12-06', evidence })).status, 'ok');
+});
+
+test('evidence ranges follow the report period', () => {
+  const week = { pvKwh: 90, loadKwh: 300, outageMinutes: 5000 };
+  assert.deepStrictEqual(sanitizeEvidence(week, 'daily'), { pvKwh: 90, loadKwh: 300 });   // 5000 outage minutes is impossible in one day
+  assert.deepStrictEqual(sanitizeEvidence(week, 'weekly'), { pvKwh: 90, loadKwh: 300, outageMinutes: 5000 });
+  assert.strictEqual(sanitizeEvidence({ pvKwh: 1500 }, 'weekly'), null);
+  assert.deepStrictEqual(sanitizeEvidence({ pvKwh: 1500 }, 'monthly'), { pvKwh: 1500 });
+  assert.strictEqual(sanitizeEvidence({ batteryMinVolts: 80 }, 'monthly'), null);       // instantaneous fields never scale
+  assert.strictEqual(sanitizeEvidence({ dataCoveragePct: 700 }, 'monthly'), null);
+});
+
+test('one week has exactly one period string: weekly periods must be a Monday', async () => {
+  const now = Date.UTC(2026, 11, 9, 6);                                        // Wednesday 9 December 2026
+  assert.strictEqual(validPeriod('weekly', '2026-12-07', now), true);
+  for (const d of ['2026-12-08', '2026-12-06', '2026-12-09', '2026-12-13']) assert.strictEqual(validPeriod('weekly', d, now), false, d);
+  const { advisor, provider } = make(null);
+  assert.strictEqual((await advisor.report({ kind: 'weekly', period: '2026-12-08', evidence })).status, 'invalid_request');
+  assert.strictEqual((await advisor.report({ kind: 'weekly', period: '2026-11-30', evidence })).status, 'ok');
+  assert.strictEqual((await advisor.report({ kind: 'weekly', period: '2026-11-30', evidence })).status, 'cached');
+  assert.strictEqual(provider.calls.length, 1);
+});
+
+test('ledger torn tail is repaired before a new reservation, then a second crash and restart stay consistent', async () => {
+  const file = path.join(dir(), 'l.jsonl');
+  const a = new AiBudget({ file, now: () => Date.UTC(2026, 11, 9, 6) });
+  const r = a.reserve('daily:2026-12-01', 500); a.settle(r.id, 400); a.close();
+  fs.appendFileSync(file, '{"t":"reserve","n":2,"id":"r2","ke');
+  const b = new AiBudget({ file, now: () => Date.UTC(2026, 11, 9, 6) });
+  assert.strictEqual(b.corrupt, null);
+  assert.ok(fs.readFileSync(file, 'utf8').endsWith('\n'));
+  const r2 = b.reserve('daily:2026-12-02', 700); assert.ok(r2.ok);
+  b.close();
+  fs.appendFileSync(file, '{"t":"settle","id":"r2","act');                     // second crash while settling
+  const c = new AiBudget({ file, now: () => Date.UTC(2026, 11, 9, 6) });
+  assert.strictEqual(c.corrupt, null);
+  assert.strictEqual(c.spent(), 400 + 700);                                    // the unsettled reservation keeps its worst-case charge
+  assert.strictEqual(c.reserve('daily:2026-12-02', 10).reason, 'unknown_outcome');
+  c.close();
+  for (const l of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) JSON.parse(l);
+});
+
+test('ledger recovery rejects structurally valid but impossible records', () => {
+  const base = path.join(dir(), 'l.jsonl');
+  const a = new AiBudget({ file: base, now: () => Date.UTC(2026, 11, 9, 6) }); const r = a.reserve('daily:2026-12-01', 500); a.settle(r.id, 400); a.close();
+  const good = fs.readFileSync(base, 'utf8');
+  const cases = {
+    'settle of an unknown reservation': { t: 'settle', id: 'r99', actualMicroUsd: 1, at: 1 },
+    'second settle': { t: 'settle', id: 'r1', actualMicroUsd: 1, at: 1 },
+    'negative usage': { t: 'settle', id: 'r1', actualMicroUsd: -5, at: 1 },
+    'reservation sequence gap': { t: 'reserve', n: 7, id: 'r7', key: 'k', month: '2026-12', microUsd: 5, at: 1 },
+    'zero reservation': { t: 'reserve', n: 2, id: 'r2', key: 'k', month: '2026-12', microUsd: 0, at: 1 },
+    'bad month': { t: 'reserve', n: 2, id: 'r2', key: 'k', month: '2026-13', microUsd: 5, at: 1 },
+    'absurd cap': { t: 'cap', capMicroUsd: 1e12, at: 1 },
+    'report for a key with no settlement': { t: 'report', key: 'nothing', report: { summary: 's' }, at: 1 },
+    'resume without suspension': { t: 'resume', at: 1 },
+    'unknown record': { t: 'refund', at: 1 },
+  };
+  for (const [name, rec] of Object.entries(cases)) {
+    const f = path.join(dir(), 'l.jsonl'); fs.writeFileSync(f, good + JSON.stringify(rec) + '\n');
+    const b = new AiBudget({ file: f });
+    assert.match(String(b.corrupt), /invalid record/, name);
+    assert.strictEqual(b.reserve('daily:2026-12-05', 1).reason, 'ledger_corrupt', name);
+    b.close();
+  }
+});
+
+test('an uncertain ledger write blocks every later request until restart, and no provider call is made', async () => {
+  const file = path.join(dir(), 'l.jsonl');
+  const t = make(file);
+  const real = fs.fsyncSync; fs.fsyncSync = () => { throw new Error('disk error'); };
+  let r; try { r = await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence }); } finally { fs.fsyncSync = real; }
+  assert.strictEqual(r.status, 'ledger_error');
+  assert.strictEqual(t.provider.calls.length, 0);
+  assert.ok(t.budget.fault);
+  assert.strictEqual((await t.advisor.report({ kind: 'daily', period: '2026-12-07', evidence })).status, 'ledger_fault');
+  assert.strictEqual(t.provider.calls.length, 0);
+  t.budget.close();
+  const after = make(file);                                                    // restart: the possibly-written reservation is charged
+  assert.strictEqual(after.budget.corrupt, null);
+  assert.ok(after.budget.spent() > 0);
+});
+
+test('stale-lock recovery cannot let two contenders both win', () => {
+  const file = path.join(dir(), 'l.jsonl');
+  fs.writeFileSync(file + '.lock', '2147483646:dead0000');
+  const winner = new AiBudget({ file });
+  assert.ok(winner.lock);
+  assert.throws(() => new AiBudget({ file }), /in use/);                        // the second contender finds a live owner
+  winner.close();
+  fs.writeFileSync(file + '.lock', '2147483646:dead0000');
+  fs.writeFileSync(file + '.lock.recover', 'x');                               // a competing recovery is in progress
+  assert.throws(() => new AiBudget({ file }), /recovery/);
+  assert.ok(fs.existsSync(file + '.lock'));                                    // nothing was deleted by the loser
 });

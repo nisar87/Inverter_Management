@@ -5,6 +5,7 @@
 // for monitoring, metering, forecasting or any safety behaviour.
 const { estimateMicroUsd, inputTokenCeiling } = require('./ai-budget');
 
+const PROVIDER_OVERHEAD_TOKENS = 512;
 const MAX_PRICE = 1000;   // US$ per million tokens; anything higher is a configuration error
 
 const KINDS = new Set(['daily', 'weekly', 'monthly', 'anomaly']);
@@ -33,14 +34,22 @@ function validPeriod(kind, period, nowMs) {
   const dt = new Date(Date.UTC(y, mo - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return false;
   const t = dt.getTime();
+  // Weekly reports are keyed by the Monday that starts the week (Karachi), so one week has exactly one period string.
+  if (kind === 'weekly' && dt.getUTCDay() !== 1) return false;
   return t <= nowMs + 86_400_000 && t >= nowMs - 400 * 86_400_000;
 }
 
-function sanitizeEvidence(evidence) {
+// Fields that accumulate over the period scale with its length; instantaneous and percentage fields do not.
+const PERIOD_DAYS = { daily: 1, anomaly: 1, weekly: 7, monthly: 31 };
+const ACCUMULATED = new Set(['pvKwh', 'loadKwh', 'gridKwh', 'unusualDemandMinutes', 'outageMinutes']);
+
+function sanitizeEvidence(evidence, kind = 'daily') {
+  const days = PERIOD_DAYS[kind] || 1;
   const out = {};
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) return null;
   for (const [k, v] of Object.entries(evidence)) {
-    const r = RANGES[k];
+    const base = RANGES[k];
+    const r = base && ACCUMULATED.has(k) ? [base[0], base[1] * days] : base;
     if (r && typeof v === 'number' && Number.isFinite(v) && v >= r[0] && v <= r[1]) out[k] = Math.round(v * 100) / 100;
     else if (FLAGS.has(k) && typeof v === 'boolean') out[k] = v;
   }
@@ -83,10 +92,11 @@ class AiAdvisor {
     const pr = this.prices, okPrice = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_PRICE;
     if (!this.provider || !pr || !okPrice(pr.inputUsdPerMTok) || !okPrice(pr.outputUsdPerMTok)) return { status: 'not_configured' };
     if (!KINDS.has(kind) || typeof period !== 'string' || !validPeriod(kind, period, this.budget.now())) return { status: 'invalid_request' };
-    const data = sanitizeEvidence(evidence);
+    const data = sanitizeEvidence(evidence, kind);
     if (!data) return { status: 'no_evidence' };
     const user = JSON.stringify({ kind, period, data });
-    const inputTokens = inputTokenCeiling(SYSTEM, user);
+    // The structured-output schema and provider-side wrapping are billed as input but never appear in `user`.
+    const inputTokens = inputTokenCeiling(SYSTEM, user, JSON.stringify(REPORT_SCHEMA)) + PROVIDER_OVERHEAD_TOKENS;
     const estimate = estimateMicroUsd({ inputTokens, maxOutputTokens: this.maxOutputTokens, ...pr });
     let r;
     try { r = this.budget.reserve(`${kind}:${period}`, Math.max(1, estimate)); }
@@ -107,10 +117,14 @@ class AiAdvisor {
     const actual = known ? estimateMicroUsd({ inputTokens: u.inputTokens, maxOutputTokens: u.outputTokens, ...pr }) : Math.max(1, estimate);
     const parsed = parseReport(reply && reply.text);
     const report = parsed && { ...parsed, kind, period, generatedAt: new Date(this.budget.now()).toISOString(), evidenceUsed: Object.keys(data) };
-    try { this.budget.settle(r.id, actual, report || undefined); }
-    catch (e) { return { status: 'ledger_error' }; }                      // the reservation remains charged
+    // Real usage above the reserved bound means the bound is wrong: record the larger figure and stop all spending.
+    const exceeded = known && actual > Math.max(1, estimate);
+    try {
+      this.budget.settle(r.id, actual, report || undefined);
+      if (exceeded) this.budget.suspend('usage exceeded reservation');
+    } catch (e) { return { status: 'ledger_error' }; }                    // the reservation remains charged
     return report ? { status: 'ok', report, costMicroUsd: actual } : { status: 'rejected_output', costMicroUsd: actual };
   }
 }
 
-module.exports = { AiAdvisor, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };
+module.exports = { AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };

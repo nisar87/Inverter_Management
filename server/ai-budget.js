@@ -3,7 +3,7 @@
 // Amounts are integer micro-dollars. A reservation is journaled and fsynced BEFORE any provider call, so a crash,
 // timeout or restart can never lose a charge. Outcomes that are not known stay charged at the reserved worst case.
 // The ledger is an application cap; it is not the provider's balance or invoice.
-const fs = require('fs');
+const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
 
 const DEFAULT_CAP_MICRO_USD = 500_000; // US$0.50 per month, owner-configurable
 const MAX_CAP_MICRO_USD = 100_000_000;  // refuse an accidental or malicious absurd cap
@@ -17,67 +17,81 @@ function estimateMicroUsd({ inputTokens, maxOutputTokens, inputUsdPerMTok, outpu
   return Math.ceil(inputTokens * inputUsdPerMTok + maxOutputTokens * outputUsdPerMTok);
 }
 
+const validCap = (v) => Number.isInteger(v) && v >= 0 && v <= MAX_CAP_MICRO_USD;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 class AiBudget {
-  constructor({ file, now = Date.now, capMicroUsd = DEFAULT_CAP_MICRO_USD }) {
+  /**
+   * @param capMicroUsd initial cap. When given it is also a hard ceiling that setCap cannot exceed, so an explicit 0
+   *        disables spending. Omitted: the default cap applies and the owner may change it up to the absolute maximum.
+   */
+  constructor({ file, now = Date.now, capMicroUsd }) {
+    if (capMicroUsd !== undefined && !validCap(capMicroUsd)) throw new Error('Invalid initial cap');
     this.file = file; this.now = now;
-    this.cap = capMicroUsd;
+    this.ceiling = capMicroUsd === undefined ? MAX_CAP_MICRO_USD : capMicroUsd;
+    this.configuredCap = capMicroUsd === undefined ? DEFAULT_CAP_MICRO_USD : capMicroUsd;
     this.entries = new Map();   // id -> { key, month, reserved, actual, status }
     this.reports = new Map();   // key -> cached report
     this.keys = new Map();      // key -> id of the entry that owns it (in flight or settled)
     this.seq = 0;
-    this.corrupt = false;
-    this.lockPath = null;
-    this._lock();
+    this.suspended = null;      // reason string once spending is stopped
+    this.corrupt = null;
+    this.fault = false;
+    this.lock = null;
     this._load();
   }
 
-  /** One writer per ledger. A second process on the same file would double-spend the cap, so it is refused. */
-  _lock() {
-    if (!this.file) return;
-    const lock = this.file + '.lock';
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fd = fs.openSync(lock, 'wx', 0o600);
-        fs.writeSync(fd, String(process.pid)); fs.closeSync(fd);
-        this.lockPath = lock;
-        process.once('exit', () => this.close());
-        return;
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        let pid = NaN; try { pid = Number(fs.readFileSync(lock, 'utf8')); } catch (err) { /* raced */ }
-        let alive = true;
-        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) { try { process.kill(pid, 0); } catch (err) { alive = err.code === 'EPERM'; } }
-        else if (pid === process.pid) alive = true;
-        if (alive) throw new Error('AI ledger is in use by another process');
-        try { fs.unlinkSync(lock); } catch (err) { /* another process replaced it */ }
-      }
-    }
-    throw new Error('AI ledger lock unavailable');
-  }
+  /** The cap in force: the owner's journaled choice, never above the configured ceiling. */
+  get cap() { return Math.min(this.configuredCap, this.ceiling); }
 
-  close() {
-    if (this.lockPath) { try { fs.unlinkSync(this.lockPath); } catch (e) { /* already gone */ } this.lockPath = null; }
-  }
+  close() { if (this.lock) { this.lock.release(); this.lock = null; } }
 
   _load() {
-    if (!this.file || !fs.existsSync(this.file)) return;
-    const lines = fs.readFileSync(this.file, 'utf8').split('\n');
-    lines.forEach((line, i) => {
-      if (!line.trim()) return;
-      let e;
-      try { e = JSON.parse(line); } catch (err) {
-        // A torn final line is ignored. Damage before intact lines means spend can no longer be trusted: lock spending.
-        if (lines.slice(i + 1).some((l) => l.trim())) this.corrupt = true;
-        return;
-      }
+    if (!this.file) return;
+    this.lock = acquireLock(this.file);
+    const { events, corrupt } = loadAndRepair(this.file);
+    if (corrupt) this.corrupt = corrupt;
+    for (const e of events) {
+      const bad = this._validate(e);
+      if (bad) { this.corrupt = `invalid record: ${bad}`; break; }
       this._apply(e);
-    });
+    }
     // Anything still reserved after a restart has an unknown outcome and keeps its worst-case charge.
     for (const v of this.entries.values()) if (v.status === 'open') v.status = 'unknown';
   }
 
+  _validate(e) {
+    const t = Number.isFinite(e.at) && e.at >= 0;
+    if (!t) return 'bad time';
+    switch (e.t) {
+      case 'cap': return validCap(e.capMicroUsd) ? null : 'cap';
+      case 'suspend': return typeof e.reason === 'string' && e.reason.length <= 80 ? null : 'suspend';
+      case 'resume': return this.suspended ? null : 'resume without suspension';
+      case 'reserve':
+        if (!Number.isInteger(e.n) || e.n !== this.seq + 1 || e.id !== `r${e.n}` || this.entries.has(e.id)) return 'reserve sequence';
+        if (typeof e.key !== 'string' || !e.key || e.key.length > 64 || !MONTH.test(e.month) || !Number.isInteger(e.microUsd) || e.microUsd <= 0) return 'reserve fields';
+        return null;
+      case 'settle': {
+        const v = this.entries.get(e.id);
+        if (!v || (v.status !== 'open' && v.status !== 'unknown') || !Number.isInteger(e.actualMicroUsd) || e.actualMicroUsd < 0) return 'settle';
+        return null;
+      }
+      case 'fail': {
+        const v = this.entries.get(e.id);
+        return v && v.status === 'open' && typeof e.charged === 'boolean' ? null : 'fail';
+      }
+      case 'report': {
+        const owner = this.keys.get(e.key);
+        return owner && this.entries.get(owner).status === 'settled' && e.report && typeof e.report === 'object' ? null : 'report';
+      }
+      default: return 'unknown record type';
+    }
+  }
+
   _apply(e) {
-    if (e.t === 'cap') this.cap = e.capMicroUsd;
+    if (e.t === 'cap') this.configuredCap = e.capMicroUsd;
+    else if (e.t === 'suspend') this.suspended = e.reason;
+    else if (e.t === 'resume') this.suspended = null;
     else if (e.t === 'reserve') {
       this.entries.set(e.id, { key: e.key, month: e.month, reserved: e.microUsd, actual: null, status: 'open' });
       this.keys.set(e.key, e.id); this.seq = Math.max(this.seq, e.n || 0);
@@ -89,18 +103,24 @@ class AiBudget {
     } else if (e.t === 'report') this.reports.set(e.key, e.report);
   }
 
+  /** Validate, make durable, then apply. After an uncertain write everything stops until a restart re-reads the file. */
   _append(e) {
+    if (this.fault) throw new Error('AI ledger is faulted: restart required');
+    const bad = this._validate(e);
+    if (bad) throw new Error('refused invalid record: ' + bad);
     if (this.file) {
-      // Durable first: if the write fails this throws before any state changes, so no request is ever made on a charge
-      // that was not journaled.
-      const fd = fs.openSync(this.file, 'a', 0o600);
-      try { fs.writeSync(fd, JSON.stringify(e) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { appendDurable(this.file, e); }
+      catch (err) { if (err.uncertain) this.fault = true; throw err; }
     }
     this._apply(e);
   }
 
+  /** Stops all further spending, durably, until the owner resumes. Used when real usage exceeds what was reserved. */
+  suspend(reason) { if (!this.suspended) this._append({ t: 'suspend', reason: String(reason).slice(0, 80), at: this.now() }); }
+  resume() { if (this.suspended) this._append({ t: 'resume', at: this.now() }); }
+
   setCap(microUsd) {
-    if (!Number.isInteger(microUsd) || microUsd < 0 || microUsd > MAX_CAP_MICRO_USD) throw new Error('Invalid cap');
+    if (!validCap(microUsd) || microUsd > this.ceiling) throw new Error('Invalid cap');
     this._append({ t: 'cap', capMicroUsd: microUsd, at: this.now() });
   }
 
@@ -120,6 +140,8 @@ class AiBudget {
   /** @returns {{ok:true,id:string}|{ok:false,reason:string,report?:object}} */
   reserve(key, microUsd) {
     if (this.corrupt) return { ok: false, reason: 'ledger_corrupt' };
+    if (this.fault) return { ok: false, reason: 'ledger_fault' };
+    if (this.suspended) return { ok: false, reason: 'suspended' };
     if (typeof key !== 'string' || !key || !Number.isInteger(microUsd) || microUsd <= 0) return { ok: false, reason: 'invalid' };
     if (this.reports.has(key)) return { ok: false, reason: 'cached', report: this.reports.get(key) };
     const owner = this.keys.get(key);
@@ -161,4 +183,4 @@ function inputTokenCeiling(...texts) {
   return texts.reduce((n, t) => n + Buffer.byteLength(String(t), 'utf8'), 0) + FRAMING_TOKENS;
 }
 
-module.exports = { AiBudget, estimateMicroUsd, inputTokenCeiling, monthOf, DEFAULT_CAP_MICRO_USD };
+module.exports = { AiBudget, validCap, MAX_CAP_MICRO_USD, estimateMicroUsd, inputTokenCeiling, monthOf, DEFAULT_CAP_MICRO_USD };
