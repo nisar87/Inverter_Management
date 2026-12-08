@@ -73,7 +73,7 @@ fun MetersScreen(v: Int) {
                         Text("Projected ${fc.projected.f0()} by ${MeterEngine.fmt(next)}", color = if (fc.projected >= limit) C.warn else C.dim, fontSize = 13.sp)
                         if (fc.crossDate != null && u < limit)
                             Text("Crosses limit around ${MeterEngine.fmt(fc.crossDate)}", color = C.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        if (u < limit) Text("Budget: ${MeterEngine.budget(m).f1()} units a day to stay under the limit", color = C.dim, fontSize = 12.sp)
+                        if (u < limit) MeterEngine.budget(m)?.let { Text("Budget: ${it.f1()} units on each day this meter is in use", color = C.dim, fontSize = 12.sp) }
                         if (u >= limit) Text("Limit crossed", color = C.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -111,8 +111,8 @@ fun MetersScreen(v: Int) {
             "Type the real units used on this meter since the last reading (from the meter itself). The app keeps the difference as a correction for this cycle.",
             KeyboardType.Decimal, onDismiss = { adjust = null }) { txt ->
             txt.toFloatOrNull()?.let { real ->
-                val base = MeterEngine.units(m) - MeterEngine.adjust(m)
-                MeterEngine.logReading(m, real.toDouble())
+                MeterEngine.logReading(m, real.toDouble())            // may tune the pump estimate first
+                val base = MeterEngine.units(m) - MeterEngine.adjust(m)   // so the correction is worked out afterwards
                 MeterEngine.setAdjust(m, (real - base).toFloat())
             }
             adjust = null

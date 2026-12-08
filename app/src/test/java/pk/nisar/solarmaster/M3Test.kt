@@ -58,4 +58,15 @@ class M3Test {
         val a = Advisor.advise(s, emptyList(), emptyList(), 3200f)
         assertTrue(a.any { it.key == "overload_bypass" && it.value == "Enable" })
     }
+
+    @Test fun profilesLeaveChargingVoltagesOutUnlessAsked() {
+        val cur = listOf(
+            Setting("bulk_charging_volt", "Bulk", "28.2", listOf("28.2")),
+            Setting("float_charging_volt", "Float", "27.0", listOf("27.0")),
+            Setting("buzzer", "Buzzer", "Enable", listOf("Enable", "Disable")))
+        assertEquals(setOf("buzzer"), Profiles.fromSettings("A", cur).values.keys)
+        assertEquals(3, Profiles.fromSettings("A", cur, true).values.size)
+        assertTrue(Profiles.isChargingVoltage("bulk_charging_volt"))
+        assertFalse(Profiles.isChargingVoltage("back_to_grid_volt"))
+    }
 }

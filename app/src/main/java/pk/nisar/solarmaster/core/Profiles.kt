@@ -30,7 +30,11 @@ object Profiles {
             if (s.value == v || (s.options.isNotEmpty() && v !in s.options)) null else s to v
         }
 
-    fun fromSettings(name: String, current: List<Setting>) = Profile(name.trim(), current.associate { it.key to it.value })
+    /** Charging voltages (bulk, float, equalization) can harm a battery when wrong; profiles leave them out unless asked. */
+    fun isChargingVoltage(key: String) = key.contains("charging_volt", true) || (key.contains("equaliz", true) && key.contains("volt", true))
+
+    fun fromSettings(name: String, current: List<Setting>, includeChargingVoltages: Boolean = false) =
+        Profile(name.trim(), current.filter { includeChargingVoltages || !isChargingVoltage(it.key) }.associate { it.key to it.value })
 
     fun all(): List<Profile> = decode(Store.s("profiles", ""))
     fun save(p: Profile) = Store.set("profiles", encode(all().filter { it.name != p.name } + p))

@@ -95,20 +95,31 @@ object MeterEngine {
     }
 
     /** Daily units that keep meter [m] under the limit until the next reading. */
-    fun budget(m: Int): Double {
+    fun budget(m: Int): Double? {
         val today = LocalDate.now()
-        val days = java.time.temporal.ChronoUnit.DAYS.between(today, nextReading(today)).toInt().coerceAtLeast(1)
-        return MeterMath.dailyBudget(Store.limit.toDouble(), units(m), days)
+        val end = nextReading(today)
+        val schedule = generateSequence(today) { it.plusDays(1) }.takeWhile { it.isBefore(end) }.map { scheduledMeter(it) }.toList()
+        val days = MeterMath.assignedDays(schedule, m, 1 - LocalTime.now().toSecondOfDay() / 86400.0)
+        return if (days <= 0.0) null else MeterMath.dailyBudget(Store.limit.toDouble(), units(m), days)
+    }
+
+    /** Days (with fractions) that meter [m] has actually been the one counting in this cycle. */
+    fun daysInUse(m: Int): Double {
+        val today = LocalDate.now()
+        val log = Store.switchLog()
+        var d = cycleStart(today); var sum = 0.0
+        while (!d.isAfter(today)) { sum += split(d, m, log).second; d = d.plusDays(1) }
+        return sum
     }
 
     /** Adds the real reading to the log and tunes the pump estimate from the gap to what the app counted. */
     fun logReading(m: Int, real: Double) {
         val counted = units(m) - adjust(m)
-        val days = java.time.temporal.ChronoUnit.DAYS.between(cycleStart(), LocalDate.now()).toInt().coerceAtLeast(1)
+        val days = daysInUse(m)
         val log = Store.s("reading_log", "")
         val line = "${LocalDate.now()}|$m|%.1f|%.1f".format(Locale.ENGLISH, counted, real)
         Store.set("reading_log", (listOf(line) + log.lines().filter { it.isNotBlank() }).take(24).joinToString("\n"))
-        if (days >= 7) Store.set("pump_month", MeterMath.calibratedPump(Store.pumpPerMonth.toDouble(), counted, real, days).toFloat())
+        if (days >= 7.0) Store.set("pump_month", MeterMath.calibratedPump(Store.pumpPerMonth.toDouble(), counted, real, days).toFloat())
     }
 
     fun readingLog(): List<List<String>> = Store.s("reading_log", "").lines().filter { it.isNotBlank() }.map { it.split("|") }

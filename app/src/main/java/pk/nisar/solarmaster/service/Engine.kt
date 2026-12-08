@@ -58,8 +58,10 @@ object Engine {
         if (Store.apiKey.isEmpty()) return@withContext
         mutex.withLock {
             val now = System.currentTimeMillis()
+            var did = false   // at most one kind of sync per round unless forced, so requests do not pile up in one minute
             try {
                 if (force || now - Store.l("last_usage_sync", 0) > 14 * 60_000L) {
+                    did = true
                     val today = LocalDate.now()
                     val needRange = Store.s("range_synced", "") != today.toString()
                     if (needRange) {
@@ -70,11 +72,12 @@ object Engine {
                     Store.putDays(listOf(SolarApi.usageToday()))
                     Store.quiet("last_usage_sync", now)
                 }
-                if (force || now - Store.l("last_fault_sync", 0) > 30 * 60_000L) {
+                if (force || (!did && now - Store.l("last_fault_sync", 0) > 30 * 60_000L)) {
+                    did = true
                     AlertEngine.checkFaults(ctx, SolarApi.faults("this_month", true))
                     Store.quiet("last_fault_sync", now)
                 }
-                if (force || now - Store.l("last_settings_sync", 0) > 6 * 3600_000L) {
+                if (force || (!did && now - Store.l("last_settings_sync", 0) > 6 * 3600_000L)) {
                     // the "AC Input Range" setting decides where the inverter drops the grid
                     val r = SolarApi.settings().firstOrNull { it.key == "ac_input_range" }?.value ?: ""
                     if (r.isNotBlank()) Store.quiet("ac_appliance", r.contains("appliance", true))

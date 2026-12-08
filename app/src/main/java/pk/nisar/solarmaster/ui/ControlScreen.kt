@@ -231,10 +231,26 @@ fun ControlScreen(v: Int) {
             dismissButton = { TextButton(onClick = { askPin = null }) { Text("Cancel") } })
     }
 
-    if (saveProfile) EditDialog("Save current settings as a profile", "", "Give it a name, for example Summer or Winter. It stores the settings the inverter has right now.",
-        KeyboardType.Text, onDismiss = { saveProfile = false }) { txt ->
-        if (txt.isNotBlank()) { Profiles.save(Profiles.fromSettings(txt, settings)); profiles = Profiles.all() }
-        saveProfile = false
+    if (saveProfile) {
+        var name by remember { mutableStateOf("") }
+        var withVolts by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { saveProfile = false },
+            title = { Text("Save current settings as a profile") },
+            text = {
+                Column {
+                    Text("Give it a name, for example Summer or Winter. It stores the settings the inverter has right now.", color = C.dim, fontSize = 13.sp)
+                    OutlinedTextField(value = name, onValueChange = { name = it.take(30) }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                        Checkbox(checked = withVolts, onCheckedChange = { withVolts = it })
+                        Text("Include charging voltages (bulk, float, equalization). Only if you have the battery maker's values.", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                if (name.isNotBlank()) { Profiles.save(Profiles.fromSettings(name, settings, withVolts)); profiles = Profiles.all() }
+                saveProfile = false
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { saveProfile = false }) { Text("Cancel") } })
     }
 
     applyProfile?.let { p ->
@@ -247,7 +263,10 @@ fun ControlScreen(v: Int) {
                     else {
                         Text("These ${changes.size} settings will be sent one at a time, each checked after sending. It stops at the first problem.", color = C.dim, fontSize = 13.sp)
                         Spacer(Modifier.height(8.dp))
-                        changes.forEach { (s, v) -> Text("${s.label}: ${s.value} → $v", fontSize = 13.sp) }
+                        changes.forEach { (s, v) -> Text("${s.label}: ${s.value} → $v", fontSize = 13.sp, color = if (Profiles.isChargingVoltage(s.key)) C.danger else C.text) }
+                        if (changes.any { Profiles.isChargingVoltage(it.first.key) })
+                            Text("Red rows are charging voltages. Apply them only if they match the battery maker's figures.", color = C.danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                        Text("One change every 20 seconds, so this takes about ${changes.size * 25 / 60 + 1} minutes.", color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
             },
@@ -258,7 +277,7 @@ fun ControlScreen(v: Int) {
                         busy = true; msg = null
                         scope.launch {
                             var done = 0
-                            try { for ((s, v) in changes) { if (!sendOne(s, v)) break; done++ } }
+                            try { for ((n, c) in changes.withIndex()) { if (n > 0) delay(20_000); if (!sendOne(c.first, c.second)) break; done++ } }
                             catch (e: Exception) { msg = "Stopped after $done change(s): ${e.message}"; msgOk = false }
                             busy = false
                         }
