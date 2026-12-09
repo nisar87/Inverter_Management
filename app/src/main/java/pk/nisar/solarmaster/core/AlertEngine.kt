@@ -16,14 +16,14 @@ data class Rule(
 
 object AlertEngine {
     val rules = listOf(
-        Rule("grid", "Grid failure and return", "When grid power goes away and when it comes back", true),
+        Rule("grid", "Inverter AC input changes", "When a fresh AC reading changes the inverter input acceptance state; not a utility outage or breaker position", true),
         Rule("overload", "Load near capacity", "Load is close to what the inverter can deliver", true, 3000f, "W"),
         Rule("batt_low", "Battery voltage low", "Battery voltage is getting close to cut-off", true, 23.0f, "V", 1),
         Rule("temp", "Inverter temperature high", "Inverter is running hot", true, 65f, "°C"),
         Rule("fault", "Inverter fault or error", "Any error reported by the inverter", true),
         Rule("offline", "Device offline", "No fresh data from the WiFi module", true, 15f, "min"),
-        Rule("pv_volt", "Solar voltage high", "Panel voltage is close to the 500 V absolute maximum of the inverter (working range 120 to 450 V)", true, 485f, "V"),
-        Rule("pv_volt_crit", "Solar voltage critical", "Panel voltage is within a few volts of the 500 V absolute maximum", true, 495f, "V"),
+        Rule("pv_volt", "Solar voltage high", "Observed PV voltage exceeds the configured warning threshold", true, 485f, "V"),
+        Rule("pv_volt_crit", "Solar voltage critical", "Observed PV voltage exceeds the configured critical threshold", true, 495f, "V"),
         Rule("batt_over", "Battery over-voltage", "Battery voltage above the bulk charging level", true, 29.8f, "V", 2),
         Rule("grid_hi", "Grid voltage too high", "Grid voltage above a safe level", true, 265f, "V", 2),
         Rule("grid_lo", "Grid voltage too low", "Grid voltage below a useful level", true, 180f, "V", 2),
@@ -72,132 +72,115 @@ object AlertEngine {
     /** Conditions that stay true are mentioned again after this long (only the ones that stay dangerous). */
     private val repeatEveryMin = mapOf("batt_low" to 120, "temp" to 60, "offline" to 180, "overload" to 60)
 
-    private fun edge(id: String, cond: Boolean): Int {
-        if (!enabled(id)) {
-            if (Store.b("act_$id", false)) Store.quiet("act_$id", false)
-            Store.quiet("since_$id", 0L); return 0
+    private fun edge(id: String, cond: AlertCondition): Int {
+        val old=AlertLatch(Store.b("act_$id",false),Store.l("since_$id",0),Store.l("told_$id",0))
+        val step=AlertStatePolicy.evaluate(old,cond,System.currentTimeMillis(),
+            (byId[id]?.sustainMin ?:0)*60_000L,repeatEveryMin[id]?.let{it*60_000L},enabled(id))
+        // Avoid preference writes on every unchanged poll.
+        if(old.active!=step.state.active)Store.quiet("act_$id",step.state.active)
+        if(old.since!=step.state.since)Store.quiet("since_$id",step.state.since)
+        if(old.told!=step.state.told)Store.quiet("told_$id",step.state.told)
+        return when(step.transition){
+            AlertTransition.START,AlertTransition.REPEAT->1
+            AlertTransition.RECOVERED->{if(id in repeatEveryMin || id=="fault")cleared.add(id);-1}
+            AlertTransition.NONE->0
         }
-        val now = System.currentTimeMillis()
-        val active = Store.b("act_$id", false)
-        if (cond) {
-            var since = Store.l("since_$id", 0)
-            if (since == 0L) { since = now; Store.quiet("since_$id", now) }
-            if (!active && now - since >= (byId[id]?.sustainMin ?: 0) * 60_000L) {
-                Store.quiet("act_$id", true); Store.quiet("told_$id", now); return 1
-            }
-            val rep = repeatEveryMin[id]
-            if (active && rep != null && now - Store.l("told_$id", now) >= rep * 60_000L) {
-                Store.quiet("told_$id", now); return 1
-            }
-        } else {
-            if (Store.l("since_$id", 0) != 0L) Store.quiet("since_$id", 0L)
-            if (active) { Store.quiet("act_$id", false); if (id in repeatEveryMin || id == "fault") cleared.add(id); return -1 }
-        }
-        return 0
     }
 
     private fun fire(ctx: Context, id: String, title: String, text: String) =
         Notifier.show(ctx, 100 + rules.indexOfFirst { it.id == id }, Notifier.CH_ALERT, id, title, text)
 
-    fun evaluate(ctx: Context, s: Status) {
-        val now = System.currentTimeMillis()
+    @Synchronized fun evaluate(ctx: Context, s: Status) {
+        val now=System.currentTimeMillis()
+        val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}
+            .getOrDefault(MeterAccounting.zone)
+        val e=AlertObservation.of(s,now,zone)
+        fun number(value:Double?)=value?.let{String.format(Locale.ENGLISH,"%.1f",it)} ?: "unavailable"
+        fun test(id:String,value:Double?,predicate:(Double)->Boolean)=edge(id,e.condition(value,predicate))>0
+        fun flag(id:String,value:Boolean?)=edge(id,e.condition(value))>0
 
-        // --- grid (state is always tracked, so the live notification can show "since")
-        val wasOn = Store.b("grid_on", true)
-        if (s.gridOn != wasOn) {
-            Store.quiet("grid_on", s.gridOn)
-            val last = Store.l("grid_changed", 0)
-            Store.quiet("grid_changed", now)
-            // Evidence for the grid-detection assumption: the grid voltage seen at the moment the state changed.
-            Store.quiet("grid_flips", (listOf("$now|${if (s.gridOn) "on" else "off"}|${s.acVolt}|${if (s.acKnown) "known" else "missing"}") +
-                Store.s("grid_flips", "").lines().filter { it.isNotBlank() }).take(30).joinToString("\n"))
-            if (s.gridOn && last > 0 && !wasOn) {
-                // grid just came back: keep the outage for the statistics
-                val old = Insights.decodeOutages(Store.s("outages", ""))
-                Store.quiet("outages", Insights.encodeOutages(listOf(Outage(last, now - last)) + old))
-            }
-            if (enabled("grid")) {
-                if (!s.gridOn) fire(ctx, "grid", "Grid power is OFF",
-                    "Running on ${if (s.pvWatt > 50) "solar and battery" else "battery"}. Battery ${s.battPct.toInt()}% (${s.battVolt} V), load ${s.loadW.toInt()} W.")
-                else fire(ctx, "grid", "Grid power is back",
-                    (if (last > 0) "It was off for ${dur(now - last)}. " else "") + "Grid ${s.acVolt.toInt()} V.")
-            }
-        } else if (Store.l("grid_changed", 0) == 0L) Store.quiet("grid_changed", now)
+        // The inverter AC acceptance state is not the physical breaker or an
+        // upstream utility outage. Unknown or old AC voltage cannot change it.
+        if(e.acVoltage!=null){
+            val wasOn=Store.b("grid_on",true)
+            val present=s.gridOn
+            if(present!=wasOn){
+                Store.quiet("grid_on",present)
+                Store.quiet("grid_changed",now)
+                Store.quiet("grid_flips",(listOf("$now|${if(present)"on" else "off"}|${e.acVoltage}|known")+
+                    Store.s("grid_flips","").lines().filter{it.isNotBlank()}).take(30).joinToString("\n"))
+                if(enabled("grid"))fire(ctx,"grid",
+                    if(present)"Inverter AC input accepted" else "Inverter AC input unavailable or outside limits",
+                    "Observed AC voltage ${number(e.acVoltage)} V. This does not establish utility outage or breaker position.")
+            }else if(Store.l("grid_changed",0)==0L)Store.quiet("grid_changed",now)
+        }
+        if(test("overload",e.load){it>=thr("overload")})
+            fire(ctx,"overload","Load is very high: ${number(e.load)} W",
+                "Observed inverter output is near the configured load warning level. Reduce load safely if needed; review the inverter manual.")
+        if(flag("batt_low",if(e.batteryVoltage==null || e.chargeW==null)null else
+                e.batteryVoltage>5 && e.batteryVoltage<=thr("batt_low") && e.chargeW<=0))
+            fire(ctx,"batt_low","Battery voltage low: ${number(e.batteryVoltage)} V",
+                "Observed battery voltage and charge power meet the configured warning condition. Review load and battery evidence; no charge setting has been changed.")
+        if(test("temp",e.temperature){it>=thr("temp")})
+            fire(ctx,"temp","Inverter is hot: ${number(e.temperature)} °C",
+                "Check accessible ventilation and reduce load safely. Fan reading: ${number(e.fan)}%.")
+        val err=e.faultText
+        if(flag("fault",err?.let{it.isNotEmpty() && !it.contains("Grid Line Fail",true)}))
+            fire(ctx,"fault","Inverter reports: $err",FaultInfo.explain(err!!))
+        if(flag("offline",e.ageMinutes?.let{it>=thr("offline")}))
+            fire(ctx,"offline","Solar device report is old",
+                "Last valid source timestamp is ${e.ageMinutes} minutes old. Check monitoring and connectivity.")
+        if(test("pv_volt",e.pvVoltage){it>=thr("pv_volt")})
+            fire(ctx,"pv_volt","Solar voltage high: ${number(e.pvVoltage)} V",
+                "Observed voltage exceeds the configured warning level. Have a qualified installer verify string design and manufacturer limits.")
+        if(test("pv_volt_crit",e.pvVoltage){it>=thr("pv_volt_crit")})
+            fire(ctx,"pv_volt_crit","Solar voltage critical: ${number(e.pvVoltage)} V",
+                "Observed voltage exceeds the configured critical warning level. Arrange qualified electrical review. Do not change energized wiring.")
 
-        if (edge("overload", s.loadW >= thr("overload")) > 0)
-            fire(ctx, "overload", "Load is very high: ${s.loadW.toInt()} W",
-                SystemProfile.current().let { p -> "The inverter capacity is ${p.ratedW.toInt()} W (${s.loadPct.toInt()}% used). Above ${(p.ratedW * p.overloadPct / 100).toInt()} W (${p.overloadPct.toInt()}%) the inverter stops after ${p.overloadSec.toInt()} seconds. Turn something off." })
+        // Existing legacy advisory records are not used as proof of electrical
+        // recovery. Do not record stale or ambiguous source data in them.
+        if(e.fresh && e.pvVoltage!=null)PvMax.record(e.pvVoltage)
+        if(e.fresh && e.batteryVoltage!=null && e.pvVoltage!=null && e.load!=null && e.temperature!=null &&
+            e.reportedSoc!=null && e.acVoltage!=null)DayStats.record(s)
 
-        if (edge("batt_low", s.battVolt > 5 && s.battVolt <= thr("batt_low") && s.chgW <= 0) > 0)
-            fire(ctx, "batt_low", "Battery low: ${s.battVolt} V",
-                "Battery is at ${s.battPct.toInt()}% and ${if (s.gridOn) "grid is available" else "there is no grid"}. Load ${s.loadW.toInt()} W.")
-
-        val observedTemperature = s.observedTempsC.maxOrNull()
-        if (edge("temp", observedTemperature != null && observedTemperature >= thr("temp")) > 0)
-            fire(ctx, "temp", "Inverter is hot: ${observedTemperature?.toInt() ?: "unknown"} °C",
-                "Fan at ${s.fan.toInt()}%. Check ventilation around the inverter and reduce the load.")
-
-        val err = s.error.trim()
-        val hasErr = err.isNotEmpty() && !err.equals("null", true) && !err.contains("Grid Line Fail", true)
-        if (edge("fault", hasErr) > 0) fire(ctx, "fault", "Inverter reports: $err", FaultInfo.explain(err))
-
-        if (edge("offline", s.updateAgeMin >= thr("offline")) > 0)
-            fire(ctx, "offline", "Solar device is offline",
-                "Last update was ${s.updateAgeMin} minutes ago (${s.lastUpdate}). Check the WiFi module and the inverter.")
-
-        if (edge("pv_volt", s.pvVolt >= thr("pv_volt")) > 0)
-            fire(ctx, "pv_volt", "Solar voltage high: ${s.pvVolt.toInt()} V", "The inverter's absolute maximum is 500 V and panel voltage rises in cold weather. Ask the installer to check the string's open-circuit voltage.")
-
-        if (edge("pv_volt_crit", s.pvVolt >= thr("pv_volt_crit")) > 0)
-            fire(ctx, "pv_volt_crit", "Solar voltage CRITICAL: ${s.pvVolt.toInt()} V", "Within a few volts of the 500 V limit. Above it the inverter can be damaged. If this repeats, one panel should come out of the string.")
-
-        PvMax.record(s.pvVolt)
-        DayStats.record(s)
-
-        if (edge("pv_power", s.pvWatt >= thr("pv_power")) > 0)
-            fire(ctx, "pv_power", "Solar power high: ${s.pvWatt.toInt()} W", "Solar input is close to the inverter's limit.")
-
-        if (edge("batt_over", s.battVolt >= thr("batt_over")) > 0)
-            fire(ctx, "batt_over", "Battery voltage high: ${s.battVolt} V", "Above the normal charging level. Check the charging settings and battery water.")
-
-        if (edge("grid_hi", s.gridOn && s.acVolt >= thr("grid_hi")) > 0)
-            fire(ctx, "grid_hi", "Grid voltage high: ${s.acVolt.toInt()} V", "High grid voltage can damage appliances.")
-
-        if (edge("grid_lo", s.gridOn && s.acVolt <= thr("grid_lo")) > 0)
-            fire(ctx, "grid_lo", "Grid voltage low: ${s.acVolt.toInt()} V", "Low grid voltage. The inverter may drop the grid.")
-
-        val siteKnown = Store.lat in -90f..90f && Store.lon in -180f..180f
-        val daylight = if (siteKnown) SunTimes.of(LocalDate.now(), Store.lat.toDouble(), Store.lon.toDouble()) else null
-        val t = LocalTime.now()
-        val midDay = daylight?.let { (rise, set) -> t.isAfter(rise.plusHours(3)) && t.isBefore(set.minusHours(3)) } == true
-        if (siteKnown && edge("no_solar", midDay && s.pvWatt <= thr("no_solar") && s.updateAgeMin in 0..10) > 0)
-            fire(ctx, "no_solar", "No solar production",
-                "Panels are giving ${s.pvWatt.toInt()} W in the middle of the day (${s.pvVolt.toInt()} V). Check the PV breaker and panels, unless it is very cloudy.")
-
-        if (edge("batt_pct", s.battPct > 0 && s.battPct <= thr("batt_pct")) > 0)
-            fire(ctx, "batt_pct", "Battery at ${s.battPct.toInt()}%", "Battery voltage ${s.battVolt} V.")
-
-        if (edge("freq", s.outFreq > 1 && abs(s.outFreq - 50.0) >= thr("freq")) > 0)
-            fire(ctx, "freq", "Frequency ${s.outFreq} Hz", "Output frequency is away from 50 Hz.")
-
-        if (edge("fan", s.fan >= thr("fan")) > 0)
-            fire(ctx, "fan", "Fan at full speed", "The fan has stayed at ${s.fan.toInt()}%. Temperature ${observedTemperature?.let { "${it.toInt()} °C" } ?: "unavailable"}.")
-
-        if (edge("drain", s.gridOn && s.disW >= thr("drain")) > 0)
-            fire(ctx, "drain", "Battery is draining while grid is on", "Discharging ${s.disW.toInt()} W. This is normal only in solar/SBU priority.")
-
-        if (edge("batt_full", s.battPct >= 100) > 0) fire(ctx, "batt_full", "Battery is full", "Battery ${s.battVolt} V.")
-
-        for (id in cleared.toList()) {
-            val r = byId[id] ?: continue
-            Notifier.show(ctx, 200 + rules.indexOf(r), Notifier.CH_ALERT, id + "_clear", "Back to normal: ${r.title}", "The condition has cleared.")
+        if(test("pv_power",e.pv){it>=thr("pv_power")})
+            fire(ctx,"pv_power","Solar power high: ${number(e.pv)} W","Observed solar input exceeds the configured warning level.")
+        if(test("batt_over",e.batteryVoltage){it>=thr("batt_over")})
+            fire(ctx,"batt_over","Battery voltage high: ${number(e.batteryVoltage)} V",
+                "Review the recorded charging conditions and verified manufacturer limits with a qualified technician.")
+        val gridKnown=e.acVoltage?.let{s.gridOn}
+        if(flag("grid_hi",if(gridKnown==null)null else gridKnown && e.acVoltage!!>=thr("grid_hi")))
+            fire(ctx,"grid_hi","Inverter AC input voltage high: ${number(e.acVoltage)} V","Review AC input conditions with a qualified electrician.")
+        if(flag("grid_lo",if(gridKnown==null)null else gridKnown && e.acVoltage!!<=thr("grid_lo")))
+            fire(ctx,"grid_lo","Inverter AC input voltage low: ${number(e.acVoltage)} V","The inverter may reject input outside its configured range.")
+        val siteKnown=Store.lat in -90f..90f && Store.lon in -180f..180f
+        val daylight=if(siteKnown)SunTimes.of(LocalDate.now(),Store.lat.toDouble(),Store.lon.toDouble())else null
+        val t=LocalTime.now()
+        val midDay=daylight?.let{(rise,set)->t.isAfter(rise.plusHours(3)) && t.isBefore(set.minusHours(3))}==true
+        if(flag("no_solar",if(daylight==null || e.pv==null)null else midDay && e.pv<=thr("no_solar")))
+            fire(ctx,"no_solar","Low observed solar production",
+                "Panels report ${number(e.pv)} W in the daytime comparison window. Weather, shading, curtailment and equipment conditions can all affect output.")
+        if(test("batt_pct",e.reportedSoc){it>0 && it<=thr("batt_pct")})
+            fire(ctx,"batt_pct","Reported battery level: ${number(e.reportedSoc)}%","Inverter-reported percentage is not independently calibrated charge.")
+        if(test("freq",e.frequency){it>1 && abs(it-50.0)>=thr("freq")})
+            fire(ctx,"freq","Output frequency ${number(e.frequency)} Hz","Observed output frequency is away from the configured reference.")
+        if(test("fan",e.fan){it>=thr("fan")})
+            fire(ctx,"fan","Fan at warning level","Observed fan reading ${number(e.fan)}%. Inverter temperature ${number(e.temperature)} °C.")
+        if(flag("drain",if(gridKnown==null || e.dischargeW==null)null else gridKnown && e.dischargeW>=thr("drain")))
+            fire(ctx,"drain","Battery discharging while AC input accepted",
+                "Observed discharge power ${number(e.dischargeW)} W. This can occur under normal operating priorities.")
+        if(test("batt_full",e.reportedSoc){it>=100})
+            fire(ctx,"batt_full","Inverter reports 100% battery","Reported percentage does not establish a verified full-charge reference.")
+        for(id in cleared.toList()){
+            val r=byId[id] ?:continue
+            Notifier.show(ctx,200+rules.indexOf(r),Notifier.CH_ALERT,id+"_clear",
+                "Condition cleared: ${r.title}","A fresh eligible observation no longer meets this warning condition.")
         }
         cleared.clear()
-
-        val lastMode = Store.s("last_mode", "")
-        if (s.mode.isNotBlank() && s.mode != lastMode) {
-            Store.quiet("last_mode", s.mode)
-            if (lastMode.isNotBlank() && enabled("mode")) fire(ctx, "mode", "Mode: ${s.mode}", "Changed from $lastMode.")
+        val lastMode=Store.s("last_mode","")
+        if(e.fresh && s.mode.isNotBlank() && s.mode!=lastMode){
+            Store.quiet("last_mode",s.mode)
+            if(lastMode.isNotBlank() && enabled("mode"))fire(ctx,"mode","Mode: ${s.mode}","Changed from $lastMode.")
         }
     }
 
@@ -224,7 +207,7 @@ object FaultInfo {
         "01" to "Fan is locked while the inverter is off. Check that the fan can spin.",
         "02" to "Over temperature. Improve ventilation and reduce load.",
         "03" to "Battery voltage is too high. Check charger settings.",
-        "04" to "Battery low. The battery was drained to the low-voltage level; the inverter may shut the output down. Reduce night load, or raise the battery cut-off voltage so the battery stops earlier.",
+        "04" to "Battery low. The battery was drained to the low-voltage level; the inverter may shut the output down. Reduce load safely and review manufacturer limits with a qualified technician.",
         "05" to "Output short circuit or over temperature inside. Check the house wiring and appliances.",
         "06" to "Output voltage too high.",
         "07" to "Overload time-out. The load stayed above capacity for too long; reduce the load.",
