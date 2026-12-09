@@ -37,6 +37,7 @@ object WeatherRepository {
             Store.set("weather_training_from",MeterAccounting.date(System.currentTimeMillis()).toString())
             ForecastAuditRepository.clear()
             GridForecastAuditRepository.clear()
+            SunsetPathAuditRepository.clear()
         }
         Store.set("weather_confirmed_site",signature)
         Store.set("weather_consent",confirmed)
@@ -48,6 +49,7 @@ object WeatherRepository {
         clearArchiveView()
         ForecastAuditRepository.clear()
             GridForecastAuditRepository.clear()
+            SunsetPathAuditRepository.clear()
         for (kind in listOf("forecast","archive")) {
             Store.quiet("weather_${kind}_json","")
             Store.quiet("weather_${kind}_site","")

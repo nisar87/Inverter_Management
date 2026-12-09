@@ -115,6 +115,7 @@ fun BatteryScreen() {
         if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
             val cycles = state.cycleReview?.takeIf { relevant && pk.nisar.solarmaster.data.BatteryCycleRepository.current(it,now) }
             BatteryCycleCard(cycles?.evidence)
+            SunsetAuditCard(pk.nisar.solarmaster.data.SunsetPathAuditRepository.current(state.sunsetAudit,p,now))
         }
         Section("Observed battery stress")
         val days=if(relevant) state.days else emptyList()
