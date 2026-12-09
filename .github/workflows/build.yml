@@ -37,7 +37,7 @@ jobs:
             exit 1
           fi
       - name: Server tests
-        run: cd server && node --test test/server.test.js test/ai.test.js test/authority.test.js test/shared.test.js test/lifecycle.test.js test/pairing.test.js
+        run: cd server && node --test test/*.test.js
       - name: Unit tests
         shell: bash
         run: |

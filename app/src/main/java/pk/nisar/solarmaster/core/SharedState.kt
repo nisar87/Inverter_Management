@@ -31,8 +31,21 @@ object SharedParse {
             SharedRequest(it.getString("requestId"), it.getString("kind"), it.getString("target"), it.getString("value"), it.getString("by"), it.getLong("at"), it.getString("state"), it.optText("observed"),
                 it.optText("grantId"), if (it.has("gen") && !it.isNull("gen")) it.getLong("gen") else null, if (it.has("ig") && !it.isNull("ig")) it.getLong("ig") else null)
         }
-        val t = j.optJSONObject("telemetry")?.let {
-            SharedTelemetry(it.getLong("atMs"), it.optLong("receivedAt", 0), it.optString("by", ""), it.optLong("generation", 0), it.optJSONObject("status"), it.optJSONObject("breaker"), if (it.has("ageMs") && !it.isNull("ageMs")) it.getLong("ageMs") else null)
+        // Malformed live data must not prevent applying otherwise valid journal
+        // events; reject the live projection rather than coercing numeric strings.
+        val t=j.optJSONObject("telemetry")?.let{obj->
+            runCatching{
+                fun long(k:String):Long{
+                    val v=obj.get(k)
+                    require(v is Number && v.toDouble().isFinite() && v.toDouble()==v.toLong().toDouble())
+                    return v.toLong()
+                }
+                val by=obj.get("by") as? String ?:error("Invalid telemetry origin")
+                val at=long("atMs");val received=long("receivedAt");val gen=long("generation")
+                require(at>0 && received>0 && gen>0 && by.isNotBlank())
+                SharedTelemetry(at,received,by,gen,obj.optJSONObject("status"),obj.optJSONObject("breaker"),
+                    if(obj.isNull("ageMs"))null else long("ageMs"))
+            }.getOrNull()
         }
         val floors = HashMap<String, Long>()
         j.optJSONObject("floors")?.let { f -> f.keys().forEach { k -> floors[k] = f.optLong(k) } }

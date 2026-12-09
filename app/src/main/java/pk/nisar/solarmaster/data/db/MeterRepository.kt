@@ -50,7 +50,9 @@ data class MeterSnapshot(
     fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
     fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
         allowance(meter).remaining.takeIf {
-            error == null && MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
+            error == null && (!Store.ready || (!Store.b("meter_selection_review",false) &&
+                Store.l("meter_allocation_review_at",0)==0L)) &&
+                MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
                 lastCounterAt != null && lastCounterAt >= selectedAt && active != null
         }
 }
@@ -58,6 +60,12 @@ data class MeterSnapshot(
 /** Database operations run on the IO dispatcher. No hardware writes. No inferred initial selection. */
 object MeterRepository {
     val state = MutableStateFlow(MeterSnapshot())
+    /** No database or repository monitor: safe after a Room import transaction. */
+    fun invalidateSelectionBudget(){
+        val s=state.value
+        state.value=s.copy(active=null,allowances=List(2){MeterAllowance(null,null,null)},
+            outlooks=listOf(null,null),error="Meter selection needs review. Confirm the physical meter and reconcile both baselines.")
+    }
     private fun db() = History.meterDatabase() ?: error("Meter database is not ready")
     private var dailyCache: Triple<LocalDate, Long, List<DailyUse>>? = null
     private const val DAILY_CACHE_MS = 30 * 60_000L

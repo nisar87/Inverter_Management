@@ -50,8 +50,10 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     override fun markRefused(table: String, localId: Long, reason: String) {
         // The row is kept in its table and listed as a conflict; it is only removed from the "still to send" set so it is not retried every round.
         recordConflict(SyncConflict(table, "local#$localId", reason, System.currentTimeMillis()))
-        if(table=="meter" && db().meterJournal().byId(localId)?.kind in setOf("selection","observation"))
+        if(table=="meter" && db().meterJournal().byId(localId)?.kind in setOf("selection","observation")){
             Store.markMeterSelectionConflict()
+            MeterRepository.invalidateSelectionBudget()
+        }
         markPushed(table, localId)
     }
 
@@ -124,8 +126,11 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
                 }
                 0L
             }
-            val same=if(row.kind=="selection" && row.selectionId!=null)dao.selectionsByPortable(row.selectionId).singleOrNull()
-                else dao.find(row.kind,row.meter,row.atMs)
+            val portableRows=if(row.kind=="selection" && row.selectionId!=null)dao.selectionsByPortable(row.selectionId) else null
+            if(portableRows!=null && portableRows.size>1){
+                conflict("Duplicate local selection identity");return@Runnable
+            }
+            val same=if(portableRows!=null)portableRows.singleOrNull() else dao.find(row.kind,row.meter,row.atMs)
             if(same!=null){
                 if(same.value!=row.value || same.periodStart!=row.periodStart || same.uncertainty!=row.uncertainty ||
                     same.atMs!=row.atMs || same.meter!=row.meter || same.generation!=local){
@@ -149,6 +154,7 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
             markApplied("meter",id)
             if(result!=Applied.CONFLICT)result=Applied.INSERTED
         })
+        if(result==Applied.CONFLICT)MeterRepository.invalidateSelectionBudget()
         return result
     }
 
