@@ -72,7 +72,7 @@ object Store {
             is Long -> text.toLongOrNull()?.let { set(k, it) }
             is Boolean -> text.toBooleanStrictOrNull()?.let { set(k, it) }
             is String -> set(k, text)
-            null -> when (kind) { 'f' -> text.toFloatOrNull()?.let { set(k, it) }; 'i' -> text.toIntOrNull()?.let { set(k, it) }; else -> set(k, text) }
+            null -> when (kind) { 'f' -> text.toFloatOrNull()?.let { set(k, it) }; 'i' -> text.toIntOrNull()?.let { set(k, it) }; 'b' -> text.toBooleanStrictOrNull()?.let { set(k, it) }; else -> set(k, text) }
             else -> {}
         }
     }

@@ -35,7 +35,8 @@ object Engine {
             if (now - lastPoll in 0..19_999L) return@withLock cached
             lastPoll = now
             // Observe the LAN breaker independently of vendor cloud availability.
-            try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
+            val master = pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()
+            if (master) try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
             val loadGeneration = Store.loadGeneration()
             val s = when {
                 Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also { try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { } }
@@ -44,8 +45,8 @@ object Engine {
                 else -> null
             }
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
-            try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
-            try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
+            if (master) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
+            if (master) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
             try { SimController.evaluate() } catch (e: Exception) { }
             s
         }

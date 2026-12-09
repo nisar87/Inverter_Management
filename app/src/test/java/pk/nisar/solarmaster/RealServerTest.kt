@@ -53,6 +53,10 @@ class MemStore(override val installNonce: String = java.util.UUID.randomUUID().t
         if (maint.any { it.task == row.task && it.atMs == row.atMs && it.kind == row.kind }) return Applied.EXISTS
         maint += row; applied.getOrPut("maint") { HashSet() }.add(maint.size - 1); return Applied.INSERTED
     }
+    val days = ArrayList<PortableDay>(); private val sentDays = HashSet<PortableDay>(); var keyed = false
+    override fun pendingDays(limit: Int) = days.filter { it !in sentDays }.take(limit)
+    override fun markDayPushed(d: PortableDay) { sentDays += d }
+    override fun applyDay(d: PortableDay): Applied { if (keyed) return Applied.EXISTS; if (days.any { it.date == d.date }) return Applied.EXISTS; days += d; sentDays += d; return Applied.INSERTED }
     override fun prefs(): Map<String, String> = prefMap.toMap()
     override fun lastSeenPrefs(): Map<String, String> = seen.toMap()
     override fun setPrefs(applied: Map<String, String>) { prefMap.putAll(applied); seen.putAll(applied) }
@@ -89,7 +93,7 @@ class RealServerTest {
         val link = DeviceLink(t(), { token })
         return Phone(r.value!!.deviceId, token, link, MemStore())
     }
-    private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen)
+    private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen, { gen() != null })
     private fun code() = owner("/api/authority/pair", JSONObject()).getString("code")
 
     @Test fun twoPhonesShareOneInstallationAndASecondaryNeedsNoKeys() {
@@ -213,5 +217,25 @@ class RealServerTest {
         // The old master can no longer write anything for that request, and the server shows it needs a human review.
         assertTrue("the server marks it as needing review", page.requests.any { it.state == "UNCONFIRMED" })
         assertEquals("not_controller", master.link.sharedEvent("request.confirm", JSONObject().put("requestId", out.single().requestId).put("outcome", "CONFIRMED"), "late-1", gen).reason)
+    }
+
+    @Test fun dailyTotalsFromTheMasterReachAPhoneWithNoInverterKeyAndAPhoneThatHasItsOwnKeepsItsOwn() {
+        val (master, second, gen) = twoPhones()
+        master.store.days += PortableDay("2026-12-08", 9.5, 1.0, 2.0, 3.0, 4.0, 7.0, 2800.0, 1900.0)
+        assertTrue(engine(master) { gen }.cycle().ok)
+        val r = engine(second) { null }.cycle(); assertEquals(1, r.applied)
+        assertEquals(9.5, second.store.days.single().pv, 0.0)
+        // The master's partial "today" total keeps growing: the newer value replaces the old one on the server and reaches the other phone.
+        master.store.days += PortableDay("2026-12-09", 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 600.0, 300.0)
+        master.store.days += PortableDay("2026-12-09", 4.0, 0.0, 0.0, 0.0, 0.0, 1.5, 900.0, 400.0)
+        engine(master) { gen }.cycle(); engine(second) { null }.cycle()
+        assertTrue(second.store.days.any { it.date == "2026-12-09" })
+        // A phone that is not the master never uploads daily totals.
+        second.store.days += PortableDay("2026-12-07", 99.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        assertEquals(0, engine(second) { null }.cycle().pushed)
+        // A phone holding its own inverter data keeps it.
+        val third = pairPhone("phone-third-00003", "Third", master.link.createPairingCode().value!!.code) { null }
+        third.store.keyed = true
+        assertEquals(0, engine(third) { null }.cycle().applied.let { third.store.days.size })
     }
 }

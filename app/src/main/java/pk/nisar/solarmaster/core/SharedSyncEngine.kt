@@ -8,6 +8,8 @@ data class PortableMeterRow(val meter: Int, val kind: String, val atMs: Long, va
 data class PortableBill(val meter: Int, val revision: Int, val readingDate: String, val savedAt: Long, val provenance: String, val details: Map<String, Any?>)
 data class PortableMaint(val task: String, val atMs: Long, val kind: String, val dueDate: String, val intervalDays: Int, val lastChecked: String, val outcome: String, val reason: String, val note: String, val profile: String)
 
+data class PortableDay(val date: String, val pv: Double, val pvBatt: Double, val gridBatt: Double, val battLoad: Double, val gridLoad: Double, val outLoad: Double, val peakPv: Double, val peakLoad: Double)
+
 enum class Applied { INSERTED, EXISTS, DEFERRED, CONFLICT }
 
 /** What the sync needs from a phone's local storage. The Room-backed version lives in the data layer; tests use memory. */
@@ -26,6 +28,10 @@ interface SyncStore {
     fun prefs(): Map<String, String>
     fun lastSeenPrefs(): Map<String, String>
     fun setPrefs(applied: Map<String, String>)
+    /** Daily energy totals. Only the phone that holds the inverter key has them first-hand; others receive them. */
+    fun pendingDays(limit: Int): List<PortableDay> = emptyList()
+    fun markDayPushed(d: PortableDay) {}
+    fun applyDay(d: PortableDay): Applied = Applied.EXISTS
 }
 
 data class SyncReport(val pushed: Int = 0, val applied: Int = 0, val deferred: Int = 0, val skipped: Int = 0, val conflicts: List<String> = emptyList(), val error: String? = null) {
@@ -38,10 +44,10 @@ data class SyncReport(val pushed: Int = 0, val applied: Int = 0, val deferred: I
  * A refused row is skipped with a note rather than blocking everything behind it; an unreachable server stops the round and
  * leaves the rest for the next one. Nothing here can switch equipment.
  */
-class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStore, private val me: String, private val generation: () -> Long?) {
+class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStore, private val me: String, private val generation: () -> Long?, private val isMaster: () -> Boolean = { false }) {
     companion object {
         /** Settings every phone shares. Secrets (inverter, Tuya, OpenAI keys) and per-phone choices are deliberately absent. */
-        val SHARED_PREFS = setOf("rate", "capacity_w", "panel_w", "lat", "lon", "reading_day", "switch_a", "switch_b", "pump_month", "warn_levels", "reminder_times")
+        val SHARED_PREFS = setOf("rate", "capacity_w", "panel_w", "lat", "lon", "reading_day", "switch_a", "switch_b", "pump_month", "warn_levels", "reminder_times", "ai_auto")
         private val PERMANENT = setOf("invalid", "fact_conflict", "not_controller", "too_old", "op_conflict", "expected_rev_required")
         private const val BATCH = 100
         fun meterPayload(r: PortableMeterRow): JSONObject = JSONObject().put("meter", r.meter).put("kind", r.kind).put("atMs", r.atMs).put("value", r.value)
@@ -88,6 +94,13 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
             send("maint.row", maintPayload(m), opId("t", id)) { skipped++ } ?: return stopped("The server did not take the maintenance records.")
             store.markPushed("maint", id); pushed++
         }
+        if (isMaster()) for (d in store.pendingDays(60)) {
+            val ok = listOf(d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad).all { it.isFinite() && it >= 0 && it < 1_000_000 }
+            if (!ok) { store.markDayPushed(d); skipped++; continue }
+            val p = JSONObject().put("date", d.date).put("pv", d.pv).put("pvBatt", d.pvBatt).put("gridBatt", d.gridBatt).put("battLoad", d.battLoad).put("gridLoad", d.gridLoad).put("outLoad", d.outLoad).put("peakPv", d.peakPv).put("peakLoad", d.peakLoad)
+            send("day.row", p, "d-${store.installNonce.take(8)}-${d.date}-${(d.hashCode().toLong() and 0xffffffffL).toString(16)}") { skipped++ } ?: return stopped("The server did not take the daily totals.")
+            store.markDayPushed(d); pushed++
+        }
         // Preferences: a value changed on this phone since it last saw the server's value is sent; the server keeps the latest write.
         val seen = store.lastSeenPrefs(); val sent = LinkedHashMap<String, String>()
         for ((k, v) in store.prefs()) if (k in SHARED_PREFS && seen[k] != v && v.length <= 200) {
@@ -107,6 +120,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                         "meter.row" -> store.applyMeter(parseMeter(e.payload))
                         "bill.record" -> store.applyBill(parseBill(e.payload))
                         "maint.row" -> store.applyMaint(parseMaint(e.payload))
+                        "day.row" -> { val q = e.payload; store.applyDay(PortableDay(q.getString("date"), q.getDouble("pv"), q.getDouble("pvBatt"), q.getDouble("gridBatt"), q.getDouble("battLoad"), q.getDouble("gridLoad"), q.getDouble("outLoad"), q.getDouble("peakPv"), q.getDouble("peakLoad"))) }
                         "pref.set" -> { if (e.payload.getString("key") in SHARED_PREFS) newPrefs[e.payload.getString("key")] = e.payload.getString("value"); Applied.EXISTS }
                         else -> Applied.EXISTS
                     }

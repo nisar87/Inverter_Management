@@ -27,6 +27,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 class TunerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
+        // Learning belongs to the master phone; a linked phone that is not the confirmed master does none of it.
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
+        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) return Result.success()
         try { pk.nisar.solarmaster.core.TunerRun.daily(applicationContext) } catch (e: Exception) { }
         return Result.success()
     }
@@ -91,6 +94,9 @@ class AiReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
         Store.init(applicationContext)
         if (!Store.b("ai_auto", false) || !pk.nisar.solarmaster.data.DeviceLinkRepository.configured) return@withContext Result.success()
+        // Scheduled analysis is the master's job; other phones only read the reports and may ask for one by hand.
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
+        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) return@withContext Result.success()
         try {
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))
             // The server is the authority on what exists and on whether a paid attempt was already made, so nothing is marked as

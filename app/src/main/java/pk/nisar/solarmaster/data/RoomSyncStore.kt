@@ -88,11 +88,30 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
         return result
     }
 
-    private val kinds = mapOf("rate" to 'f', "capacity_w" to 'f', "panel_w" to 'f', "lat" to 'f', "lon" to 'f', "reading_day" to 'i', "switch_a" to 'i', "switch_b" to 'i', "pump_month" to 'f', "warn_levels" to 's', "reminder_times" to 's')
+    private val kinds = mapOf("rate" to 'f', "capacity_w" to 'f', "panel_w" to 'f', "lat" to 'f', "lon" to 'f', "reading_day" to 'i', "switch_a" to 'i', "switch_b" to 'i', "pump_month" to 'f', "warn_levels" to 's', "reminder_times" to 's', "ai_auto" to 'b')
     override fun prefs(): Map<String, String> = kinds.keys.mapNotNull { k -> Store.rawPref(k)?.let { k to it } }.toMap()
     override fun lastSeenPrefs(): Map<String, String> = kinds.keys.mapNotNull { k -> Store.s("seen_pref_$k", "").takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
     override fun setPrefs(applied: Map<String, String>) {
         for ((k, v) in applied) { val kind = kinds[k] ?: continue; Store.setRawPref(k, v, kind); Store.quiet("seen_pref_$k", v) }
+    }
+
+    // Daily totals: sent again whenever they change (the current day keeps growing), received only by phones with no inverter key.
+    private fun dayHash(d: DayUsage) = listOf(d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }.hashCode().toString(16)
+    private fun sentDays(): Map<String, String> = Store.s("day_sent", "").split(';').mapNotNull { it.split('=').takeIf { p -> p.size == 2 }?.let { p -> p[0] to p[1] } }.toMap()
+    override fun pendingDays(limit: Int): List<PortableDay> {
+        val sent = sentDays()
+        return Store.days.values.filter { sent[it.date] != dayHash(it) }.take(limit).map { PortableDay(it.date, it.pv, it.pvBatt, it.gridBatt, it.battLoad, it.gridLoad, it.outLoad, it.peakPv, it.peakLoad) }
+    }
+    override fun markDayPushed(d: PortableDay) {
+        val h = dayHash(DayUsage(d.date, d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad))
+        val m = sentDays().toMutableMap(); m[d.date] = h
+        Store.quiet("day_sent", m.entries.sortedBy { it.key }.takeLast(420).joinToString(";") { "${it.key}=${it.value}" })
+    }
+    override fun applyDay(d: PortableDay): Applied {
+        if (Store.apiKey.isNotEmpty()) return Applied.EXISTS                 // a phone with its own inverter data keeps it
+        val n = DayUsage(d.date, d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad)
+        if (Store.days[d.date] == n) return Applied.EXISTS
+        Store.putDays(listOf(n)); return Applied.INSERTED
     }
 
     companion object {

@@ -89,6 +89,12 @@ object DeviceLinkRepository {
     /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */
     fun linkOrNull(): DeviceLink? = identity()?.let { link(it) }
 
+    /**
+     * Autonomous work (learning, forecasting, battery tuning, scheduled AI) belongs to the master. A phone that is linked and not the
+     * confirmed master does none of it, and a linked phone that cannot be confirmed does not fall back to doing it alone.
+     */
+    fun mayRunAutonomous(mono: Long = monoClock()): Boolean = !configured || state.value.role(mono) == DeviceRole.CONTROLLER
+
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false
         if (n != ServerUrl.normalize(Store.s("server_url", ""))) { epoch.incrementAndGet(); state.value = LinkState() }
@@ -137,6 +143,7 @@ object DeviceLinkRepository {
      * Returns null on success or a plain-words problem. A reinstall or a lost credential uses a recovery code the same way.
      */
     fun pair(input: String, name: String): String? {
+        if (pk.nisar.solarmaster.ui.Demo.on) return "Leave demo mode before joining an installation."
         val link = PairingLinks.parse(input) ?: return "That is not a valid pairing code or link."
         val origin = link.server ?: ServerUrl.normalize(Store.s("server_url", "")) ?: ServerUrl.normalize(defaultServer)
             ?: return "This code does not say which server to use. Open the full link or QR from the master phone."
@@ -361,7 +368,7 @@ object DeviceLinkRepository {
         lastSharedMono = mono
         val startEpoch = epoch.get()
         val report = try {
-            SharedSyncEngine(link(id), RoomSyncStore(deviceId()), deviceId()) { state.value.status?.generation }.cycle()
+            SharedSyncEngine(link(id), RoomSyncStore(deviceId()), deviceId(), { state.value.status?.generation }, { state.value.role(monoClock()) == DeviceRole.CONTROLLER }).cycle()
         } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
         if (epoch.get() == startEpoch) { sharedReport.value = report; if (report.applied > 0) Store.bump() }
     }
