@@ -13,14 +13,16 @@ import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.Store
 
 @Composable
-internal fun BatteryCareReviewCard(now:Long) {
+internal fun BatteryCareReviewCard() {
     if(Demo.on)return
     val battery by BatteryRepository.state.collectAsState()
     val link by DeviceLinkRepository.state.collectAsState()
     val settings by Store.version.collectAsState()
     var expanded by remember{mutableStateOf(false)}
+    var now by remember{mutableLongStateOf(System.currentTimeMillis())}
+    LaunchedEffect(Unit){while(true){now=System.currentTimeMillis();kotlinx.coroutines.delay(30_000)}}
     val s=battery.careReview
-    val evidence=remember(s,now,link,settings){s?.takeIf{BatteryCareRepository.current(it,now)}?.evidence}
+    val evidence=remember(s,now,link,settings){s?.takeIf{BatteryCareRepository.current(it,System.currentTimeMillis())}?.evidence}
     Section("Battery care insights")
     GCard(Modifier.fillMaxWidth().padding(bottom=10.dp)) {
         if(evidence==null || evidence.coveredMinutes==0) {
