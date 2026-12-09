@@ -66,10 +66,10 @@ class HomeDashboardUiTest {
         }
         compose.waitForIdle()
     }
-    private fun screenshot(name:String){
+    private fun screenshot(name:String,target:SemanticsNodeInteraction=compose.onRoot()){
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val dir=File(ctx.getExternalFilesDir(null),"product-review").apply{mkdirs()}
-        val image=compose.onRoot().captureToImage().asAndroidBitmap()
+        val image=target.captureToImage().asAndroidBitmap()
         File(dir,"$name.png").outputStream().use{check(image.compress(Bitmap.CompressFormat.PNG,100,it))}
     }
 
@@ -82,7 +82,7 @@ class HomeDashboardUiTest {
         compose.onNodeWithText("Meter allowances").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("58.4 kWh left").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Check meter readings").performScrollTo().assertIsDisplayed()
-        screenshot("home-meters-light")
+        screenshot("home-meters-light",compose.onNodeWithTag("home-meter-panel").performScrollTo().assertIsDisplayed())
         compose.onNodeWithText("Meter allowances").performScrollTo().performClick()
         org.junit.Assert.assertEquals(1,meterClicks.get())
         compose.onNodeWithText("Explore forecast").performScrollTo().performClick()

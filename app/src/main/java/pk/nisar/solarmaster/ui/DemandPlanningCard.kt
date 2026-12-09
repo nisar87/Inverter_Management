@@ -1,24 +1,24 @@
 package pk.nisar.solarmaster.ui
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.ui.quality.*
 import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandComparison?) {
     var details by remember { mutableStateOf(false) }
-    GCard(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
+    GCard(Modifier.fillMaxWidth().padding(vertical=8.dp).testTag("planning-demand-card")) {
         Text("Tomorrow's energy demand",color=C.text,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
         if(demand==null) {
             Text("Learning from at least seven sufficiently complete historical days. No demand estimate yet.",color=C.dim,fontSize=T.cap)
@@ -29,23 +29,27 @@ internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandCo
         Text("Typical inverter-output demand · ${p.daily.lowKwh.f1()}–${p.daily.highKwh.f1()} kWh historical planning range",
             color=C.text,fontSize=T.cap)
         Text("${p.qualifiedDays} qualified days · lowest coverage ${p.lowestCoveragePct.f0()}%",color=C.dim,fontSize=T.cap)
-        val max=maxOf(0.01,p.hours.maxOf { it.typicalKwh },solar?.hours?.maxOf { it.typicalSolarAcKwh } ?: 0.0)
-        Canvas(Modifier.fillMaxWidth().height(98.dp).padding(top=8.dp).semantics {
-            contentDescription="Hourly typical inverter energy demand" + if(solar!=null) " compared with an illustrative direct solar scenario" else ""
-        }) {
+        val maximum=remember(p,solar){maxOf(0.01,p.hours.maxOf { it.typicalKwh },solar?.hours?.maxOf { it.typicalSolarAcKwh } ?: 0.0)}
+        val demandColor=C.load
+        val solarColor=C.solar
+        Spacer(Modifier.fillMaxWidth().height(98.dp).padding(top=8.dp).semantics {
+            contentDescription="Hourly typical inverter energy demand" + if(solar!=null)
+                " compared with an illustrative direct solar scenario. Filled left bars show demand; outlined right bars show the solar scenario."
+                else ". Filled bars show demand."
+        }.drawWithCache {
             val slot=size.width/24
-            p.hours.forEachIndexed { i,h ->
-                val load=(h.typicalKwh/max*size.height).toFloat()
-                val sun=(solar?.hours?.get(i)?.typicalSolarAcKwh?.div(max)?.times(size.height)?.toFloat()) ?: 0f
-                drawRect(C.load.copy(alpha=0.9f),Offset(i*slot+slot*0.10f,size.height-load),Size(slot*0.38f,load))
-                if(sun>0f) drawRect(C.solar,Offset(i*slot+slot*0.52f,size.height-sun),Size(slot*0.38f,sun))
+            val bars=buildList {
+                p.hours.forEachIndexed { i,h ->
+                    val load=(h.typicalKwh/maximum*size.height).toFloat()
+                    val sun=(solar?.hours?.get(i)?.typicalSolarAcKwh?.div(maximum)?.times(size.height)?.toFloat()) ?: 0f
+                    if(load>0f) add(PlanningBar(i*slot+slot*0.10f,size.height-load,slot*0.38f,load,demandColor,true))
+                    if(sun>0f) add(PlanningBar(i*slot+slot*0.52f,size.height-sun,slot*0.38f,sun,solarColor,false))
+                }
             }
-        }
+            onDrawBehind { bars.forEach { drawPlanningBar(it) } }
+        })
         HourlyPlanningAxis()
-        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text("Demand",color=C.load,fontSize=T.cap,fontWeight=FontWeight.SemiBold)
-            if(solar!=null) Text("Solar scenario",color=C.solar,fontSize=T.cap,fontWeight=FontWeight.SemiBold)
-        }
+        PlanningChartLegend("Demand",demandColor,true,if(solar!=null) "Solar scenario" else null,solarColor,false)
         if(solar!=null) {
             RowItem("Direct solar scenario gap","${solar.directSolarGapKwh.f1()} kWh",
                 "Additional energy from storage or supply in this illustrative hourly comparison")

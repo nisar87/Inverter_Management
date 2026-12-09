@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: product-quality-device-${{ github.ref }}
+  group: product-quality-device-${{ github.ref }}-${{ contains(github.event.head_commit.message, '[profile]') && 'profile' || 'regression' }}
   cancel-in-progress: false
 jobs:
   quality-device:

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -254,7 +255,7 @@ internal fun HomeOutlookCard(now:Long,onForecast:()->Unit,onBattery:()->Unit){
 
 @Composable
 internal fun HomeMeterPanel(names:List<String>,active:Int?,remaining:List<Long?>,onMeters:()->Unit){
-    GCard(Modifier.fillMaxWidth().padding(bottom=8.dp),onClick=onMeters){
+    GCard(Modifier.fillMaxWidth().padding(bottom=8.dp).testTag("home-meter-panel"),onClick=onMeters){
         Row(verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("Meter allowances",color=C.text,fontSize=T.title,fontWeight=FontWeight.Bold)

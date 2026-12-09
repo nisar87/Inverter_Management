@@ -8,6 +8,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
@@ -51,10 +52,10 @@ class AdaptiveQualityUiTest {
         compose.waitForIdle()
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, target: SemanticsNodeInteraction = compose.onRoot()) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(context.getExternalFilesDir(null), "product-review").apply { mkdirs() }
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bitmap = target.captureToImage().asAndroidBitmap()
         File(dir, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
 
@@ -63,7 +64,9 @@ class AdaptiveQualityUiTest {
         render(320.dp, 2f, true) {
             GCard(Modifier.fillMaxWidth()) {
                 RowItem("Charge / discharge MAE", "12.3 / 14.8 Ah", "Verified measured current paths")
-                RowItem("Review confirmed bill", "PKR 12,345.67", "Actual billed amount") { clicks.incrementAndGet() }
+                Box(Modifier.fillMaxWidth().testTag("adaptive-bill-evidence")) {
+                    RowItem("Review confirmed bill", "PKR 12,345.67", "Actual billed amount") { clicks.incrementAndGet() }
+                }
             }
         }
         val label = compose.onNodeWithText("Charge / discharge MAE", useUnmergedTree = true).assertIsDisplayed()
@@ -82,7 +85,7 @@ class AdaptiveQualityUiTest {
         compose.runOnIdle { assertEquals(1, clicks.get()) }
         compose.onNodeWithText("PKR 12,345.67", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Actual billed amount", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        capture("adaptive-bill-row-dark-320-2x")
+        capture("adaptive-bill-row-dark-320-2x", compose.onNodeWithTag("adaptive-bill-evidence").performScrollTo().assertIsDisplayed())
     }
 
     @Test fun wideNormalTextRetainsSideBySideValues() {
