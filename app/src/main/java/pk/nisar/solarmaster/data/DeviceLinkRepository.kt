@@ -130,13 +130,74 @@ object DeviceLinkRepository {
     fun mayRunAutonomous(mono: Long = monoClock()): Boolean = workAllowed(mono,false)
     fun vendorAllowed(): Boolean = workAllowed(monoClock(),true)
 
+    private class MinuteSession(val link:DeviceLink,val scope:String,val current:()->Boolean,
+        val writer:()->pk.nisar.solarmaster.data.db.MinuteWriter?)
+    private fun minuteSession():MinuteSession?{
+        val id=identity() ?:return null
+        val e=epoch.get();val phone=deviceId()
+        val scope=java.security.MessageDigest.getInstance("SHA-256").digest(
+            ("minutes-v1|"+id.origin+"|"+phone).toByteArray()).joinToString(""){"%02x".format(it)}
+        fun current()=epoch.get()==e && identity()==id && deviceId()==phone &&
+            Store.secureOk && !pk.nisar.solarmaster.ui.Demo.on
+        fun writer():pk.nisar.solarmaster.data.db.MinuteWriter?{
+            if(!current() || !mayRunAutonomous())return null
+            val a=state.value.status ?:return null
+            val you=a.you ?:return null
+            if(you!=a.controllerId || !a.youAreController || !a.controllerHealthy || a.state!="active")return null
+            return pk.nisar.solarmaster.data.db.MinuteWriter(a.generation,credentialScope(id,a.generation,you),
+                Store.loadGeneration()).takeIf{it.valid() && current()}
+        }
+        return MinuteSession(link(id),scope,::current,::writer)
+    }
+
+    /** Freeze source and installation BEFORE starting a vendor read.
+     * No subsequent transfer/key edit is allowed to re-label the observation. */
+    internal fun captureMinute():((Status)->Unit)?{
+        if(!vendorAllowed())return null
+        val session=minuteSession() ?:return null
+        val writer=session.writer() ?:return null
+        val storage=pk.nisar.solarmaster.data.db.SharedMinuteStorage.store(session.scope) ?:return null
+        val bound=storage.cursor()?.streamId ?:return null
+        val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}.getOrNull() ?:return null
+        return { s->
+            val valid={session.current() && session.writer()==writer && storage.cursor()?.streamId==bound &&
+                Store.s("vendor_zone","Asia/Karachi")==zone.id}
+            if(valid()){
+                val row=SharedMinuteCodec.fromStatus(s,zone)
+                if(row!=null){
+                    val staged=storage.stage(row,writer,valid)
+                    if(staged==pk.nisar.solarmaster.data.db.MinuteStage.CAPACITY && session.current())
+                        minuteReport.value=minuteReport.value.copy(error="local_history_capacity")
+                }
+            }
+        }
+    }
+
+    val minuteReport=MutableStateFlow(MinuteSyncReport())
+    private val minuteFlight=java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Independently scheduled, one bounded page + batch. Never wait on this
+     * from the heartbeat, vendor polling or actuator paths. */
+    fun syncMinutes(){
+        val session=minuteSession() ?:return
+        val linkState=state.value
+        val last=linkState.lastOkMono ?:return
+        if(monoClock()-last !in 0..DeviceRoles.MAX_STATE_AGE_MS || linkState.error!=null)return
+        if(!minuteFlight.compareAndSet(false,true))return
+        try{
+            val storage=pk.nisar.solarmaster.data.db.SharedMinuteStorage.store(session.scope) ?:return
+            val result=try{MinuteSyncEngine(session.link,storage,session.current,session.writer).cycle()}
+                catch(_:Exception){MinuteSyncReport(error="history_storage_or_transport_error")}
+            if(session.current())minuteReport.value=result
+        }finally{minuteFlight.set(false)}
+    }
+
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false
         synchronized(applyLock) {
             if (n != ServerUrl.normalize(Store.s("server_url", ""))) {
                 if(member && Store.s("install_member","").isEmpty())
                     remember(Store.s("device_token_origin","").ifEmpty{"remembered_member"})
-                epoch.incrementAndGet(); state.value = LinkState()
+                epoch.incrementAndGet(); state.value = LinkState(); minuteReport.value=MinuteSyncReport()
                 Store.forgetProvisionedCredentials()
             }
             Store.set("server_url", n)
@@ -170,7 +231,7 @@ object DeviceLinkRepository {
                 clearPending()
                 Store.forgetProvisionedCredentials()
                 Store.set("server_url", b); Store.set("device_token_origin", b); remember(b); Store.deviceToken = token
-                state.value = LinkState()
+                state.value = LinkState(); minuteReport.value=MinuteSyncReport()
             }
             null
         } catch (e: IOException) { "The server could not be reached." } catch (e: Exception) { "The server gave an unexpected answer." }
@@ -203,7 +264,7 @@ object DeviceLinkRepository {
             Store.set("device_id", v.deviceId)
             Store.forgetProvisionedCredentials()
             Store.set("server_url", origin); Store.set("device_token_origin", origin); remember(origin); Store.deviceToken = v.token
-            state.value = LinkState()
+            state.value = LinkState(); minuteReport.value=MinuteSyncReport()
         }
         incomingPairing.value = null
         return null
@@ -242,7 +303,7 @@ object DeviceLinkRepository {
             epoch.incrementAndGet(); clearPending()
             Store.forgetProvisionedCredentials()
             Store.deviceToken = ""; Store.set("device_token_origin", "")
-            state.value = LinkState()
+            state.value = LinkState(); minuteReport.value=MinuteSyncReport()
         }
     }
 
@@ -252,7 +313,7 @@ object DeviceLinkRepository {
         if(!MembershipDeparture.mayUseStandalone(member))
             return "This phone belongs to a shared installation. Reconnect or request a recovery code. Standalone requires a separately commissioned isolated installation."
         epoch.incrementAndGet(); clearPending()
-        state.value = LinkState()
+        state.value = LinkState(); minuteReport.value=MinuteSyncReport()
         null
     }
 
@@ -271,7 +332,7 @@ object DeviceLinkRepository {
      */
     fun sync(mono: Long = monoClock()) = synchronized(syncLock) sync@{
         val id = identity()
-        if (id == null) { synchronized(applyLock) { state.value = LinkState() }; return@sync }
+        if (id == null) { synchronized(applyLock) { state.value = LinkState(); minuteReport.value=MinuteSyncReport() }; return@sync }
         val startEpoch = epoch.get()
         val l = link(id)
         val prev = state.value
@@ -467,7 +528,7 @@ object DeviceLinkRepository {
 
     private var loops: List<kotlinx.coroutines.Job> = emptyList()
     /**
-     * Three independent loops, so slow or large data transfers can never delay the heartbeat that keeps the master's authority alive:
+     * Independent loops, so slow or large data transfers do not share the heartbeat's synchronous work that keeps the master's authority alive:
      * authority (status, heartbeat, approval), shared data (bounded, cancellable, single-flight) and command requests.
      */
     @Synchronized fun startLoop() {
@@ -479,7 +540,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() })
+        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() })
     }
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */

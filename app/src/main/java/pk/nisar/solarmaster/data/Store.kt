@@ -30,6 +30,7 @@ object Store {
         openSecureStorage(app)
         loadDays()
         pk.nisar.solarmaster.data.db.History.init(app)
+        pk.nisar.solarmaster.data.db.SharedMinuteStorage.init(app)
         pk.nisar.solarmaster.data.db.History.save(days.values.toList())
     }
 

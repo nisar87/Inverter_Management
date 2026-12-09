@@ -64,10 +64,16 @@ object Engine {
 
     private suspend fun pollOnce(ctx: Context): Status? {
         return try {
+            val source=Store.loadGeneration()
+            val wasMember=pk.nisar.solarmaster.data.DeviceLinkRepository.member
+            val sharedCapture=runCatching{pk.nisar.solarmaster.data.DeviceLinkRepository.captureMinute()}.getOrNull()
             val s = SolarApi.status()
-            if(!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()){
+            if(!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() || source!=Store.loadGeneration() ||
+                wasMember!=pk.nisar.solarmaster.data.DeviceLinkRepository.member){
                 status.value=null;return null
             }
+            // Persist newly observed shared evidence independently of live projection.
+            try{sharedCapture?.invoke(s)}catch(_:Exception){}
             status.value = s
             error.value = null
             AlertEngine.evaluate(ctx, s)
