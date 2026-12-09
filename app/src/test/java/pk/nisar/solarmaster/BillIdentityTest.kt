@@ -38,6 +38,29 @@ class BillIdentityTest {
         // An explicit association to the other free slot also requires physical verification.
         assertEquals(BillRoute(BillRouteStatus.REGISTER,0,true),BillRouting.resolve(key(),emptyList(),setOf(1),0))
     }
+    @Test fun reviewedDigestRequiresExactlyRegisteredIdentity() {
+        val a=RegisteredBillMeter(0,key())
+        val b=RegisteredBillMeter(1,key("0002234567","01002000300005","SP654321"))
+        val digest=BillRouting.reviewedDigest(0,listOf(a,b))!!
+        assertTrue(digest.matches(Regex("[0-9a-f]{64}")))
+        assertEquals(digest,BillRouting.reviewedDigest(0,listOf(b,a)))
+        assertEquals(digest,BillRouting.reviewedDigest(0,listOf(a)))
+        assertNotEquals(digest,BillRouting.reviewedDigest(1,listOf(b)))
+        assertNull(BillRouting.reviewedDigest(1,listOf(a)))
+        assertNull(BillRouting.reviewedDigest(2,listOf(a,b)))
+        assertNull(BillRouting.reviewedDigest(0,listOf(a,a)))
+        assertNull(BillRouting.reviewedDigest(0,listOf(a,b.copy(identity=a.identity))))
+    }
+    @Test fun accountOrPhysicalSlotChangesInvalidateDigest() {
+        val old=key()
+        val digest=BillRouting.reviewedDigest(0,listOf(RegisteredBillMeter(0,old)))
+        val changed=listOf(key(a="0009999999"),key(b="01002000300006"),key(c="SP111111"))
+        for(identity in changed){
+            assertNotEquals(digest,BillRouting.reviewedDigest(0,listOf(RegisteredBillMeter(0,identity))))
+        }
+        assertNotEquals(digest,BillRouting.reviewedDigest(1,listOf(RegisteredBillMeter(1,old))))
+        assertNull(BillRouting.reviewedDigest(0,listOf(RegisteredBillMeter(0,old.copy(serialHash="invalid")))))
+    }
     @Test fun thirdAccountAndCorruptRegistryRefused() {
         val old=listOf(RegisteredBillMeter(0,key()),RegisteredBillMeter(1,key("0002234567","01002000300005","SP654321")))
         assertEquals(BillRouteStatus.FULL,BillRouting.resolve(key("0003333333","01002000300006","SP444444"),old,setOf(0,1)).status)

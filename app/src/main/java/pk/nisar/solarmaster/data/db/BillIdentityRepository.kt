@@ -42,6 +42,28 @@ object BillIdentityRepository {
     fun registered():List<RegisteredBillMeter> =
         if(!standalone()) emptyList() else runCatching{db().billIdentities().all().map{it.model()}}.getOrDefault(emptyList())
 
+    /** Read-only input to the combined lead-owned account review flow.
+     * The caller must supply the current authoritative controller permit,
+     * not a display role, stale link, or unconditional true. Until the
+     * architecture branch is integrated, there is no production caller.
+     * No new registration, slot assignment or raw identity is exposed. */
+    internal fun reviewedIdentityDigest(slot:Int,controllerPermitted:()->Boolean):String?{
+        if(slot !in 0..1)return null
+        fun allowed()=Store.ready && Store.secureOk && !Demo.on &&
+            pk.nisar.solarmaster.data.DeviceLinkRepository.configured && controllerPermitted()
+        return runCatching{
+            if(!allowed())return@runCatching null
+            val database=db()
+            val digest=database.runInTransaction(Callable{
+                if(!allowed())return@Callable null
+                val rows=database.billIdentities().all()
+                if(rows.any{it.registeredAt<=0})return@Callable null
+                BillRouting.reviewedDigest(slot,rows.map{it.model()})
+            })
+            digest?.takeIf{allowed()}
+        }.getOrNull()
+    }
+
     fun preview(key:BillIdentityKey?,association:Int?=null):BillRoute {
         if(!standalone()) return BillRoute(BillRouteStatus.SHARED_PENDING)
         return try {
