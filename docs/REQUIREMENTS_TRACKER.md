@@ -81,3 +81,7 @@ Handover checkpoint 3283590 passed run 48156286689. The branch then advanced (74
 Needs live hardware, credentials or owner approval (nothing was done): breaker actuation and commissioning, real OpenAI key and first paid call, server host/TLS provisioning, enrolling real phones, Tuya historical-consumption access beyond current credentials, release signing.
 
 Nothing here is live-device, visual-review or commissioning evidence. Room schema upgrades keep the database; a downgrade to an older binary needs a compatible backup or a forward fix. Switching remains gated.
+
+### B03 — Adaptive AC-return recovery charging (owner addition, 9 Dec 2026)
+
+Simulate a temporary utility-current recovery after a measured prolonged AC-input interruption and stable return. Consider qualified current-based reserve, remaining nighttime demand, fresh fixed-site useful-solar window (not sunrise alone), full-charge reference review and remaining meter allowance; return to base scenario once target/window is reached. User's illustrative normal/boost values: 10 A / up to 40 A. Status: pure state/policy + existing-poll advisory screen implemented; CI pending. No physical setting support, battery or inverter manufacturer limits, temperature sensor, source-separated charging, durable write/restore state, combined authority or commissioned actuation verified. Do not infer actual grid outage or claim safe settings from scenarios. No charge voltages/cut-offs touched.

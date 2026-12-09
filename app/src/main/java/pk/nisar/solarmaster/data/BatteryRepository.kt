@@ -15,6 +15,8 @@ data class BatterySnapshot(val anchor: BatteryAnchor? = null, val reserve: Reser
 object BatteryRepository {
     val state = MutableStateFlow(BatterySnapshot())
     private const val ANCHOR = "battery_anchor_v1"
+    private const val RECOVERY_ANCHOR = "battery_recovery_anchor_v1"
+    private var lastSource = ""
     private var lastProfile = ""
     private var lastHistoryAt = 0L
     private var lastHistory = emptyList<BatteryMinute>()
@@ -29,6 +31,8 @@ object BatteryRepository {
         return value[0].toLongOrNull()?.takeIf { it > 0 }?.let { BatteryAnchor(it,100.0,value[1]) }
     }
 
+    private fun recoverySource()=ProductAnalysis.fingerprint(Store.loadGeneration()+"|"+Store.s("vendor_zone","Asia/Karachi"))
+    private fun recoveryBinding(a:BatteryAnchor)=ProductAnalysis.fingerprint("${a.minute}|${a.profileKey}|${recoverySource()}")
     private fun fromMinute(p: SystemProfile, today: LocalDate): Long {
         val installed = runCatching { YearMonth.parse(p.installed).atDay(1) }.getOrDefault(today)
         val changed = runCatching { LocalDate.parse(SystemProfile.healthSince()) }.getOrDefault(installed)
@@ -48,7 +52,21 @@ object BatteryRepository {
             sample.dischargeA != null && sample.dischargeA in 0.0..2.0) {
             "Wait for a fresh observation without a substantial discharge load"
         }
+        val source=recoverySource()
+        Store.set(RECOVERY_ANCHOR,"")
         Store.set(ANCHOR,"${sample.minute};${profileKey(p)}")
+        // Only a newly reviewed full reference backed by the current live
+        // provider minute qualifies for the recovery scenario. No imported or
+        // pre-existing unbound anchor is silently adopted.
+        val live=pk.nisar.solarmaster.service.Engine.status.value
+        val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}.getOrNull()
+        val liveAt=if(zone!=null && live!=null)VendorObservation.timestampMs(live.lastUpdate,zone)else null
+        val row=History.meterDatabase()?.telemetry()?.range(sample.minute,sample.minute+1)?.singleOrNull()
+        if(ProductAnalysis.allowed() && live!=null && liveAt!=null && liveAt/60_000==sample.minute &&
+            now-liveAt in 0..120_000 && live.fetchedAt in liveAt..now && !live.stale &&
+            row?.source=="live_verified_v3" && live.observedBattV==sample.volts &&
+            live.observedChargeA==sample.chargeA && live.observedDischargeA==sample.dischargeA &&
+            source==recoverySource())anchor(p)?.let{Store.set(RECOVERY_ANCHOR,recoveryBinding(it))}
         runCatching { BatteryCycleRepository.record(p,sample.minute) }
         lastHistoryAt=0
         refresh(now,true)
@@ -56,6 +74,7 @@ object BatteryRepository {
 
     @Synchronized fun clear(now: Long = System.currentTimeMillis()) {
         Store.set(ANCHOR,"")
+        Store.set(RECOVERY_ANCHOR,"")
         runCatching { BatteryCycleRepository.clear() }
         refresh(now,true)
     }
@@ -65,10 +84,11 @@ object BatteryRepository {
         SystemProfile.syncSignature()
         val p=SystemProfile.current()
         val key=profileKey(p)
+        val source=recoverySource()
         val a=anchor(p)
         val minute=now/60_000L
         val snapshot=try {
-            if(force || key!=lastProfile || now-lastHistoryAt !in 0..59_999L) {
+            if(force || key!=lastProfile || source!=lastSource || now-lastHistoryAt !in 0..59_999L) {
                 val from=fromMinute(p,MeterAccounting.date(now))
                 val rows=if(from>minute)emptyList() else (History.meterDatabase() ?:error("Telemetry storage unavailable")).telemetry().range(from,minute+1)
                 fun sample(row:pk.nisar.solarmaster.data.db.TelemetryRow)=BatteryMinute(row.minute,row.battV,row.chargeA,row.dischargeA,row.reportedSoc)
@@ -76,6 +96,7 @@ object BatteryRepository {
                 lastVerifiedHistory=rows.filter{it.source=="live_verified_v3"}.map(::sample)
                 lastHistoryAt=now
                 lastProfile=key
+                lastSource=source
             }
             val r=if(p.isFlooded) BatteryIntelligence.estimate(a,lastHistory,p.capAh,key,minute) else null
             val backup=BatteryIntelligence.backup(r,lastHistory,p.capAh,p.reservePct,minute)
@@ -93,6 +114,22 @@ object BatteryRepository {
         } else snapshot
         state.value=withPlan
         return withPlan
+    }
+
+    /** Separate stricter scenario anchor. Reuse already loaded verified live
+     * rows only; never train or fetch again for recovery. History is not yet
+     * equipment-epoch scoped across every phone, so this is still advisory. */
+    @Synchronized fun recoveryEstimate(now:Long):ReserveEstimate?{
+        if(!ProductAnalysis.allowed())return null
+        val p=SystemProfile.current()
+        val a=anchor(p) ?:return null
+        val source=recoverySource()
+        if(!p.isFlooded || lastProfile!=profileKey(p) || lastSource!=source ||
+            !state.value.loaded || now-lastHistoryAt !in 0..120_000 ||
+            Store.s(RECOVERY_ANCHOR,"")!=recoveryBinding(a))return null
+        return BatteryIntelligence.estimate(a,lastVerifiedHistory,p.capAh,profileKey(p),now/60_000L)
+            ?.takeIf{it.uncertaintyPct<=30.0 && it.highPct-it.lowPct<=30.0 &&
+                source==recoverySource() && ProductAnalysis.allowed()}
     }
 
     /** Simulation only: the estimate with its bounds, or null when unknown, stale, changed-profile or too uncertain. */
