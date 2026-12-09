@@ -16,7 +16,7 @@ data class SharedPage(val rev: Long, val upTo: Long, val more: Boolean, val even
                       val openCommands: Int, val floors: Map<String, Long>, val telemetry: SharedTelemetry?)
 
 object SharedParse {
-    private fun JSONObject.opt(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
+    private fun JSONObject.optText(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
     private fun objects(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
 
     fun page(j: JSONObject): SharedPage {
@@ -25,7 +25,7 @@ object SharedParse {
                 if (it.has("gen") && !it.isNull("gen")) it.getLong("gen") else null, it.getJSONObject("payload"))
         }
         val requests = objects(j.optJSONArray("openRequests")).map {
-            SharedRequest(it.getString("requestId"), it.getString("kind"), it.getString("target"), it.getString("value"), it.getString("by"), it.getLong("at"), it.getString("state"), it.opt("observed"))
+            SharedRequest(it.getString("requestId"), it.getString("kind"), it.getString("target"), it.getString("value"), it.getString("by"), it.getLong("at"), it.getString("state"), it.optText("observed"))
         }
         val t = j.optJSONObject("telemetry")?.let {
             SharedTelemetry(it.getLong("atMs"), it.optLong("receivedAt", 0), it.optString("by", ""), it.optLong("generation", 0), it.optJSONObject("status"), it.optJSONObject("breaker"))
@@ -47,7 +47,7 @@ object SharedProjection {
         val raw = events.filter { it.type == "grid.switch" }.map {
             val p = it.payload
             SwitchEntry(p.getLong("atMs"), p.getString("source"), p.getString("action"), if (p.isNull("solarW")) null else p.getDouble("solarW"),
-                p.getString("reason"), p.getString("result"), p.opt("requestId"), p.opt("intent"))
+                p.getString("reason"), p.getString("result"), p.optText("requestId"), p.optText("intent"))
         }.distinctBy { it.atMs to it.action }.sortedBy { it.atMs }
         // A period is measured only between two CONFIRMED changes. An uncertain one never becomes a known duration.
         val out = ArrayList<SwitchEntry>()
@@ -58,7 +58,7 @@ object SharedProjection {
         }
         return out.reversed()
     }
-    private fun JSONObject.opt(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
+    private fun JSONObject.optText(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
 
     /** Shared preferences: the latest write per key wins. */
     fun preferences(events: List<SharedEvent>): Map<String, String> {
