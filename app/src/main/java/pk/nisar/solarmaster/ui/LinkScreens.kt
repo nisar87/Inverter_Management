@@ -65,6 +65,7 @@ fun PhonesScreen() {
                     Pill("Unlink this phone", C.warn) { DeviceLinkRepository.unlink(); msg = null }
                 }
                 AddPhone()
+                ManagePhones()
                 Text("Choosing who is the controller is done by the owner from the server, not from here.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
             }
         }
@@ -133,4 +134,56 @@ private fun AddPhone() {
         androidx.compose.foundation.text.selection.SelectionContainer { Text(c.link ?: c.code, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
     }
     msg?.let { Text(it, color = C.warn, fontSize = T.cap) }
+}
+
+/** Who is in the household, who is the master, and the safe ways to change that. Revoking and recovery need the owner passcode. */
+@Composable
+private fun ManagePhones() {
+    val scope = rememberCoroutineScope()
+    val link by DeviceLinkRepository.state.collectAsState()
+    var phones by remember { mutableStateOf<List<pk.nisar.solarmaster.core.PhoneInfo>>(emptyList()) }
+    var handover by remember { mutableStateOf<String?>(null) }
+    var accept by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf<String?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val me = link.status?.you
+    val iAmMaster = link.role(DeviceLinkRepository.monoClock()) == pk.nisar.solarmaster.core.DeviceRole.CONTROLLER
+    fun reload() { scope.launch(Dispatchers.IO) { phones = DeviceLinkRepository.linkOrNull()?.phones()?.value ?: phones } }
+    LaunchedEffect(link.lastOkMono) { reload() }
+    Text("Phones in this installation", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+    phones.filter { !it.revoked }.forEach { p ->
+        Text((p.name.ifBlank { p.id }) + (if (p.controller) " — master" else "") + (if (p.id == me) " (this phone)" else ""), color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        if (iAmMaster && !p.controller) Pill("Make this the master", C.accentSoft, Modifier.padding(top = 2.dp)) {
+            scope.launch(Dispatchers.IO) { val r = DeviceLinkRepository.linkOrNull()?.beginTransfer(p.id); handover = r?.value; msg = if (r?.value == null) "Could not start the hand-over (${r?.reason})." else null }
+        }
+    }
+    handover?.let { n ->
+        Text("Hand-over code (type it on the other phone within a few minutes):", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+        androidx.compose.foundation.text.selection.SelectionContainer { Text(n, color = C.text, fontSize = T.body) }
+        Pill("Cancel hand-over", C.warn, Modifier.padding(top = 4.dp)) { scope.launch(Dispatchers.IO) { DeviceLinkRepository.linkOrNull()?.cancelTransfer(); handover = null } }
+    }
+    if (!iAmMaster) {
+        OutlinedTextField(value = accept, onValueChange = { accept = it.trim().take(40) }, label = { Text("Hand-over code from the master phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        Pill("Become the master", C.accent, Modifier.padding(top = 6.dp)) {
+            if (accept.isNotEmpty()) scope.launch(Dispatchers.IO) {
+                val r = DeviceLinkRepository.linkOrNull()?.acceptTransfer(accept)
+                msg = if (r?.ok == true) "This phone is now the master." else "The code was not accepted."
+                if (r?.ok == true) { accept = ""; DeviceLinkRepository.sync() }
+            }
+        }
+    }
+    Text("Owner actions (passcode, not saved)", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+    Text("Use these to remove a lost phone, to give a reinstalled phone a new code, or to choose a new master when the old one is gone.", color = C.dim, fontSize = T.cap)
+    OutlinedTextField(value = pass, onValueChange = { pass = it.take(100) }, label = { Text("Owner passcode") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+    phones.filter { !it.revoked }.forEach { p ->
+        Text(p.name.ifBlank { p.id }, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Revoke", C.warn) { if (pass.isNotEmpty()) scope.launch(Dispatchers.IO) { val r = DeviceLinkRepository.ownerAction(pass, "/api/authority/revoke", org.json.JSONObject().put("deviceId", p.id)); msg = r.message; reload() } }
+            Pill("Recovery code", C.accentSoft) { if (pass.isNotEmpty()) scope.launch(Dispatchers.IO) { val r = DeviceLinkRepository.ownerAction(pass, "/api/authority/pair", org.json.JSONObject().put("replace", p.id)); recovery = r.json?.optString("link")?.ifEmpty { null } ?: r.json?.optString("code"); msg = r.message } }
+            if (!p.controller) Pill("Make master (old one lost)", C.warn) { if (pass.isNotEmpty()) scope.launch(Dispatchers.IO) { val r = DeviceLinkRepository.ownerAction(pass, "/api/authority/takeover", org.json.JSONObject().put("to", p.id).put("acknowledged", true)); msg = r.message; reload(); DeviceLinkRepository.sync() } }
+        }
+    }
+    recovery?.let { Text("Recovery code for that phone (works once, five minutes):", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)); androidx.compose.foundation.text.selection.SelectionContainer { Text(it, color = C.text, fontSize = T.cap) } }
+    msg?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
 }

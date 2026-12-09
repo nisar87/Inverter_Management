@@ -164,6 +164,31 @@ object DeviceLinkRepository {
         return null
     }
 
+    data class OwnerResult(val ok: Boolean, val message: String, val json: JSONObject? = null)
+
+    /**
+     * An owner-only server action (revoke a phone, make a recovery code, take over a lost master). The passcode is used for this one call
+     * and is never stored. It is a different credential from this phone's own, so it works even when this phone is not trusted.
+     */
+    fun ownerAction(passcode: String, path: String, body: JSONObject): OwnerResult {
+        if (pk.nisar.solarmaster.ui.Demo.on) return OwnerResult(false, "Demo mode does not change anything.")
+        val base = ServerUrl.normalize(Store.s("server_url", "")) ?: return OwnerResult(false, "No server is set.")
+        val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build()
+        fun post(p: String, b: JSONObject, session: String?): HttpReply {
+            val rb = Request.Builder().url(base + p).post(b.toString().toRequestBody("application/json".toMediaType()))
+            session?.let { rb.header("Authorization", "Bearer $it") }
+            return http.newCall(rb.build()).execute().use { r -> HttpReply(r.code, r.body?.string() ?: "") }
+        }
+        return try {
+            val login = post("/api/login", JSONObject().put("passcode", passcode), null)
+            if (login.code == 429) return OwnerResult(false, "Too many wrong tries. Wait and try again.")
+            if (login.code != 200) return OwnerResult(false, "The passcode was not accepted.")
+            val r = post(path, body, JSONObject(login.body).getString("token"))
+            val j = try { JSONObject(r.body) } catch (e: Exception) { JSONObject() }
+            if (r.code == 200 && j.optBoolean("ok", true)) OwnerResult(true, "Done.", j) else OwnerResult(false, "The server refused (${j.optString("reason", "error")}).", j)
+        } catch (e: IOException) { OwnerResult(false, "The server could not be reached.") } catch (e: Exception) { OwnerResult(false, "The server gave an unexpected answer.") }
+    }
+
     fun unlink() {
         synchronized(applyLock) {
             epoch.incrementAndGet(); clearPending()
