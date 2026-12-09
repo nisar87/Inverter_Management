@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -28,6 +29,8 @@ import pk.nisar.solarmaster.data.LocalBillScan
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.ProductAnalysis
+import pk.nisar.solarmaster.data.SharedFinanceRepository
+import pk.nisar.solarmaster.data.FinanceReceipt
 import pk.nisar.solarmaster.core.finance.*
 import pk.nisar.solarmaster.ui.quality.BillFinanceOverview
 import pk.nisar.solarmaster.ui.quality.financePkr
@@ -52,8 +55,27 @@ fun BillHistoryScreen(meter: Int, back: ()->Unit) {
         val history=rows
         val financeLink by DeviceLinkRepository.state.collectAsState()
         val financeVersion by Store.version.collectAsState()
-        // Existing confirmed history flow only. Until the lead provides source-bound
-        // billing terms and shared finance snapshots, linked phones do not calculate.
+        // Linked screens read the same server-validated estimate. Neither
+        // master nor viewer invokes the local tariff engine from the UI.
+        val member=DeviceLinkRepository.member
+        val configured=DeviceLinkRepository.configured
+        var receipt by remember(meter,member){mutableStateOf<FinanceReceipt?>(null)}
+        var tick by remember{mutableIntStateOf(0)}
+        LaunchedEffect(member,configured,meter,financeLink.status?.generation,financeLink.status?.you){
+            receipt=null
+            if(!member || !configured)return@LaunchedEffect
+            while(true){
+                receipt=withContext(Dispatchers.IO){SharedFinanceRepository.pull()}
+                delay(30_000)
+            }
+        }
+        LaunchedEffect(member){
+            if(!member)return@LaunchedEffect
+            while(true){delay(1000);tick++}
+        }
+        val shared=remember(receipt,financeLink,financeVersion,tick,member,meter){
+            receipt?.current()?.takeIf{member && it.fence.meter==meter}
+        }
         val financeAllowed=ProductAnalysis.allowed() && BillIdentityRepository.standalone()
         if(financeAllowed) {
             val review=remember(meter,history,financeLink,financeVersion) {
@@ -63,7 +85,7 @@ fun BillHistoryScreen(meter: Int, back: ()->Unit) {
             }
             val examples=remember { IescoReferenceExamples.examples() }
             BillFinanceOverview(review,projection=null,reference=examples)
-        } else BillFinanceOverview(null,null,sharedPending=true)
+        } else BillFinanceOverview(null,null,sharedPending=true,sharedProjection=shared)
         if(history==null) Text("Loading bill history…",color=C.dim)
         else if(history.isEmpty()) Text("No confirmed bills for $name.",color=C.dim)
         else history.forEach { bill ->

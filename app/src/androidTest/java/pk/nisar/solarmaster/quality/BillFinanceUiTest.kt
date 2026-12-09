@@ -123,6 +123,28 @@ class BillFinanceUiTest {
         compose.onAllNodesWithText("PKR 585.30").assertCountEquals(1)
     }
 
+    @Test fun sharedProjectionUsesServerAmountsOnlyAndPreservesUnknownFixedCharge() {
+        val fence=FinanceFence(0,"sel-"+"a".repeat(32),now-90000,now-1000,now-120000,
+            start,2,now-120000,now-60000,now-60000,today.withDayOfMonth(1),20,21,22,
+            "b".repeat(32),3,"c".repeat(32),"d".repeat(32),1,2,end,java.time.YearMonth.from(end),
+            IescoTariff2026.VERSION,BillingScenarioClass.PROTECTED,"e".repeat(32))
+        fun cost(u:Long,paisa:Long)=FinanceScenario(u,paisa,null,null,null)
+        val server=SharedFinanceEnvelope(7,now,0,fence,SharedFinanceProjection(11000,14,
+            cost(16900,170000),cost(17000,180000),cost(19900,190000)))
+        render(true, compact=true){
+            BillFinanceOverview(review,projection,IescoReferenceExamples.examples(),sharedPending=true,
+                sharedProjection=server)
+        }
+        compose.onNodeWithText("Shared bill forecast").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("PKR 1,800.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Typical modeled energy charge only").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Not established").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("PKR 3,000.00").assertDoesNotExist()
+        compose.onNodeWithText("PKR 2,414.70").assertDoesNotExist()
+        compose.onNodeWithText("Tariff examples").assertDoesNotExist()
+        capture("finance-shared-energy-only-dark-320-2x")
+    }
+
     @Test fun sharedPendingNeverDisplaysLocalActualOrEstimatedAmounts() {
         render(true) { BillFinanceOverview(review, projection, IescoReferenceExamples.examples(), sharedPending = true) }
         compose.onNodeWithText("Awaiting the master's shared financial evidence.").assertIsDisplayed()

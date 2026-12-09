@@ -582,6 +582,7 @@ object DeviceLinkRepository {
         val id = identity() ?: return
         if (state.value.lastOkMono == null || mono - lastSharedMono in 0..29_999L) return
         if (!sharedFlight.compareAndSet(false, true)) return                      // one sync at a time
+        var financeReport:SyncReport?=null
         try {
             lastSharedMono = mono
             val startEpoch = epoch.get()
@@ -591,8 +592,11 @@ object DeviceLinkRepository {
             val report = try {
                 SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
             } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
-            if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0 }
+            if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0; financeReport=report }
         } finally { sharedFlight.set(false) }
+        // Pricing observes committed sync progress, never runs under the
+        // shared-flight lock or the independent heartbeat loop.
+        financeReport?.let{runCatching{LinkedFinanceCoordinator.afterLedger(it)}}
     }
 
     /** A forecast may use only a fully caught-up ledger. Read the existing

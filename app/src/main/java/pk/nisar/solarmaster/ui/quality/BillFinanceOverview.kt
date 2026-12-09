@@ -9,6 +9,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pk.nisar.solarmaster.core.BillInput
+import pk.nisar.solarmaster.core.SharedFinanceEnvelope
+import pk.nisar.solarmaster.core.FinanceScenario
 import pk.nisar.solarmaster.core.finance.*
 import pk.nisar.solarmaster.ui.*
 import java.math.BigDecimal
@@ -27,13 +29,15 @@ private fun units(value: Long) = BillInput.display(value) + " kWh"
 @Composable
 internal fun BillFinanceOverview(history: RecordedBillHistory?, projection: MeterBillProjectionResult?,
                                  reference: List<ReferenceEnergyComparison> = emptyList(), sharedPending: Boolean = false,
-                                 reconciliation: HistoricalBaseComparison? = null) {
+                                 reconciliation: HistoricalBaseComparison? = null,
+                                 sharedProjection: SharedFinanceEnvelope? = null) {
     var historyDetails by rememberSaveable { mutableStateOf(false) }
     var referenceDetails by rememberSaveable { mutableStateOf(false) }
     GCard(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text("Electricity costs", color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
         if (sharedPending) {
-            Text("Awaiting the master's shared financial evidence.", color = C.dim, fontSize = T.body)
+            if(sharedProjection==null)Text("Awaiting the master's shared financial evidence.", color = C.dim, fontSize = T.body)
+            else SharedBillForecastContent(sharedProjection)
             return@GCard
         }
         if (history is RecordedBillHistory.Available && history.recent.isNotEmpty()) {
@@ -156,4 +160,35 @@ private fun BillForecastContent(result: MeterBillProjectionResult?) {
             Text("Needs a confirmed billing window, tariff and meter-specific usage evidence. A calendar estimate or prior bill alone cannot predict the amount payable.", color = C.dim, fontSize = T.cap)
         }
     }
+}
+
+
+/** Only a current server receipt is supplied by the linked-screen host.
+ * This leaf does not reconstruct a tariff, expose an epoch or price a second
+ * meter. Unknown fixed charges remain unknown, never zero. */
+@Composable
+private fun SharedBillForecastContent(s:SharedFinanceEnvelope){
+    val p=s.projection
+    val f=s.fence
+    val fullBase=listOf(p.low,p.typical,p.high).all{it.modelledBasePaisa!=null}
+    fun amount(v:FinanceScenario)=if(fullBase)v.modelledBasePaisa!! else v.energyChargePaisa
+    Text("Shared bill forecast",color=C.text,fontSize=T.body,fontWeight=FontWeight.SemiBold)
+    Text(financePkr(amount(p.typical)),color=C.grid,fontSize=24.sp,fontWeight=FontWeight.Bold)
+    Text(if(fullBase)"Typical modeled base charges" else "Typical modeled energy charge only",
+        color=C.dim,fontSize=T.cap)
+    Text(financePkr(amount(p.low))+" – "+financePkr(amount(p.high))+" · conditional scenario range",
+        color=C.text,fontSize=T.body)
+    RowItem("Projected billed energy",units(p.typical.unitsHundredths),
+        units(p.low.unitsHundredths)+" – "+units(p.high.unitsHundredths))
+    RowItem("Energy charge",financePkr(p.typical.energyChargePaisa))
+    RowItem("Fixed charge",p.typical.fixedChargePaisa?.let(::financePkr) ?: "Not established")
+    p.typical.minimumMonthlyPaisa?.let{RowItem("Minimum monthly charge",financePkr(it))}
+    Text("Meter "+(f.meter+1)+" · "+f.billReading+" – "+f.reading,color=C.dim,fontSize=T.cap)
+    Text("Assumed classification: "+f.assumedClass.name.lowercase().replaceFirstChar{it.uppercase()}+
+        " · "+p.qualifiedDays+" qualified historical days",color=C.dim,fontSize=T.cap)
+    Text("Last verified shared estimate · current meter stays selected. Based on qualified historical usage, not a weather-adjusted price.",
+        color=C.dim,fontSize=T.cap)
+    Text("Not total payable: fuel and quarterly adjustments, taxes, fees, arrears and other bill adjustments are not forecast.",
+        color=C.dim,fontSize=T.cap)
+    Text("Tariff: "+f.tariffVersion,color=C.dim,fontSize=T.cap)
 }
