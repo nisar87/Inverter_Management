@@ -28,6 +28,7 @@ interface BillMeterIdentityDao {
  * Registration does not select the active meter or create usage/reconciliation anchors. */
 object BillIdentityRepository {
     fun standalone():Boolean = Store.ready && !Demo.on && Store.secureOk &&
+        !pk.nisar.solarmaster.data.DeviceLinkRepository.member &&
         Store.s("server_url","").isBlank() && Store.s("device_token_origin","").isBlank() && Store.deviceToken.isBlank()
 
     private fun db()=History.meterDatabase() ?: error("Bill history unavailable")

@@ -17,16 +17,16 @@ object ForecastAuditRepository {
         require(raw.length <= 500_000) { "Forecast ledger too large" }
         // Refuse an unreadable ledger rather than silently erasing its issuance history.
         val obj = JSONObject(raw)
-            require(obj.getInt("version")==1)
-            if (obj.getString("identity")!=key) return emptyList()
-            val rows=obj.getJSONArray("rows")
-            require(rows.length()<=ForecastAccuracy.MAX_RECORDS)
-            return (0 until rows.length()).map { i ->
-                val r=rows.getJSONArray(i)
-                IssuedSolarForecast(LocalDate.parse(r.getString(0)),r.getLong(1),r.getLong(2),
-                    r.getInt(3),ForecastKind.valueOf(r.getString(4)),r.getDouble(5),
-                    if(r.isNull(6)) null else r.getDouble(6),if(r.isNull(7)) null else r.getDouble(7))
-            }.also { require(it.all(ForecastAccuracy::valid)) { "Invalid forecast ledger record" } }
+        require(obj.getInt("version")==1)
+        if (obj.getString("identity")!=key) return emptyList()
+        val rows=obj.getJSONArray("rows")
+        require(rows.length()<=ForecastAccuracy.MAX_RECORDS)
+        return (0 until rows.length()).map { i ->
+            val r=rows.getJSONArray(i)
+            IssuedSolarForecast(LocalDate.parse(r.getString(0)),r.getLong(1),r.getLong(2),
+                r.getInt(3),ForecastKind.valueOf(r.getString(4)),r.getDouble(5),
+                if(r.isNull(6)) null else r.getDouble(6),if(r.isNull(7)) null else r.getDouble(7))
+        }.also { require(it.all(ForecastAccuracy::valid)) { "Invalid forecast ledger record" } }
     }
     private fun encode(key: String, rows: List<IssuedSolarForecast>): String {
         val a=JSONArray()

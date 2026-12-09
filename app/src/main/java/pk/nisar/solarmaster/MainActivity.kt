@@ -45,6 +45,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 fun Root(startTab: Int = 0) {
     val ctx = LocalContext.current
     val v by Store.version.collectAsState()
+    val liveStatus by Engine.status.collectAsState()
     var tab by remember { mutableIntStateOf(startTab) }
     var activityStart by remember { mutableIntStateOf(0) }
     var energyStart by remember { mutableIntStateOf(0) }
@@ -105,7 +106,7 @@ fun Root(startTab: Int = 0) {
             }
         ) { pad ->
             CompositionLocalProvider(LocalOpenSettings provides { settingsOpen = true }) {
-            AppBackground(glow = Engine.status.value?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
+            AppBackground(glow = liveStatus?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
                 if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
                 else when (tab) {
                     0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 4; tab = 2 }, onForecast = { energyStart = 2; tab = 1 }, onBattery = { energyStart = 3; tab = 1 })

@@ -40,12 +40,18 @@ class SharedStateTest {
         val decoded=StatusJson.fromJson(j,at,at)
         assertEquals(listOf("Inv_Fan"),decoded.alertMissing)
         assertEquals(listOf("pvAmp"),decoded.missing)
-        j.remove("alertMissing");j.remove("acKnown")
+        j.remove("alertMissing")
         val legacy=StatusJson.fromJson(j,at,at)
-        assertNull(legacy.alertMissing);assertFalse(legacy.acKnown)
+        assertNull(legacy.alertMissing)
+        assertFalse(StatusJson.legacyDisplayEligible(legacy))
+        j.put("acKnown",false)
+        assertFalse(StatusJson.fromJson(j,at,at).acKnown)
+        j.remove("acKnown")
+        assertTrue(runCatching{StatusJson.fromJson(j,at,at)}.isFailure)
         j.put("acKnown",true);j.put("acVolt","not a reading");j.put("oPvW","0")
-        val invalid=StatusJson.fromJson(j,at,at)
-        assertFalse(invalid.acKnown);assertNull(invalid.observedPvW)
+        assertTrue(runCatching{StatusJson.fromJson(j,at,at)}.isFailure)
+        j.put("acVolt",230.0)
+        assertTrue(runCatching{StatusJson.fromJson(j,at,at)}.isFailure)
     }
 
     @Test fun anOldMasterReadingAgesOnThePhoneInsteadOfLookingCurrent() {
