@@ -10,6 +10,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.AiEvidence
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.Store
@@ -66,6 +67,7 @@ fun PhonesScreen() {
                 }
                 AddPhone()
                 ManagePhones()
+                StandaloneAndConflicts()
                 Text("Choosing who is the controller is done by the owner from the server, not from here.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
             }
         }
@@ -131,7 +133,15 @@ private fun AddPhone() {
         }
     }
     code?.let { c ->
-        androidx.compose.foundation.text.selection.SelectionContainer { Text(c.link ?: c.code, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
+        val text = c.link ?: c.code
+        val qr = remember(text) { runCatching { pk.nisar.solarmaster.core.Qr.encode(text) }.getOrNull() }
+        if (qr != null) androidx.compose.foundation.Canvas(Modifier.padding(top = 8.dp).size(220.dp)) {
+            val cell = size.width / qr.size
+            drawRect(androidx.compose.ui.graphics.Color.White)
+            for (y in 0 until qr.size) for (x in 0 until qr.size) if (qr[x, y]) drawRect(androidx.compose.ui.graphics.Color.Black, androidx.compose.ui.geometry.Offset(x * cell, y * cell), androidx.compose.ui.geometry.Size(cell + 0.5f, cell + 0.5f))
+        }
+        Text("Scan this with the other phone's camera, or type the link below.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        androidx.compose.foundation.text.selection.SelectionContainer { Text(text, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
     }
     msg?.let { Text(it, color = C.warn, fontSize = T.cap) }
 }
@@ -186,4 +196,24 @@ private fun ManagePhones() {
     }
     recovery?.let { Text("Recovery code for that phone (works once, five minutes):", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)); androidx.compose.foundation.text.selection.SelectionContainer { Text(it, color = C.text, fontSize = T.cap) } }
     msg?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
+}
+
+/** Leaving the installation on purpose, and the disagreements the shared data could not settle on its own. */
+@Composable
+private fun StandaloneAndConflicts() {
+    val scope = rememberCoroutineScope()
+    var conflicts by remember { mutableStateOf<List<pk.nisar.solarmaster.core.SyncConflict>>(emptyList()) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var confirm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { conflicts = withContext(Dispatchers.IO) { DeviceLinkRepository.syncConflicts() } }
+    if (conflicts.isNotEmpty()) {
+        Text("Needs your attention", color = C.warn, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+        conflicts.takeLast(8).forEach { Text("${it.table}: ${it.reason} (${it.key})", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp)) }
+        Text("These were not merged or deleted. Nothing was counted twice.", color = C.dim, fontSize = T.cap)
+    }
+    Text("Use this phone on its own", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+    Text("Leaves the shared installation on purpose. Only possible when this phone is not the master. Losing a connection never does this by itself.", color = C.dim, fontSize = T.cap)
+    if (!confirm) Pill("Leave the installation", C.warn, Modifier.padding(top = 4.dp)) { confirm = true }
+    else Pill("Yes, leave and use this phone alone", C.warn, Modifier.padding(top = 4.dp)) { scope.launch(Dispatchers.IO) { msg = DeviceLinkRepository.useStandalone() ?: "This phone now works on its own."; confirm = false } }
+    msg?.let { Text(it, color = C.warn, fontSize = T.cap) }
 }

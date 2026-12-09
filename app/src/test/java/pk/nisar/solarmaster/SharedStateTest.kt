@@ -106,4 +106,13 @@ class SharedStateTest {
         assertEquals(listOf("c3", "c2", "c1"), list.map { it.commandId })
         assertEquals(mapOf("c1" to "CONFIRMED", "c2" to "SENT", "c3" to "REVIEWED"), list.associate { it.commandId to it.state })
     }
+
+    @Test fun theQrImageCarriesExactlyThePairingLinkAndParsesBack() {
+        val link = PairingLink("https://solar.example.org", "A1b2C3d4E5f6G7h8I9j0K1l2")
+        val qr = Qr.encode(link.toUri())
+        assertEquals(link.toUri(), Qr.decode(qr))
+        val parsed = PairingLinks.parse(Qr.decode(qr))!!
+        assertEquals("https://solar.example.org", parsed.server); assertEquals("A1b2C3d4E5f6G7h8I9j0K1l2", parsed.code)
+        assertFalse("no key or passcode is in the picture", Qr.decode(qr).contains("key", ignoreCase = true))
+    }
 }
