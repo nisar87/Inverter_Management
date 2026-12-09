@@ -43,7 +43,7 @@ Off by default. It explains measurements; it cannot see credentials, identifiers
 * **Intent.** Each request carries `expectedGen`, the intent generation the phone last saw; a request composed against an older instruction is refused with `stale_generation`.
 * **Fencing.** Starting or ending a transfer advances the generation. Freshness uses a monotonic clock, so wall-clock steps neither fake nor destroy a heartbeat. A credential is checked again after the request body arrives.
 * **Actuation.** Nothing here switches equipment. Physical dispatch must stay disabled until the command path itself rechecks `device/authorize` immediately before acting and carries the generation to the actuator.
-* Open limits: no TLS here (use a reverse proxy), fencing only binds actors that consult this host, and the Android client does not use these routes yet.
+* Open limits: no TLS here yet (the Android client accepts only `https://` origins, so a local trust design is still required), and fencing only binds actors that consult this host. A phone that was never enrolled, or that was reinstalled and holds vendor credentials, is not fenced by this host. The Android client does use these `/api/device/*` routes.
 
 ## Shared minute evidence (development)
 

@@ -52,13 +52,21 @@ jobs:
           done | sed 's/<testsuite name=//' | tee suites.txt
           # The two-phone tests run against the real server; a skipped run would hide a broken server contract.
           grep 'RealServerTest' suites.txt | grep -q 'skipped="0"' || { echo "::error::RealServerTest did not run"; exit 1; }
+          # Per-test manifest: every JVM test by name and result, so counts can be audited without downloading artifacts.
+          python3 scripts/ci_reports.py junit app/build/test-results/testDebugUnitTest jvm-test-manifest.tsv
       - name: Show Room schema
         if: always()
         shell: bash
         run: |
           for f in app/schemas/*/*.json; do echo "=== $f"; grep -o '"createSql": "[^"]*"' "$f"; done
+          # Full exported schema, one marked line per file, so the generated history can be reviewed and committed.
+          for f in app/schemas/*/*.json; do echo "ROOM_SCHEMA_B64 $f $(base64 -w0 "$f")"; done
       - name: Debug build and lint
         run: gradle assembleDebug lintDebug --no-daemon --stacktrace
+      - name: Lint findings
+        if: always()
+        # abortOnError=false means a green lint task proves nothing; every finding is printed here and in the job summary.
+        run: python3 scripts/ci_reports.py lint app/build/reports/lint-results-debug.xml
       - name: Preserve lint and unit test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -67,6 +75,9 @@ jobs:
           path: |
             app/build/reports/lint-results-debug.*
             app/build/test-results/testDebugUnitTest/*.xml
+            jvm-test-manifest.tsv
+            suites.txt
+            app/schemas/**
       - name: Build
         shell: bash
         run: |
@@ -131,4 +142,7 @@ jobs:
           path: |
             review/*.png
             review/*.txt
+            product-review/**
             instrumentation.txt
+            test-manifest.tsv
+            manifest-summary.txt

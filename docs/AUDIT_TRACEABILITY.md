@@ -1,0 +1,65 @@
+# Audit traceability (current)
+
+Started 10 December 2026 from audited checkpoint `8e48a0052729db17c6b0da53771f67c982e8192d`.
+Sources: the independent audit (GAP-01 … GAP-22), the reviewer's amendments (AUD-01 … AUD-12), the Revision 4 specification and later owner requirements.
+This file is the single current status list. Older trackers remain as history; where they disagree, this file and the source win.
+
+Status values: `OPEN`, `IN PROGRESS`, `IMPLEMENTED` (code + tests on this branch, awaiting review), `CI VERIFIED` (exact-SHA run cited), `REVIEWED` (external reviewer accepted), `OWNER/PHYSICAL GATE`.
+Green CI alone never closes an item.
+
+## Approved order
+
+| Step | Scope | Items |
+|---|---|---|
+| 1 | Evidence hygiene, test discovery, lint | GAP-05, GAP-21, AUD-12 (evidence part) |
+| 2 | Reconnection safety and command interlocks | GAP-02, AUD-02 |
+| 3 | Authority, command ordering, durable recovery, transfer | GAP-10, GAP-14, AUD-01, AUD-03 |
+| 4 | Parser, freshness, provider budget | GAP-11, GAP-12, AUD-07 |
+| 5 | Identity-bound history and migrations | GAP-06, GAP-16, AUD-04 |
+| 6 | First and recurring linked billing | GAP-01, GAP-13, AUD-05 |
+| 7 | Secure local HTTPS pairing | GAP-03, AUD-06 |
+| 8 | Shared alerts, reports, maintenance, evidence | GAP-04, GAP-18, AUD-08 |
+| 9 | Unified decision and optimization engine | GAP-09, AUD-09 |
+| 10 | Adaptive recovery and budget exceptions | GAP-07, AUD-10 (exceptions), B03 |
+| 11 | Tariff versioning (research starts early) | GAP-08, AUD-10 (tariffs) |
+| 12 | Optional AI and historical import fallback | AUD-11, I01, I02, T03 |
+| 13 | Encrypted recovery, performance | GAP-15, AUD-12 (backup), IMP-05, IMP-08, IMP-09, IMP-11 |
+| 14 | Interface simplification and visual acceptance | GAP-19, GAP-05, U01–U03 |
+| 15 | Comprehensive requirements audit | all |
+| 16 | Real-world validation and commissioning (separate approval) | GAP-22, A05 |
+
+Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with the nearest step that touches the same files.
+
+## Item status
+
+| Item | Summary | Step | Status | Evidence |
+|---|---|---|---|---|
+| GAP-01 / AUD-05 | Linked installations cannot record first or subsequent bills | 6 | OPEN | |
+| GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | OPEN | |
+| GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | OPEN | |
+| GAP-04 / AUD-08 | Secondary phones receive no alerts; shared product completeness | 8 | OPEN | |
+| GAP-05 / AUD-12 | Integrated screenshots discarded by CI | 1 | IN PROGRESS | |
+| GAP-06 / AUD-04 | History not bound to installation, equipment, counter and source identity | 5 | OPEN | |
+| GAP-07 / AUD-10 | No explicit, audited budget exception | 10 | OPEN | |
+| GAP-08 / AUD-10 | Tariff catalog evidence ends 31 Dec 2026 | 11 | OPEN | |
+| GAP-09 / AUD-09 | No unified, time-consistent decision context | 9 | OPEN | |
+| GAP-10 / AUD-01 | Unenrolled or reinstalled phone with vendor credentials acts as standalone; entry points disagree on membership | 3 | OPEN | |
+| GAP-11 / AUD-07 | Missing usage and chart values parsed as zero | 4 | OPEN | |
+| GAP-12 / AUD-07 | 429/Retry-After, clock rollback and transfer handling in the provider budget | 4 | OPEN | |
+| GAP-13 / AUD-05 | Bill corrections bypass authority | 6 | OPEN | |
+| GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | OPEN | |
+| GAP-15 / AUD-12 | Backup is plaintext and limited; needs encrypted, versioned recovery | 13 | OPEN | |
+| GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | OPEN | |
+| GAP-17 | Automatic whole-subnet breaker rediscovery | 5 | OPEN | |
+| GAP-18 / AUD-08 | Verify existing maintenance/equipment synchronization | 8 | OPEN | |
+| GAP-19 | Energy has 5 and Activity 7 sub-tabs | 14 | OPEN | |
+| GAP-20 | Dead legacy meter engine and unused views | 5 | OPEN | |
+| GAP-21 | Incomplete local test discovery, unverified lint, stale docs | 1 | IN PROGRESS | |
+| GAP-22 | Physical facts unverified (breaker duty, fault bits, restore, pump restart, battery limits) | 16 | OWNER/PHYSICAL GATE | |
+| AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | OPEN | |
+
+## Corrections to the audit accepted from review
+
+- `BillScannerDeviceTest` ran in the combined emulator suite; device OCR coverage is not missing.
+- The Data screen already has a limited plaintext backup/restore; step 13 extends it rather than starting from nothing.
+- Existing maintenance rows already synchronize; step 8 verifies rather than replaces that mechanism.
