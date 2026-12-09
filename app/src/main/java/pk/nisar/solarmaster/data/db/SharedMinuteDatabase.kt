@@ -26,6 +26,9 @@ interface SharedMinuteDao{
     @Insert(onConflict=OnConflictStrategy.REPLACE) fun setCursor(cursor:MinuteCursor)
     @Insert fun insertInbox(rows:List<MinuteInbox>)
     @Query("SELECT COUNT(*) FROM minute_inbox") fun inboxCount():Int
+    // Each cursor advances only with its committed contiguous rows. Summing
+    // these tiny metadata records avoids a table scan on every history page.
+    @Query("SELECT COALESCE(SUM(rev),0) FROM minute_cursor") fun committedRows():Long
     @Query("SELECT COUNT(*) FROM minute_inbox WHERE scope=:scope AND streamId=:stream") fun inboxCount(scope:String,stream:String):Int
     @Query("SELECT * FROM minute_inbox WHERE scope=:scope AND streamId=:stream AND minute=:minute") fun received(scope:String,stream:String,minute:Long):MinuteInbox?
     @Query("SELECT * FROM minute_inbox WHERE scope=:scope AND streamId=:stream AND minute>=:from AND minute<:to ORDER BY minute LIMIT :limit")
@@ -107,9 +110,17 @@ class RoomMinuteStore(private val db:SharedMinuteDatabase,private val scope:Stri
             require(page.rows.map{it.sample.minute}.distinct().size==page.rows.size)
             val rows=page.rows.map{r->MinuteInbox(scope,page.streamId,r.rev,r.sample.minute,r.by,r.generation,r.receivedAt,
                 SharedMinuteCodec.encode(r.sample).toString())}
-            if(dao.inboxCount()+rows.size>MAX_INBOX)error("Shared history storage capacity")
+            if(dao.committedRows()+rows.size>MAX_INBOX)error("Shared history storage capacity")
             if(!stillMine())return@Runnable
             if(rows.isNotEmpty())dao.insertInbox(rows)
+            // The authenticated immutable server record is stronger evidence
+            // than a lost upload ACK. Settle only exact equal facts, even for a
+            // former controller; keep disputed or unobserved facts pending.
+            for(record in page.rows){
+                val queued=dao.queued(scope,page.streamId,record.sample.minute) ?:continue
+                if(SharedMinuteCodec.decode(JSONObject(queued.evidence))==record.sample)
+                    check(dao.remove(listOf(queued))==1)
+            }
             dao.setCursor(MinuteCursor(scope,page.streamId,page.upTo,c?.writeIssue))
             check(stillMine()){ "History page identity changed" }
             committed=true
