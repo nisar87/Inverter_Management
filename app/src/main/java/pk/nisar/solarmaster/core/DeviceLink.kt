@@ -23,7 +23,7 @@ data class AuthorityState(val controllerId: String?, val generation: Long, val s
                           val controllerHealthy: Boolean, val intentMode: String, val intentGen: Long, val intentBy: String?,
                           val you: String?, val youAreController: Boolean, val vendorWaitMs: Long = 0)
 /** Held in memory only; stored by the caller in encrypted storage. */
-class VendorCredentials(val inverterKey: String?, val tuyaId: String?, val tuyaKey: String?) { override fun toString() = "VendorCredentials(<hidden>)" }
+class VendorCredentials(val inverterKey: String?, val tuyaId: String?, val tuyaKey: String?, val generation:Long, val you:String) { override fun toString() = "VendorCredentials(<hidden>)" }
 data class WorkLease(val generation:Long,val you:String,val validMs:Long,val vendorWaitMs:Long)
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
@@ -99,8 +99,21 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
 
     /** Master only. The vendor credentials the host holds for this installation; null parts mean the host has none. Never log the result. */
     fun credentials(): LinkResult<VendorCredentials> = call("GET", "/api/device/vendor/credentials", null) { j ->
-        val t = j.optJSONObject("tuya")
-        VendorCredentials(j.text("inverterKey"), t?.optString("id")?.ifEmpty { null }, t?.optString("key")?.ifEmpty { null })
+        fun secret(o:JSONObject,k:String,min:Int,max:Int):String?{
+            if(o.isNull(k))return null
+            val v=o.get(k) as? String ?:error("Invalid credential field")
+            return v.also{require(it.length in min..max && it==it.trim() && it.none{c->c.isISOControl()})}
+        }
+        require(j.get("ok")==true && j.has("generation") && j.has("you") && j.has("inverterKey") && j.has("tuya"))
+        val gen=j.get("generation")
+        require(gen is Number && gen.toDouble()==gen.toLong().toDouble() && gen.toLong()>0)
+        val who=j.get("you") as? String ?:error("Invalid credential recipient")
+        require(who.matches(Regex("[A-Za-z0-9_-]{8,64}")))
+        val t=if(j.isNull("tuya"))null else j.getJSONObject("tuya")
+        val id=t?.let{secret(it,"id",9,128)}
+        val key=t?.let{secret(it,"key",16,16)}
+        require(t==null || (id!=null && key!=null))
+        VendorCredentials(secret(j,"inverterKey",9,1024),id,key,gen.toLong(),who)
     }
 
     fun heartbeat(generation: Long): LinkResult<Boolean> = call("POST", "/api/device/heartbeat", JSONObject().put("generation", generation)) { it.optBoolean("ok", false).takeIf { ok -> ok } }

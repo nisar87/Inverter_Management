@@ -93,12 +93,77 @@ object Store {
         get() = sec?.getString("tuya_id", "") ?: ""
         set(v) { setLoadCredential("tuya_id", v.trim()) }
     /** Opaque local configuration generation. Credentials and generation change together. */
+    private const val INVERTER_OWNER="inverter_credential_owner"
+    private const val TUYA_OWNER="tuya_credential_owner"
+    /** Only markers written by the new atomic server provisioning path authorize
+     * removing a key. Legacy mixed ownership is deliberately left untouched. */
+    private fun managed(s:SharedPreferences,key:String)=s.getString(key,"")?.startsWith("server-v1:")==true
+    private fun scopeMatches(s:SharedPreferences,key:String,scope:String)=s.getString(key,"")=="server-v1:"+scope
     @Synchronized private fun setLoadCredential(key: String, value: String) {
         val sec = checkNotNull(sec)
-        if (sec.getString(key, "") == value) return
-        sec.edit().putString(key, value)
-            .putString("load_generation", java.util.UUID.randomUUID().toString()).apply()
+        val owner=if(key=="api_key")INVERTER_OWNER else TUYA_OWNER
+        val wasManaged=managed(sec,owner)
+        if(sec.getString(key,"")==value && !wasManaged)return
+        val e=sec.edit().putString(key,value).remove(owner)
+        // A manually replaced half of a provisioned breaker pair must never
+        // silently adopt its other half as an owner-entered secret.
+        if(wasManaged && key=="tuya_id")e.remove("tuya_key")
+        if(wasManaged && key=="tuya_key")e.remove("tuya_id")
+        check(e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())
         bump()
+    }
+
+    /** No remote secret may overwrite a locally entered key or complete a
+     * partial local Tuya pair. Existing legacy keys are not assumed removable. */
+    @Synchronized internal fun needsVendorCredentials(scope:String):Boolean{
+        val s=sec ?:return false
+        val inverter=s.getString("api_key","").orEmpty()
+        val id=s.getString("tuya_id","").orEmpty();val key=s.getString("tuya_key","").orEmpty()
+        return inverter.isEmpty() || (managed(s,INVERTER_OWNER) && !scopeMatches(s,INVERTER_OWNER,scope)) ||
+            (id.isEmpty() && key.isEmpty()) || (managed(s,TUYA_OWNER) && !scopeMatches(s,TUYA_OWNER,scope))
+    }
+
+    /** Credentials, their separate provenance and configuration generation are
+     * one encrypted transaction. Token and local edits are checked inside the
+     * same monitor as the mutation, not only before the network request. */
+    @Synchronized internal fun applyVendorCredentials(c:pk.nisar.solarmaster.core.VendorCredentials,
+        scope:String,expectedToken:String,expectedOrigin:String,expectedLoadGeneration:String):Boolean{
+        val s=sec ?:return false
+        if(s.getString("device_token","")!=expectedToken ||
+            this.s("device_token_origin","")!=expectedOrigin || this.s("server_url","")!=expectedOrigin ||
+            s.getString("load_generation","")!=expectedLoadGeneration)return false
+        val e=s.edit();var changed=false
+        val inverter=s.getString("api_key","").orEmpty()
+        if((inverter.isEmpty() || managed(s,INVERTER_OWNER)) && c.inverterKey!=null){
+            if(inverter!=c.inverterKey || !scopeMatches(s,INVERTER_OWNER,scope)){
+                e.putString("api_key",c.inverterKey).putString(INVERTER_OWNER,"server-v1:"+scope);changed=true
+            }
+        }
+        val id=s.getString("tuya_id","").orEmpty();val key=s.getString("tuya_key","").orEmpty()
+        if(((id.isEmpty() && key.isEmpty()) || managed(s,TUYA_OWNER)) && c.tuyaId!=null && c.tuyaKey!=null){
+            if(id!=c.tuyaId || key!=c.tuyaKey || !scopeMatches(s,TUYA_OWNER,scope)){
+                e.putString("tuya_id",c.tuyaId).putString("tuya_key",c.tuyaKey)
+                    .putString(TUYA_OWNER,"server-v1:"+scope);changed=true
+            }
+        }
+        if(changed){
+            if(!e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())return false
+            bump()
+        }
+        return true
+    }
+
+    /** Remove only proven server-owned groups on confirmed role loss or a
+     * deliberate link change. Never erase ambiguous legacy/local values. */
+    @Synchronized internal fun forgetProvisionedCredentials(){
+        val s=sec ?:return
+        val e=s.edit();var changed=false
+        if(managed(s,INVERTER_OWNER)){e.remove("api_key").remove(INVERTER_OWNER);changed=true}
+        if(managed(s,TUYA_OWNER)){e.remove("tuya_id").remove("tuya_key").remove(TUYA_OWNER);changed=true}
+        if(changed){
+            check(e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())
+            bump()
+        }
     }
 
     @Synchronized fun loadGeneration(): String {
@@ -112,7 +177,7 @@ object Store {
     /** Credential this phone received when the owner enrolled it with the optional server. Encrypted, never backed up or logged. */
     var deviceToken: String
         get() = sec?.getString("device_token", "") ?: ""
-        set(v) { checkNotNull(sec).edit().putString("device_token", v.trim()).apply(); bump() }
+        @Synchronized set(v) { check(checkNotNull(sec).edit().putString("device_token",v.trim()).commit()); bump() }
 
     var pin: String
         get() = sec?.getString("pin", "") ?: ""

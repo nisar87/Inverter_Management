@@ -20,6 +20,8 @@ class AuthorityGateTest {
     private class Server : Transport {
         var iAmController = false; var down = false; var heartbeatOk = true; var leaseOk = true; var waitMs=0L
         var onLease:(()->Unit)?=null
+        var onCredentials:(()->Unit)?=null
+        var credentialReply=HttpReply(404,"{}")
         override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {
             if (down) throw IOException("down")
             if (deviceToken != "tok") return HttpReply(401, """{"reason":"bad_token"}""")
@@ -33,6 +35,7 @@ class AuthorityGateTest {
                     else HttpReply(409,"""{"ok":false,"reason":"not_controller"}""")
                 }
                 "/api/device/authorize" -> HttpReply(200, """{"allowed":true}""")
+                "/api/device/vendor/credentials" -> {onCredentials?.invoke();credentialReply}
                 else -> HttpReply(404, "{}")
             }
         }
@@ -45,6 +48,8 @@ class AuthorityGateTest {
         Store.init(ctx)
         Store.set("server_url", "https://solar.example.com"); Store.set("device_token_origin", "https://solar.example.com"); Store.deviceToken = "tok"
         Store.set("install_member", "https://solar.example.com")
+        Store.forgetProvisionedCredentials()
+        Store.tuyaId="";Store.tuyaKey=""
         Store.apiKey = "old-key-kept-on-a-secondary"
         DeviceLinkRepository.transportFactory = { server }
         DeviceLinkRepository.monoClock = { mono }
@@ -52,6 +57,7 @@ class AuthorityGateTest {
     }
     @After fun tearDown() {
         DeviceLinkRepository.unlink(); Store.set("server_url", ""); Store.set("install_member", ""); Store.apiKey = ""
+        Store.tuyaId="";Store.tuyaKey=""
         DeviceLinkRepository.transportFactory = { OkHttpTransport(it) }
         DeviceLinkRepository.monoClock = { android.os.SystemClock.elapsedRealtime() }
     }
@@ -126,5 +132,51 @@ class AuthorityGateTest {
         server.onLease=null;DeviceLinkRepository.sync(mono);assertTrue(DeviceLinkRepository.vendorAllowed())
         Store.deviceToken="rotated"
         assertFalse(DeviceLinkRepository.mayRunAutonomous(mono));assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    private fun offered(generation:Long=4,you:String="phone-test")=HttpReply(200,
+        """{"ok":true,"generation":$generation,"you":"$you","inverterKey":"synthetic-inverter-key","tuya":{"id":"synthetic-breaker-id","key":"abcdefghijklmnop"}}""")
+
+    @Test fun provisioningPreservesLocalInverterAndRemovesOnlyManagedBreakerOnRoleLoss(){
+        server.iAmController=true;server.credentialReply=offered()
+        DeviceLinkRepository.sync(mono)
+        assertEquals("old-key-kept-on-a-secondary",Store.apiKey)
+        assertEquals("synthetic-breaker-id",Store.tuyaId);assertEquals("abcdefghijklmnop",Store.tuyaKey)
+        server.iAmController=false
+        DeviceLinkRepository.sync(mono)
+        assertEquals("old-key-kept-on-a-secondary",Store.apiKey)
+        assertEquals("",Store.tuyaId);assertEquals("",Store.tuyaKey)
+    }
+
+    @Test fun inFlightLocalEditOrTokenChangeCannotApplyRemoteKeys(){
+        Store.apiKey=""
+        server.iAmController=true;server.credentialReply=offered()
+        server.onCredentials={Store.apiKey="new-local-inverter-key"}
+        DeviceLinkRepository.sync(mono)
+        assertEquals("new-local-inverter-key",Store.apiKey);assertEquals("",Store.tuyaId)
+        server.onCredentials={Store.deviceToken="changed-token"}
+        DeviceLinkRepository.sync(mono)
+        assertEquals("",Store.tuyaId);assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    @Test fun wrongGenerationRecipientAndRemoteRoleLossRejectProvisioning(){
+        Store.apiKey="";server.iAmController=true;server.credentialReply=offered(generation=5)
+        DeviceLinkRepository.sync(mono);assertEquals("",Store.apiKey)
+        server.credentialReply=offered(you="phone-other")
+        DeviceLinkRepository.sync(mono);assertEquals("",Store.apiKey)
+        server.credentialReply=offered();server.onCredentials={server.iAmController=false}
+        DeviceLinkRepository.sync(mono);assertEquals("",Store.apiKey);assertEquals("",Store.tuyaId)
+        assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    @Test fun manualPartialBreakerEditNeverAdoptsServerSuppliedOtherHalf(){
+        server.iAmController=true;server.credentialReply=offered()
+        DeviceLinkRepository.sync(mono);assertEquals("abcdefghijklmnop",Store.tuyaKey)
+        Store.tuyaId="owner-entered-breaker-id"
+        assertEquals("",Store.tuyaKey)
+        DeviceLinkRepository.sync(mono)
+        assertEquals("owner-entered-breaker-id",Store.tuyaId);assertEquals("",Store.tuyaKey)
+        server.iAmController=false;DeviceLinkRepository.sync(mono)
+        assertEquals("owner-entered-breaker-id",Store.tuyaId)
     }
 }

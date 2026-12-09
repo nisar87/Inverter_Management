@@ -83,7 +83,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       // phone must be on the same network as the breaker.
       if (req.method === 'GET' && req.url === '/api/device/vendor/credentials') {
         if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
-        return send(res, 200, { ok: true, generation: authority.generation, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
+        return send(res, 200, { ok: true, generation: authority.generation, you: me, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
       }
       if (req.method === 'POST' && req.url === '/api/device/pair/create') {
         if (!pairing) return send(res, 404, { error: 'Pairing is not configured' });

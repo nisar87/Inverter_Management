@@ -132,6 +132,8 @@ test('ARCH-12: only the healthy master phone can receive the vendor credentials;
   await master.post('/api/device/heartbeat', { generation: s.authority.generation });
   const got = await master.get('/api/device/vendor/credentials');
   assert.strictEqual(got.code, 200); assert.strictEqual(got.body.inverterKey, 'HOST-KEY');
+  assert.strictEqual(got.body.you,a.deviceId);
+  assert.strictEqual(got.body.generation,s.authority.generation);
   assert.strictEqual((await second.get('/api/device/vendor/credentials')).code, 403);
   assert.strictEqual((await s.call('GET', '/api/device/vendor/credentials', undefined, {})).code, 401);
   s.clock.t += 120_000;

@@ -88,6 +88,10 @@ object DeviceLinkRepository {
     }
     private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { id.token })
     /** Names this installation for everything the sync remembers (cursor, outbox marks, conflicts). Another server or phone id gives a separate scope. */
+    private fun credentialScope(id:Identity,generation:Long,you:String)=
+        java.security.MessageDigest.getInstance("SHA-256").digest(
+            (id.origin+"|"+id.credential+"|"+generation+"|"+you).toByteArray()
+        ).joinToString(""){"%02x".format(it)}
     private fun scopeOf(id: Identity) = java.security.MessageDigest.getInstance("SHA-256").digest((id.origin + "|" + deviceId()).toByteArray()).take(6).joinToString("") { "%02x".format(it) }
     val configured: Boolean get() = identity() != null
     /**
@@ -133,6 +137,7 @@ object DeviceLinkRepository {
                 if(member && Store.s("install_member","").isEmpty())
                     remember(Store.s("device_token_origin","").ifEmpty{"remembered_member"})
                 epoch.incrementAndGet(); state.value = LinkState()
+                Store.forgetProvisionedCredentials()
             }
             Store.set("server_url", n)
         }
@@ -163,6 +168,7 @@ object DeviceLinkRepository {
             synchronized(applyLock) {
                 epoch.incrementAndGet()
                 clearPending()
+                Store.forgetProvisionedCredentials()
                 Store.set("server_url", b); Store.set("device_token_origin", b); remember(b); Store.deviceToken = token
                 state.value = LinkState()
             }
@@ -195,6 +201,7 @@ object DeviceLinkRepository {
         synchronized(applyLock) {
             epoch.incrementAndGet(); clearPending()
             Store.set("device_id", v.deviceId)
+            Store.forgetProvisionedCredentials()
             Store.set("server_url", origin); Store.set("device_token_origin", origin); remember(origin); Store.deviceToken = v.token
             state.value = LinkState()
         }
@@ -233,6 +240,7 @@ object DeviceLinkRepository {
             if (member && Store.s("install_member", "").isEmpty())
                 remember(Store.s("device_token_origin","").ifEmpty{"remembered_member"})
             epoch.incrementAndGet(); clearPending()
+            Store.forgetProvisionedCredentials()
             Store.deviceToken = ""; Store.set("device_token_origin", "")
             state.value = LinkState()
         }
@@ -280,6 +288,8 @@ object DeviceLinkRepository {
         var confirmed=st.value
         var pending=loadPending()
         var credentials:VendorCredentials?=null
+        var credentialLoadGeneration:String?=null
+        var provisionScope:String?=null
         if (st.ok && epoch.get()==startEpoch && identity()==id) {
             val s = st.value!!
             pending = reconcile(l, pending, id, s)
@@ -295,8 +305,23 @@ object DeviceLinkRepository {
                             work=candidate;confirmed=healthy
                             val a=l.authorize(s.generation,s.intentGen)
                             if(a.ok)approval=Approval(id.origin,id.credential,s.generation,s.intentGen,mono,"cycle")
-                            if(Store.apiKey.isEmpty() || Store.tuyaId.isEmpty())
-                                credentials=l.credentials().value
+                            val scope=credentialScope(id,s.generation,s.you)
+                            if(Store.needsVendorCredentials(scope)){
+                                credentialLoadGeneration=Store.loadGeneration()
+                                val c=l.credentials()
+                                // A role/identity/generation change while the secret
+                                // was in transit must invalidate the response.
+                                val after=l.status()
+                                val aStatus=after.value
+                                if(aStatus!=null && candidate.valid(monoClock(),id.origin,id.credential,aStatus)){
+                                    confirmed=aStatus
+                                    credentials=c.value?.takeIf{it.generation==s.generation && it.you==s.you}
+                                    provisionScope=scope
+                                }else{
+                                    work=null;approval=null
+                                    if(aStatus!=null)confirmed=aStatus
+                                }
+                            }
                         }
                     }
                 }
@@ -305,10 +330,14 @@ object DeviceLinkRepository {
         synchronized(applyLock) {
             if (epoch.get() != startEpoch || identity() != id) return@sync
             val currentWork=work?.takeIf{it.valid(monoClock(),id.origin,id.credential,confirmed)}
-            // Credential response is applied only after the captured identity and
-            // permission are rechecked. Separate credential ownership is a later
-            // migration; never erase locally entered credentials on uncertainty.
-            if(currentWork!=null)credentials?.let{provision(it)}
+            if(st.code==401 || (confirmed!=null && !confirmed!!.youAreController))
+                Store.forgetProvisionedCredentials()
+            if(currentWork!=null){
+                val c=credentials;val scope=provisionScope;val g=credentialLoadGeneration
+                if(c!=null && scope!=null && g!=null &&
+                    currentWork.valid(monoClock(),id.origin,id.credential,confirmed))
+                    Store.applyVendorCredentials(c,scope,id.token,id.origin,g)
+            }
             state.value = prev.copy(linked = true,
                 status = if (st.ok) confirmed else if (st.code == 401) null else prev.status,
                 lastOkMono = if (st.ok) mono else if (st.code == 401) null else prev.lastOkMono,
@@ -321,15 +350,6 @@ object DeviceLinkRepository {
                     else -> "The server answered with an error."
                 }, notice = prev.notice)
         }
-    }
-
-    /**
-     * A master that holds no inverter key asks the server for the installation's credentials. The server answers only the healthy master,
-     * over this authenticated link. Keys the owner typed on this phone are never replaced. Nothing is logged or shown.
-     */
-    private fun provision(c: VendorCredentials) {
-        if (c.inverterKey != null && Store.apiKey.isEmpty()) { Store.apiKey = c.inverterKey; Store.set("keys_provisioned", true) }
-        if (c.tuyaId != null && c.tuyaKey != null && Store.tuyaId.isEmpty()) { Store.tuyaId = c.tuyaId; Store.tuyaKey = c.tuyaKey; Store.set("keys_provisioned", true) }
     }
 
     /** Resolve an earlier uncertain submission by repeating the SAME operation id: the server answers with what it already did. */
