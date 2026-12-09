@@ -13,7 +13,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-internal fun GridForecastCard(forecast: GridUseForecast?,today: LocalDate,freshWeather: Boolean) {
+internal fun GridForecastCard(forecast: GridUseForecast?,today: LocalDate,freshWeather: Boolean,audit:GridAuditSummary? = null) {
     var expanded by remember { mutableStateOf(false) }
     val tomorrow=forecast?.predictions?.firstOrNull { it.date==today.plusDays(1) }
     GCard(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
@@ -44,7 +44,31 @@ internal fun GridForecastCard(forecast: GridUseForecast?,today: LocalDate,freshW
                     "Baseline ${it.baselineMaeKwh.f1()} kWh · ${it.days} later exact-boundary days")
             }
             Text("Counter resets, ambiguous duplicates, long observation gaps and uncertain midnight boundaries are excluded or bounded. A weather analog is used only after improving the historical holdout; no extrapolation beyond training weather. This does not establish future accuracy.",color=C.dim,fontSize=T.cap)
+            GridAuditEvidence(audit)
             Text("The estimate assumes recent operating and usage patterns. It does not allocate units to either meter, predict a bill or change the 170 kWh allowance. Actual manual meter selection and meter budgets remain in Meters.",color=C.dim,fontSize=T.cap)
         }
     }
+}
+
+@Composable
+private fun GridAuditEvidence(audit:GridAuditSummary?){
+    HorizontalDivider(Modifier.padding(vertical=8.dp))
+    Text("Issued forecast accuracy",color=C.text,fontWeight=FontWeight.SemiBold)
+    if(audit==null){
+        Text("Prospective evidence unavailable. Forecast history begins when qualified predictions are issued on this installation.",color=C.dim,fontSize=T.cap)
+        return
+    }
+    RowItem("Issued / completed targets","${audit.issued} / ${audit.completed}")
+    RowItem("Completed but unscored","${audit.unscored}","Missing or uncertain counter evidence beyond allowed bounds")
+    fun range(a:Double,b:Double)=if(kotlin.math.abs(a-b)<0.05)"${a.f1()}" else "${a.f1()}–${b.f1()}"
+    audit.scores.forEach{v->
+        RowItem("${v.lead}-day lead · ${v.count} targets",range(v.selected.maeLow,v.selected.maeHigh)+" kWh MAE",
+            "Signed bias "+range(v.selected.biasLow,v.selected.biasHigh)+" kWh")
+        Text("Planning range: ${v.selectedRange.inside} inside · ${v.selectedRange.outside} outside · ${v.selectedRange.ambiguous} uncertain",color=C.dim,fontSize=T.cap)
+        val baseline=v.pairedBaseline;val weather=v.pairedWeather
+        if(baseline!=null && weather!=null)RowItem("Same-target comparison · ${v.pairedCount}",
+            range(baseline.maeLow,baseline.maeHigh)+" / "+range(weather.maeLow,weather.maeHigh)+" kWh",
+            "Baseline / weather MAE")
+    }
+    Text("Preserves the first issued prediction for each target and lead. Uses later bounded Tuya counter readings, not reconstructed forecasts; local clock and 28-day retention. Error ranges reflect boundary uncertainty. Small samples do not establish model superiority. No automatic control or tuning.",color=C.dim,fontSize=T.cap)
 }

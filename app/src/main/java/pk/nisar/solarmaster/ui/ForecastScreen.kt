@@ -87,7 +87,9 @@ fun ForecastScreen() {
                 }
                 if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
                     DemandPlanningCard(demand,comparison)
-                    GridForecastCard(pk.nisar.solarmaster.data.GridForecastRepository.current(state.gridForecast,now),today,WeatherPolicy.fresh(state.fetchedAt,now))
+                    val gridForecast=pk.nisar.solarmaster.data.GridForecastRepository.current(state.gridForecast,now)
+                    GridForecastCard(gridForecast,today,WeatherPolicy.fresh(state.fetchedAt,now),
+                        state.gridForecast?.audit.takeIf{gridForecast!=null})
                 }
 
                 WeatherPolicy.dates(today).forEach { day ->

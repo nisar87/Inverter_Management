@@ -36,6 +36,7 @@ object WeatherRepository {
             clearArchiveView()
             Store.set("weather_training_from",MeterAccounting.date(System.currentTimeMillis()).toString())
             ForecastAuditRepository.clear()
+            GridForecastAuditRepository.clear()
         }
         Store.set("weather_confirmed_site",signature)
         Store.set("weather_consent",confirmed)
@@ -46,6 +47,7 @@ object WeatherRepository {
         Store.set("weather_consent",false)
         clearArchiveView()
         ForecastAuditRepository.clear()
+            GridForecastAuditRepository.clear()
         for (kind in listOf("forecast","archive")) {
             Store.quiet("weather_${kind}_json","")
             Store.quiet("weather_${kind}_site","")
@@ -195,7 +197,7 @@ object WeatherRepository {
                 if(site()!=s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed")
                 else {
                     val grid=runCatching { GridForecastRepository.forecast(s,now,historical,
-                        if(WeatherPolicy.fresh(fetched,now)) predictions.map { it.weather } else emptyList()) }.getOrNull()
+                        if(WeatherPolicy.fresh(fetched,now)) predictions.map { it.weather } else emptyList(),fetched) }.getOrNull()
                     if(site()!=s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed")
                     else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison,grid,todayWeather)
                 }

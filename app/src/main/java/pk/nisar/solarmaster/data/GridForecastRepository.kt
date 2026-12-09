@@ -6,7 +6,7 @@ import pk.nisar.solarmaster.data.db.History
 /** Source-bound publication; never display an old breaker's estimate after a
  * credential/configuration change, even before the next weather refresh. */
 data class GridForecastSnapshot(val forecast:GridUseForecast,val generatedAt:Long,
-    val sourceFingerprint:String,val configuration:String)
+    val sourceFingerprint:String,val configuration:String,val audit:GridAuditSummary? = null)
 
 /** On the master/standalone weather refresh only, using the existing local Tuya
  * cumulative journal. No extra vendor calls or changes to shared meter tables. */
@@ -18,7 +18,7 @@ object GridForecastRepository {
             Store.loadGeneration()!=snapshot.configuration)return null
         return snapshot.forecast
     }
-    fun forecast(site: SolarSite,now: Long,history: List<WeatherDay>,future: List<WeatherDay>): GridForecastSnapshot? {
+    fun forecast(site: SolarSite,now: Long,history: List<WeatherDay>,future: List<WeatherDay>,weatherAt:Long? = null): GridForecastSnapshot? {
         if(!ProductAnalysis.allowed() || WeatherRepository.site()!=site) return null
         val today=MeterAccounting.date(now)
         val from=maxOf(today.minusDays(GridUsePlanning.LOOKBACK_DAYS.toLong()),
@@ -42,7 +42,20 @@ object GridForecastRepository {
             val result=GridUsePlanning.forecast(today,days,history,future)
             if(dao.latest("source")!=source || !ProductAnalysis.allowed() ||
                 WeatherRepository.site()!=site || Store.loadGeneration()!=configuration || Store.tuyaId!=deviceId) null
-            else result?.let{GridForecastSnapshot(it,now,fingerprint,configuration)}
+            else {
+                val completedAt=System.currentTimeMillis()
+                if(MeterAccounting.date(completedAt)!=today || completedAt<now ||
+                    completedAt-now>5*60_000L)return null
+                val eligible=result?.takeIf{WeatherPolicy.fresh(weatherAt ?: 0L,completedAt)}
+                    ?:result?.copy(predictions=result.predictions.map{it.copy(weather=null)})
+                val audit=runCatching{
+                    GridForecastAuditRepository.update(site,fingerprint,source.atMs,configuration,
+                        eligible,days,completedAt,weatherAt)
+                }.getOrNull()
+                if(dao.latest("source")!=source || !ProductAnalysis.allowed() || WeatherRepository.site()!=site ||
+                    Store.loadGeneration()!=configuration || Store.tuyaId!=deviceId)return null
+                eligible?.let{GridForecastSnapshot(it,completedAt,fingerprint,configuration,audit)}
+            }
         } catch (_:Exception) { null }
     }
 }
