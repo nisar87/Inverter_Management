@@ -85,7 +85,10 @@ class IescoBillScanTest {
 
     @Test fun unreadableReadingDateIsNotReplacedByTheDueDate() {
         val words=bill().filterNot{it.top==110 && it.left in 650..800}.map{
-            if(it.top in setOf(140,158)) it.copy(left=it.left-70,right=it.right-70,top=it.top-16,bottom=it.bottom-16) else it
+            if(it.top in setOf(140,158)) {
+                val shift=if(it.top==140)24 else 34
+                it.copy(left=it.left-70,right=it.right-70,top=it.top-shift,bottom=it.bottom-shift)
+            } else it
         }
         val r=IescoBillScan.extract(words,today)
         assertNull(r.fields["Reading date"])
