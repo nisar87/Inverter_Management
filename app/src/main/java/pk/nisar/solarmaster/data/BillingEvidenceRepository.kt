@@ -73,7 +73,59 @@ internal object BillingEvidenceRepository{
         return prepare(proof,reviewedIdentity)
     }
 
-    private fun prepare(privateProof:BillingPrivateProof,reviewedIdentity:()->String?):BillingInputResult{
+    /** On-demand combined adapter. The caller supplies only the tariff
+     * calculation, never the authority, timestamps, proof or ledger fence.
+     * No caller is enabled on this independent branch; no new scheduler.
+     * A failed or uncertain publication must not be shown as confirmed. */
+    @Synchronized fun publishFor(meter:Int,reviewedIdentity:()->String?,
+        price:(VerifiedBillingInput)->SharedFinanceProjection?):LinkResult<FinancePublishAck>{
+        fun no(reason:String)=LinkResult<FinancePublishAck>(null,409,reason)
+        if(meter !in 0..1 || !DeviceLinkRepository.member)return no("authority_unconfirmed")
+        val gen=generation() ?:return no("authority_unconfirmed")
+        val session=DeviceLinkRepository.liveSession() ?:return no("authority_unconfirmed")
+        val scope=DeviceLinkRepository.billingProofScope() ?:return no("authority_unconfirmed")
+        val load=Store.loadGeneration()
+        val identity=reviewedIdentity() ?:return no("association_unconfirmed")
+        val raw=Store.billingProof(meter) ?:return no("association_unconfirmed")
+        val proof=BillingProofPolicy.decode(raw) ?:return no("association_unconfirmed")
+        val began=DeviceLinkRepository.monoClock()
+        fun fresh()=session.current() && generation()==gen &&
+            DeviceLinkRepository.billingProofScope()==scope && Store.loadGeneration()==load &&
+            Store.billingProof(meter)==raw && reviewedIdentity()==identity &&
+            DeviceLinkRepository.monoClock()-began in 0..30_000
+        if(proof.review.meter!=meter || !fresh())return no("association_unconfirmed")
+        val remote=session.link.financeFence()
+        if(!remote.ok || !fresh())return no("finance_fence_unavailable")
+        val reply=remote.value ?:return no("finance_fence_unavailable")
+        val fence=reply.fence ?:return no("finance_fence_unavailable")
+        if(reply.generation!=gen || fence.meter!=meter)return no("finance_fence_changed")
+        var captured:Triple<BillingRegistryView,LocalBillingAssociation,BillingLedgerCapture>?=null
+        val prepared=prepare(proof,reviewedIdentity){r,a,c,i->
+            val sync=DeviceLinkRepository.financeSyncEvidence()
+            if(sync!=null && fresh() && BillingPublicationPolicy.matches(fence,r,a,c,i,sync,System.currentTimeMillis())){
+                captured=Triple(r,a,c);true
+            }else false
+        }
+        if(prepared !is BillingInputResult.Available)
+            return no("billing_evidence_unavailable")
+        val (registry,association,capture)=captured ?:return no("finance_fence_changed")
+        val input=prepared.input
+        if(!fresh())return no("authority_unconfirmed")
+        val projection=runCatching{price(input)}.getOrNull() ?:return no("calculation_unavailable")
+        if(!BillingPublicationPolicy.matchesProjection(input,projection))return no("calculation_mismatch")
+        val sync=DeviceLinkRepository.financeSyncEvidence() ?:return no("ledger_not_ready")
+        if(!fresh() || !BillingPublicationPolicy.matches(fence,registry,association,capture,input,sync,System.currentTimeMillis()) ||
+            !MeterRepository.billingCaptureStillCurrent(capture))return no("finance_fence_changed")
+        // Re-read the actual scoped outbox after the local ledger recheck;
+        // the server independently revalidates its fence at receipt.
+        val finalSync=DeviceLinkRepository.financeSyncEvidence() ?:return no("ledger_not_ready")
+        if(!fresh() || finalSync!=sync || !finalSync.covers(fence))return no("finance_fence_changed")
+        val result=session.link.publishFinanceProjection(gen,input.generatedAt,fence,projection)
+        return if(fresh())result else no("publication_authority_changed")
+    }
+
+    private fun prepare(privateProof:BillingPrivateProof,reviewedIdentity:()->String?,
+        accept:((BillingRegistryView,LocalBillingAssociation,BillingLedgerCapture,VerifiedBillingInput)->Boolean)?=null):BillingInputResult{
         val association=privateProof.association()
         fun no(reason:BillingEvidenceIssue)=BillingInputResult.Unavailable(reason)
         if(!DeviceLinkRepository.member || !DeviceLinkRepository.mayRunAutonomous())
@@ -102,8 +154,12 @@ internal object BillingEvidenceRepository{
         // Server publication must additionally compare registry revision and
         // current bill/selection evidence; this input is not a publication.
         if(!current())return no(BillingEvidenceIssue.AUTHORITY_UNCONFIRMED)
-        if(input is BillingInputResult.Available && !MeterRepository.billingCaptureStillCurrent(capture))
-            return no(BillingEvidenceIssue.BASELINE_REVIEW_REQUIRED)
+        if(input is BillingInputResult.Available){
+            if(!MeterRepository.billingCaptureStillCurrent(capture))
+                return no(BillingEvidenceIssue.BASELINE_REVIEW_REQUIRED)
+            if(accept!=null && !accept(registry,proof,capture,input.input))
+                return no(BillingEvidenceIssue.BASELINE_REVIEW_REQUIRED)
+        }
         return input.takeIf{current()} ?:no(BillingEvidenceIssue.AUTHORITY_UNCONFIRMED)
     }
 }

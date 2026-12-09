@@ -57,6 +57,49 @@ class BillingInputPolicyTest{
         assertEquals(BillingEvidenceIssue.INSUFFICIENT_DAILY_EVIDENCE,issue(result(c=capture.copy(qualifiedDays=capture.qualifiedDays.dropLast(1)))))
         assertEquals(BillingEvidenceIssue.INSUFFICIENT_DAILY_EVIDENCE,issue(result(c=capture.copy(qualifiedDays=List(7){capture.qualifiedDays.first()}))))
     }
+    private fun fence()=FinanceFence(0,capture.selectionId!!,capture.selectedAt!!,capture.observedAt!!,
+        capture.sourceRecordedAt,terms.previousReading,1,capture.billSavedAt!!,capture.billingAnchor!!.atMs,
+        capture.calendarAnchor!!.atMs,capture.calendarAnchor!!.periodStart,20,21,22,stream,reg.rev,account,source,
+        bound.rev,reg.meters[0].period!!.rev,terms.reading,terms.billingMonth,terms.tariffVersion,
+        terms.assumedClass,"f".repeat(32))
+
+    @Test fun publicationNeedsMatchingIndependentEvidenceAndCompletedSync(){
+        val f=fence();val i=(result() as BillingInputResult.Available).input
+        val sync=BillingSyncEvidence(22,false,false)
+        fun matches(fence:FinanceFence=f,r:BillingRegistryView=reg,a:LocalBillingAssociation=association,
+            c:BillingLedgerCapture=capture,v:VerifiedBillingInput=i,s:BillingSyncEvidence=sync,at:Long=now)=
+            BillingPublicationPolicy.matches(fence,r,a,c,v,s,at)
+        assertTrue(matches())
+        assertFalse(matches(s=sync.copy(committedCursor=21)))
+        assertFalse(matches(s=sync.copy(pendingMeterOrBill=true)))
+        assertFalse(matches(s=sync.copy(unresolvedConflict=true)))
+        assertFalse(matches(fence=f.copy(registryRev=3)))
+        assertFalse(matches(fence=f.copy(selectionId="sel-"+"a".repeat(32))))
+        assertFalse(matches(fence=f.copy(observedAt=f.observedAt-1)))
+        assertFalse(matches(fence=f.copy(sourceAt=f.sourceAt-1)))
+        assertFalse(matches(fence=f.copy(billRevision=2)))
+        assertFalse(matches(fence=f.copy(billingAnchorAt=f.billingAnchorAt-1)))
+        assertFalse(matches(fence=f.copy(tariffVersion="different")))
+        assertFalse(matches(fence=f.copy(assumedClass=BillingScenarioClass.UNPROTECTED)))
+        assertFalse(matches(a=association.copy(loadGeneration="changed")))
+        assertFalse(matches(c=capture.copy(reviewPending=true)))
+        assertFalse(matches(v=i.copy(terms=i.terms.copy(singlePhase=false))))
+        assertFalse(matches(at=now+30_001))
+    }
+
+    @Test fun tariffAdapterCannotReplaceTheVerifiedUsageRange(){
+        val i=(result() as BillingInputResult.Available).input
+        val w=i.outlook.billing!!
+        fun cost(u:Long)=FinanceScenario(u,u*10,null,null,null)
+        val p=SharedFinanceProjection(i.billingUsage.assigned,i.outlook.qualifiedDays,
+            cost(w.lowEnd),cost(w.typicalEnd),cost(w.highEnd))
+        assertTrue(BillingPublicationPolicy.matchesProjection(i,p))
+        assertFalse(BillingPublicationPolicy.matchesProjection(i,p.copy(qualifiedDays=8)))
+        assertFalse(BillingPublicationPolicy.matchesProjection(i,p.copy(usedHundredths=p.usedHundredths-1)))
+        assertFalse(BillingPublicationPolicy.matchesProjection(i,p.copy(high=cost(w.highEnd+1))))
+        assertFalse(BillingPublicationPolicy.matchesProjection(i,p.copy(low=p.low.copy(modelledBasePaisa=10))))
+    }
+
     @Test fun dailyUseRejectsLongGapsResetAndPreAssociationMeasurements(){
         val day=today.minusDays(1);val start=MeterAccounting.startOf(day)
         val obs=(0..24).map{i->CounterObservation(start+i*3600000L,i*10L,0,1)}

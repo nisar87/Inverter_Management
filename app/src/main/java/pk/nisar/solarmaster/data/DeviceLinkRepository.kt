@@ -595,6 +595,26 @@ object DeviceLinkRepository {
         } finally { sharedFlight.set(false) }
     }
 
+    /** A forecast may use only a fully caught-up ledger. Read the existing
+     * scoped outbox/cursor, never create a synthetic cursor from a server
+     * fence. Any recorded conflict conservatively blocks finance until
+     * reviewed; this also catches quarantined events. No sync is initiated. */
+    internal fun financeSyncEvidence():BillingSyncEvidence?=runCatching{
+        val id=identity() ?:return@runCatching null
+        val e=epoch.get()
+        val phone=deviceId()
+        fun current()=epoch.get()==e && identity()==id && deviceId()==phone &&
+            member && mayRunAutonomous() && !sharedFlight.get()
+        // Opening an unsynchronised legacy store would migrate its cursor.
+        if(!current() || Store.s("sync_legacy_done","").isEmpty())return@runCatching null
+        val store=RoomSyncStore(phone,scopeOf(id))
+        val cursor=store.cursor
+        val pending=store.pendingMeter(1).isNotEmpty() || store.pendingBills(1).isNotEmpty()
+        val conflict=store.conflicts().isNotEmpty()
+        if(!current() || store.cursor!=cursor)return@runCatching null
+        BillingSyncEvidence(cursor,pending,conflict)
+    }.getOrNull()
+
     /** Disagreements and refused uploads that need a person, for this installation. */
     fun syncConflicts(): List<SyncConflict> = identity()?.let { try { RoomSyncStore(deviceId(), scopeOf(it)).conflicts() } catch (e: Exception) { emptyList() } } ?: emptyList()
 

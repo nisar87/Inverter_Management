@@ -179,6 +179,18 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST","/api/device/finance/evidence",body){BillingEvidenceCodec.ack(it,expectedRev)}
     }
 
+    /** Read-only financial snapshot; enrolled viewers do not compute tariffs. */
+    internal fun financeProjection():LinkResult<SharedFinanceRead> =
+        call("GET","/api/device/finance/projection",null){SharedFinanceCodec.read(it)}
+    internal fun financeFence():LinkResult<FinanceFenceRead> =
+        call("GET","/api/device/finance/projection/fence",null){SharedFinanceCodec.fenceRead(it)}
+    internal fun publishFinanceProjection(generation:Long,issuedAt:Long,fence:FinanceFence?,
+        projection:SharedFinanceProjection?):LinkResult<FinancePublishAck>{
+        val request=runCatching{SharedFinanceCodec.request(generation,issuedAt,fence,projection)}
+            .getOrNull() ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/finance/projection",request){SharedFinanceCodec.ack(it)}
+    }
+
     fun solarOutlook():LinkResult<SharedSolarRead> =
         call("GET","/api/device/product/solar",null){SharedSolarCodec.read(it)}
     fun publishSolarOutlook(generation:Long,issuedAt:Long,outlook:SharedSolarOutlook?):LinkResult<Boolean>{
