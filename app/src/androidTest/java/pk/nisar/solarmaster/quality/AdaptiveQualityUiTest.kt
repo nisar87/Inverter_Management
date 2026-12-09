@@ -9,6 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -121,6 +123,17 @@ class AdaptiveQualityUiTest {
         compose.onNodeWithText("Forecast").performScrollTo().assertIsNotSelected().performClick()
         compose.onNodeWithText("Forecast").assertIsSelected()
         compose.onNodeWithText("Overview").assertIsNotSelected()
+        // Semantics alone can pass for a visibly clipped label. Assert the actual
+        // laid-out text fits every tab, even if horizontal scrolling is needed.
+        for (label in listOf("Overview", "Forecast", "History")) {
+            val textNode = compose.onNodeWithText(label, useUnmergedTree = true)
+            textNode.performScrollTo().assertIsDisplayed()
+            val layouts = mutableListOf<TextLayoutResult>()
+            textNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
+            assertTrue("No text layout for " + label, layouts.isNotEmpty())
+            assertTrue("Clipped text: " + label, layouts.all { !it.hasVisualOverflow })
+        }
+        compose.onNodeWithText("Forecast").performScrollTo()
         capture("adaptive-selected-tabs-light-360-1_5x")
     }
 }

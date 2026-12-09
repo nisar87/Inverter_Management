@@ -351,15 +351,26 @@ fun RingGauge(fraction: Float, color: Color, big: String, small: String, size: I
 /** Swipeable tabs under an area title. The tab row scrolls when there are many. */
 @Composable
 fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.unit.Dp = 20.dp, onSelect: (Int) -> Unit) {
-    Row(Modifier.padding(horizontal = edge).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)
-        .horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        tabs.forEachIndexed { i, t ->
-            val on = i == selected
-            Box(Modifier.heightIn(min = 48.dp).then(if (tabs.size <= 3) Modifier.weight(1f, fill = true).widthIn(min = 72.dp) else Modifier)
-                .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
-                .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
-                .padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                Text(t, color = if (on) Color.White else C.dim, fontSize = T.cap, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+    BoxWithConstraints(Modifier.padding(horizontal = edge).fillMaxWidth()
+        .clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)) {
+        // Horizontal scroll supplies unbounded width to the content. Never give
+        // a text label a weighted fixed share of that viewport: it can clip at
+        // enlarged font sizes even when its semantics still contain all text.
+        val spacing = 4.dp
+        val minimum = if (tabs.size in 1..3)
+            ((maxWidth - spacing * (tabs.size - 1)) / tabs.size).coerceAtLeast(72.dp)
+        else 72.dp
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            tabs.forEachIndexed { i, t ->
+                val on = i == selected
+                Box(Modifier.widthIn(min = minimum).heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
+                    .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
+                    .padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                    Text(t, color = if (on) Color.White else C.dim, fontSize = T.cap,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
+                }
             }
         }
     }
