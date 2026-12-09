@@ -180,8 +180,11 @@ object MeterRepository {
                 val from=maxOf(lower,minOf(bill.atMs,plan.atMs, MeterAccounting.startOf(today.minusDays(MeterOutlook.LOOKBACK_DAYS.toLong()))))
                 val rows=dao.boundedObservations(from,now,60_001)
                 if(rows.size>60_000)return@Callable null
-                val obs=(listOfNotNull(dao.before("observation",from))+rows).filter{it.atMs>=lower}
+                val boundary=dao.before("observation",from)?.takeIf{it.atMs>=lower}
+                if(boundary!=null && dao.observationsAt(boundary.atMs)!=1)return@Callable null
+                val obs=(listOfNotNull(boundary)+rows).filter{it.atMs>=lower}
                     .map{CounterObservation(it.atMs,it.value,it.meter,it.generation)}
+                if(obs.zipWithNext().any{(x,y)->y.atMs<=x.atMs})return@Callable null
                 val usage=MeterAccounting.allowance(a.meter,obs,plan,bill,now)
                 BillingLedgerCapture(a.meter,selected.meter,selected.periodStart,selected.atMs,observed.atMs,
                     fingerprint,load,source.atMs,LocalDate.parse(actual.details.readingDate),actual.revision,actual.savedAt,
@@ -191,6 +194,34 @@ object MeterRepository {
                 pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() &&
                 !Store.b("meter_selection_review",false) && Store.l("meter_allocation_review_at",0)==0L}
         }catch(_:Exception){null}
+    }
+
+    /** Reject a local selection, counter, bill or anchor mutation during the
+     * calculation. This is only a local recheck; the eventual publication
+     * must also compare the authoritative server evidence and expiry. */
+    @Synchronized internal fun billingCaptureStillCurrent(c:BillingLedgerCapture):Boolean{
+        if(!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() ||
+            Store.loadGeneration()!=c.loadGeneration || Store.b("meter_selection_review",false) ||
+            Store.l("meter_allocation_review_at",0)>0)return false
+        return runCatching{
+            val database=db()
+            database.runInTransaction(Callable{
+                val dao=database.meterJournal()
+                val selected=dao.latest("selection") ?:return@Callable false
+                val observed=dao.latest("observation") ?:return@Callable false
+                val source=dao.latest("source") ?:return@Callable false
+                val bill=database.bills().newest(c.meter) ?:return@Callable false
+                selected.meter==c.meter && selected.periodStart==c.selectionId && selected.atMs==c.selectedAt &&
+                    observed.generation==selected.id && observed.meter==c.meter && observed.atMs==c.observedAt &&
+                    dao.selectionsAt(selected.atMs).size==1 && dao.observationsAt(observed.atMs)==1 &&
+                    source.periodStart==c.counterFingerprint && source.atMs==c.sourceRecordedAt &&
+                    dao.sourceIdentities()==1 && bill.revision==c.billRevision && bill.savedAt==c.billSavedAt &&
+                    LocalDate.parse(bill.details.readingDate)==c.billReading &&
+                    anchor(dao.latestFor("bill",c.meter))==c.billingAnchor &&
+                    anchor(dao.latestFor("plan",c.meter))==c.calendarAnchor
+            }) && Store.loadGeneration()==c.loadGeneration && !Store.b("meter_selection_review",false) &&
+                Store.l("meter_allocation_review_at",0)==0L
+        }.getOrDefault(false)
     }
 
     /** -1 denotes changeover in progress or an unknown physical selection. */

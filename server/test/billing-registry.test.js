@@ -76,6 +76,13 @@ test('wall clock rollback refuses both new confirmations and live evidence',t=>{
   assert.equal(f.write({kind:'clear-period',meter:0,accountEpoch:account}).reason,'invalid_clock');
   f.restart();assert.equal(f.reg.read().reason,'invalid_clock');
 });
+test('an expired period cannot revive on a read-time clock rollback',t=>{
+  const f=fixture(t);f.write(bind());f.write(period());
+  f.advance(25*86400000);
+  assert.equal(f.reg.read().meters[0].period.usable,false);
+  f.advance(-10*86400000);
+  assert.equal(f.reg.read().reason,'invalid_clock');
+});
 test('journal is tied to one stream and refuses corrupt durable records',t=>{
   const f=fixture(t);f.write(bind());
   assert.equal(f.restart({streamId:'9'.repeat(32)}).read().reason,'billing_stream_changed');
@@ -93,6 +100,10 @@ test('shared bill index retains highest revision across replay and compaction',t
       details:{readingDate:'2026-11-28',units,amount:500000}}});
   }
   assert.ok(add(2,0).ok);assert.ok(add(1,100).ok);
+  assert.deepEqual(s.latestBillEvidence(0,'2026-11-28'),{revision:2,units:0});
+  for(const value of ['31','32'])assert.ok(s.write({type:'pref.set',deviceId:A,generation:1,
+    opId:'pref-rate-'+value,payload:{key:'rate',value}}).ok);
+  assert.ok(s.compact());
   assert.deepEqual(s.latestBillEvidence(0,'2026-11-28'),{revision:2,units:0});
   s.close();s=new SharedLog({file,now:()=>T,isController:()=>true,generation:()=>1});
   assert.deepEqual(s.latestBillEvidence(0,'2026-11-28'),{revision:2,units:0});

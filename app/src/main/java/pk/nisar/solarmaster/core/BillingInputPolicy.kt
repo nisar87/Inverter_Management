@@ -65,9 +65,9 @@ internal object BillingInputPolicy{
             a.confirmedAt !in 1..now || a.loadGeneration.isBlank() ||
             !a.counterFingerprint.matches(Regex("[0-9a-f]{64}")))
             return no(BillingEvidenceIssue.ASSOCIATION_UNCONFIRMED)
-        val m=registry.meters.getOrNull(a.meter)
-        val binding=m?.binding
-        if(registry.streamId!=a.streamId || m?.meter!=a.meter || binding==null ||
+        val m=registry.meters.getOrNull(a.meter) ?:return no(BillingEvidenceIssue.ACCOUNT_OR_SOURCE_CHANGED)
+        val binding=m.binding
+        if(registry.streamId!=a.streamId || m.meter!=a.meter || binding==null ||
             binding.accountEpoch!=a.accountEpoch || binding.sourceEpoch!=a.sourceEpoch ||
             binding.rev!=a.bindingRev || a.confirmedAt<binding.confirmedAt ||
             capture.counterFingerprint!=a.counterFingerprint || capture.loadGeneration!=a.loadGeneration)

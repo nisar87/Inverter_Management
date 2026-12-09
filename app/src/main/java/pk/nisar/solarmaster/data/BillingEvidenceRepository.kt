@@ -30,6 +30,9 @@ internal object BillingEvidenceRepository{
         val input=BillingInputPolicy.prepare(registry,proof,capture,System.currentTimeMillis())
         // Server publication must additionally compare registry revision and
         // current bill/selection evidence; this input is not a publication.
+        if(!current())return no(BillingEvidenceIssue.AUTHORITY_UNCONFIRMED)
+        if(input is BillingInputResult.Available && !MeterRepository.billingCaptureStillCurrent(capture))
+            return no(BillingEvidenceIssue.BASELINE_REVIEW_REQUIRED)
         return input.takeIf{current()} ?:no(BillingEvidenceIssue.AUTHORITY_UNCONFIRMED)
     }
 }
