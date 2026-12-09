@@ -62,6 +62,12 @@ jobs:
             adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review/adaptive
             grep -Eq '^OK \(4 tests\)' adaptive-instrumentation.txt
             test "$(find product-review/adaptive -name '*.png' -size +0c | wc -l)" -eq 6
+            adb shell rm -rf /sdcard/Android/data/pk.nisar.solarmaster/files/product-review
+            adb shell am instrument -w -e class pk.nisar.solarmaster.quality.BillFinanceUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > finance-instrumentation.txt
+            cat finance-instrumentation.txt
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review/finance
+            grep -Eq '^OK \(3 tests\)' finance-instrumentation.txt
+            test "$(find product-review/finance -name '*.png' -size +0c | wc -l)" -eq 4
             # Also execute all existing instrumentation, including OCR and migrations.
             adb shell am instrument -w pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > full-instrumentation.txt
             cat full-instrumentation.txt
@@ -77,4 +83,5 @@ jobs:
             home-instrumentation.txt
             evidence-instrumentation.txt
             adaptive-instrumentation.txt
+            finance-instrumentation.txt
             product-review/

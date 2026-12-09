@@ -18,7 +18,7 @@ class MeterBillForecastTest {
         billing, 100, 300, 500, 14, 10, 6, 5, emptyList(),
         OutlookScope.CALENDAR_AND_BILLING, DataQuality.GOOD)
     private val input = MeterBillProjectionInput(0, 0, now, now - 30_000, now - 60_000, true,
-        start, WindowUsage(11_000, 0, true), outlook, window,
+        start, WindowUsage(11_000, 0, true), outlook, now - 10_000, window,
         ResidentialSupply(true, 150, true), DomesticClass.PROTECTED)
 
     private fun value(i: MeterBillProjectionInput = input) =
@@ -64,6 +64,9 @@ class MeterBillForecastTest {
             outlook.copy(quality = DataQuality.STALE), outlook.copy(quality = DataQuality.SPARSE),
             outlook.copy(qualifiedDays = 6)))
             assertEquals(ProjectionUnavailable.FORECAST_UNAVAILABLE_OR_STALE, reason(input.copy(outlook = f)))
+        for (issued in listOf(null, now + 1, now - 30_001))
+            assertEquals(ProjectionUnavailable.FORECAST_UNAVAILABLE_OR_STALE,
+                reason(input.copy(outlookGeneratedAt = issued)))
     }
 
     @Test fun noConfirmedPeriodOrEstimatedDateMismatchRefused() {

@@ -26,6 +26,8 @@ internal data class MeterBillProjectionInput(
     val billStart: LocalDate?,
     val billingUsage: WindowUsage?,
     val outlook: Outlook?,
+    /** Explicit issuance of the outlook derived from the same observation. */
+    val outlookGeneratedAt: Long?,
     val window: BillingWindow?,
     val supply: ResidentialSupply?,
     val assumedClass: DomesticClass?
@@ -68,7 +70,8 @@ internal object MeterBillForecast {
             return no(ProjectionUnavailable.SOURCE_OR_METER_IDENTITY_UNKNOWN)
         val observed = input.observedAt ?: return no(ProjectionUnavailable.STALE_COUNTER)
         val selected = input.selectedAt ?: return no(ProjectionUnavailable.STALE_COUNTER)
-        if (selected <= 0 || observed < selected || !MeterAccounting.isRecent(observed, input.nowMs))
+        if (input.nowMs <= 0 || selected <= 0 || observed < selected || observed > input.nowMs ||
+            !MeterAccounting.isRecent(observed, input.nowMs))
             return no(ProjectionUnavailable.STALE_COUNTER)
         val usage = input.billingUsage
         if (usage == null || !usage.complete || usage.uncertain != 0L ||
@@ -76,7 +79,9 @@ internal object MeterBillForecast {
             return no(ProjectionUnavailable.BILLING_USAGE_INCOMPLETE_OR_UNCERTAIN)
         val forecast = input.outlook
         val billing = forecast?.billing
-        if (forecast == null || billing == null || forecast.quality != DataQuality.GOOD ||
+        val issued = input.outlookGeneratedAt
+        if (forecast == null || billing == null || issued == null || issued !in observed..input.nowMs ||
+            forecast.quality != DataQuality.GOOD ||
             forecast.scope != OutlookScope.CALENDAR_AND_BILLING ||
             forecast.qualifiedDays < MeterOutlook.MIN_RELIABLE_DAYS)
             return no(ProjectionUnavailable.FORECAST_UNAVAILABLE_OR_STALE)
