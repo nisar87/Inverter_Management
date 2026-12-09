@@ -43,6 +43,15 @@ jobs:
         run: |
           set -o pipefail
           gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
+      - name: Unit test summary
+        if: always()
+        shell: bash
+        run: |
+          for f in app/build/test-results/testDebugUnitTest/*.xml; do
+            grep -ho '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$f"
+          done | sed 's/<testsuite name=//' | tee suites.txt
+          # The two-phone tests run against the real server; a skipped run would hide a broken server contract.
+          grep 'RealServerTest' suites.txt | grep -q 'skipped="0"' || { echo "::error::RealServerTest did not run"; exit 1; }
       - name: Show Room schema
         if: always()
         shell: bash
