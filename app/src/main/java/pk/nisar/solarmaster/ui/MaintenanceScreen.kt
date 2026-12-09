@@ -85,6 +85,7 @@ fun MaintenanceScreen() {
                     Button(onClick = { record = p }, enabled = !busy && !Demo.on, modifier = Modifier.fillMaxWidth()) { Text("Record inspection") }
                 }
             }
+            BatteryCareReviewCard(System.currentTimeMillis())
             Section("Battery charging exposure")
             GCard(Modifier.fillMaxWidth()) {
                 val trend = snapshot.trend
