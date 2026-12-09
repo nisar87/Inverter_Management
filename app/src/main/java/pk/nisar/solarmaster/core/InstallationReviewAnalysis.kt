@@ -115,6 +115,18 @@ object InstallationReviewAnalysis {
         }
         return ReviewFinding(ReviewPattern.HARVEST_BELOW_REFERENCE,checked,examples) to end
     }
+    /** Exact calendar report periods (7 or 28–31 dates). Same channel validation and
+     * accounting as the rolling review; a shorter eligible epoch leaves explicit gaps. */
+    fun summarize(raw:List<PerformanceDay>,from:LocalDate,through:LocalDate,today:LocalDate,
+                  panelKw:Double,ratedW:Double,bankV:Double,eligibleFrom:LocalDate):ReviewPeriod?{
+        val n=java.time.temporal.ChronoUnit.DAYS.between(from,through)+1
+        if(n !in 1L..31L || through>=today || panelKw !in 0.1..100.0 ||
+            ratedW !in 100.0..100000.0 || bankV !in 6.0..120.0)return null
+        val days=raw.filter{it.date in maxOf(from,eligibleFrom)..through}
+            .groupBy{it.date}.mapNotNull{(date,rows)->rows.singleOrNull()?.let{date to it}}.toMap()
+        return period(from,through,days,panelKw*1500,ratedW*1.5,bankV*1.5*500)
+    }
+
     fun review(raw:List<PerformanceDay>,weather:List<WeatherDay>,today:LocalDate,
                panelKw:Double,ratedW:Double,bankV:Double,eligibleFrom:LocalDate):InstallationReview?{
         if(panelKw !in 0.1..100.0 || ratedW !in 100.0..100000.0 || bankV !in 6.0..120.0)return null

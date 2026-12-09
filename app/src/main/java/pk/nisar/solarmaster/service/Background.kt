@@ -37,6 +37,9 @@ class MaintenanceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
         Store.init(applicationContext)
+        // Local product digest hook. Gated inside; retain the shared architecture's
+        // existing maintenance/role semantics when reconciling this file.
+        try { pk.nisar.solarmaster.data.LocalHealthReportRepository.runDue(applicationContext) } catch (_: Exception) { }
         try {
             if (pk.nisar.solarmaster.data.db.MaintenanceRepository.notifyDue(applicationContext)) Result.success()
             else Result.retry()

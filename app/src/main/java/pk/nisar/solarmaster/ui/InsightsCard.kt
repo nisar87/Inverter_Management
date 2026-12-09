@@ -43,6 +43,7 @@ fun InsightsCard(){
     val review=if(eligible) HistoricalPerformanceRepository.currentReview(snapshot,now) else null
     Section("Installation review")
     InstallationReviewCard(review,busy,eligible){request++}
+    PeriodicHealthReportHistory()
 }
 
 @Composable
