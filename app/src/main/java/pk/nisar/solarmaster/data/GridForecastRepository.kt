@@ -3,10 +3,22 @@ package pk.nisar.solarmaster.data
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
+/** Source-bound publication; never display an old breaker's estimate after a
+ * credential/configuration change, even before the next weather refresh. */
+data class GridForecastSnapshot(val forecast:GridUseForecast,val generatedAt:Long,
+    val sourceFingerprint:String,val configuration:String)
+
 /** On the master/standalone weather refresh only, using the existing local Tuya
  * cumulative journal. No extra vendor calls or changes to shared meter tables. */
 object GridForecastRepository {
-    fun forecast(site: SolarSite,now: Long,history: List<WeatherDay>,future: List<WeatherDay>): GridUseForecast? {
+    fun current(snapshot:GridForecastSnapshot?,now:Long):GridUseForecast? {
+        if(snapshot==null || !ProductAnalysis.allowed() || now-snapshot.generatedAt !in 0..6L*3600_000L)return null
+        val id=Store.tuyaId
+        if(id.isBlank() || ProductAnalysis.fingerprint(id)!=snapshot.sourceFingerprint ||
+            Store.loadGeneration()!=snapshot.configuration)return null
+        return snapshot.forecast
+    }
+    fun forecast(site: SolarSite,now: Long,history: List<WeatherDay>,future: List<WeatherDay>): GridForecastSnapshot? {
         if(!ProductAnalysis.allowed() || WeatherRepository.site()!=site) return null
         val today=MeterAccounting.date(now)
         val from=maxOf(today.minusDays(GridUsePlanning.LOOKBACK_DAYS.toLong()),
@@ -14,11 +26,14 @@ object GridForecastRepository {
                 .getOrDefault(today.minusDays(GridUsePlanning.LOOKBACK_DAYS.toLong())))
         if(!from.isBefore(today)) return null
         val configuration=Store.loadGeneration()
+        val deviceId=Store.tuyaId
+        if(deviceId.isBlank())return null
+        val fingerprint=ProductAnalysis.fingerprint(deviceId)
         return try {
             val dao=(History.meterDatabase() ?: return null).meterJournal()
             val source=dao.latest("source") ?: return null
             // Existing journal records one breaker fingerprint; never train on pre-identity rows.
-            if(!source.periodStart.matches(Regex("[0-9a-f]{64}")) || source.atMs !in 1..now) return null
+            if(source.periodStart!=fingerprint || source.atMs !in 1..now) return null
             val start=maxOf(source.atMs,MeterAccounting.startOf(from)-GridUsePlanning.BOUNDARY_MS)
             val rows=dao.after(start-1).filter { it.atMs in start..now }.map {
                 CounterObservation(it.atMs,it.value,it.meter,it.generation)
@@ -26,7 +41,8 @@ object GridForecastRepository {
             val days=GridUsePlanning.measuredDays(rows,today,now,from)
             val result=GridUsePlanning.forecast(today,days,history,future)
             if(dao.latest("source")!=source || !ProductAnalysis.allowed() ||
-                WeatherRepository.site()!=site || Store.loadGeneration()!=configuration) null else result
+                WeatherRepository.site()!=site || Store.loadGeneration()!=configuration || Store.tuyaId!=deviceId) null
+            else result?.let{GridForecastSnapshot(it,now,fingerprint,configuration)}
         } catch (_:Exception) { null }
     }
 }

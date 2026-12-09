@@ -182,7 +182,7 @@ internal fun HomeOutlookCard(now:Long,onForecast:()->Unit,onBattery:()->Unit){
     val usable=allowed && site!=null && weather.siteKey==WeatherRepository.key(site) &&
         WeatherPolicy.usable(weather.fetchedAt,now)
     val prediction=weather.predictions.firstOrNull{it.date==today.plusDays(1)}?.takeIf{usable}
-    val grid=weather.gridForecast?.predictions?.firstOrNull{it.date==today.plusDays(1)}?.takeIf{usable}
+    val grid=GridForecastRepository.current(weather.gridForecast,now)?.predictions?.firstOrNull{it.date==today.plusDays(1)}?.takeIf{usable}
     val band=grid?.let{if(WeatherPolicy.fresh(weather.fetchedAt,now))it.weather ?: it.baseline else it.baseline}
     val plan=battery.nightPlan?.takeIf{
         allowed && battery.profileKey==BatteryRepository.profileKey(profile) &&
