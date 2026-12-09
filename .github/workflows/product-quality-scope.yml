@@ -1,0 +1,32 @@
+name: Product quality file ownership check
+on:
+  push:
+    branches: ['chatgpt/product-quality']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scope:
+    if: github.ref == 'refs/heads/chatgpt/product-quality'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Verify quality delta against frozen fork point
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys
+          base = '2412575346a1897a9f9842379de3858af31153f3'
+          subprocess.run(['git','merge-base','--is-ancestor',base,'HEAD'],check=True)
+          exact = ["app/src/main/java/pk/nisar/solarmaster/ui/Components.kt","app/src/main/java/pk/nisar/solarmaster/ui/Icons.kt","app/src/main/java/pk/nisar/solarmaster/ui/HomeDashboardCards.kt","app/src/main/java/pk/nisar/solarmaster/ui/SolarPlanningCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/DemandPlanningCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/GridForecastCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/HistoricalPerformanceCards.kt","app/src/main/java/pk/nisar/solarmaster/ui/HistoricalReplayCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/BatteryCareReviewCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/BatteryCycleCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/SunsetAuditCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/MaintenanceOutcomeCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/PeriodicHealthReportHistory.kt","app/src/main/java/pk/nisar/solarmaster/ui/InsightsCard.kt","app/src/main/java/pk/nisar/solarmaster/ui/BillHistoryScreen.kt","app/src/main/java/pk/nisar/solarmaster/ui/BillPhotoReview.kt","app/src/androidTest/java/pk/nisar/solarmaster/ProductPlanningUiTest.kt","app/src/androidTest/java/pk/nisar/solarmaster/HomeDashboardUiTest.kt","app/src/androidTest/java/pk/nisar/solarmaster/ProductEvidenceUiTest.kt","docs/PRODUCT_QUALITY_HANDOVER.md","docs/PRODUCT_QUALITY_PROGRESS.md",".github/workflows/product-quality-device.yml",".github/workflows/product-quality-scope.yml"]
+          prefixes = ["app/src/main/java/pk/nisar/solarmaster/core/finance/","app/src/main/java/pk/nisar/solarmaster/data/finance/","app/src/main/java/pk/nisar/solarmaster/ui/quality/","app/src/test/java/pk/nisar/solarmaster/finance/","app/src/test/java/pk/nisar/solarmaster/quality/","app/src/androidTest/java/pk/nisar/solarmaster/quality/","docs/product-quality/"]
+          paths = subprocess.check_output(['git','diff','--no-renames','--name-only','-z',base,'HEAD']).decode('utf-8').split('\0')
+          forbidden = [p for p in paths if p and p not in exact and not any(p.startswith(x) for x in prefixes)]
+          if forbidden:
+              print('Protected files changed; request an ownership handoff:')
+              print('\n'.join(forbidden))
+              sys.exit(1)
+          print('Quality branch delta stays within assigned file paths. Semantic review is still required.')
+          PY
