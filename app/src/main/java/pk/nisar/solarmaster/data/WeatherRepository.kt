@@ -67,6 +67,7 @@ object WeatherRepository {
             .addQueryParameter("temperature_unit", "celsius").addQueryParameter("wind_speed_unit", "kmh")
         if (archive) url.addQueryParameter("start_date", trainingStart(today).toString()).addQueryParameter("end_date", today.minusDays(7).toString())
         else url.addQueryParameter("forecast_days", "7").addQueryParameter("hourly", hourly)
+        check(DeviceLinkRepository.vendorAllowed()){ "Master permission unavailable for weather request" }
         client.newCall(Request.Builder().url(url.build()).build()).execute().use { response ->
             check(response.isSuccessful) { "Weather service unavailable (HTTP ${response.code})" }
             val body = response.body ?: error("Weather response missing")
@@ -125,7 +126,7 @@ object WeatherRepository {
                         require(parsed.map { it.date } == listOf(today) + WeatherPolicy.dates(today))
                         require(hours(fresh).size == 168)
                     }
-                    require(site() == s) { "Installation settings changed" }
+                    require(site() == s && DeviceLinkRepository.mayRunAutonomous()) { "Installation settings or authority changed" }
                     Store.quiet("weather_${kind}_json",fresh)
                     Store.quiet("weather_${kind}_site",signature)
                     Store.quiet("weather_${kind}_time",now)
@@ -144,6 +145,6 @@ object WeatherRepository {
             val predictions = if (forecast.isBlank()) emptyList() else days(forecast).filter { it.date in today.plusDays(1)..today.plusDays(6) }
                 .map { SolarForecast.predict(it,s.panelKw,model,today) }
             if (site() != s) WeatherSnapshot(error="Installation settings changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature)
-        } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
+        } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { if(DeviceLinkRepository.mayRunAutonomous())state.value = it }
     }
 }

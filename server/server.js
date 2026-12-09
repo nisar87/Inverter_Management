@@ -116,6 +116,15 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
         if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+        if (req.url === '/api/device/work-lease') {
+          if (!Number.isSafeInteger(b.generation) || b.generation < 1 || Object.keys(b).some(k => k !== 'generation'))
+            return send(res, 400, { ok: false, reason: 'invalid' });
+          const r = authority.workLease(me, b.generation);
+          // Existing installation cooldown remains additive. Missing shared state
+          // cannot grant vendor collection permission in linked mode.
+          if (r.ok) r.vendorWaitMs = Math.max(r.vendorWaitMs, shared ? shared.vendorWaitMs() : 3_900_000);
+          return send(res, r.ok ? 200 : 409, r);
+        }
         if (req.url === '/api/device/authorize') {
           const r = authority.authorizeAutomatic({ deviceId: me, controllerGeneration: b.controllerGeneration, intentGen: b.intentGen });
           return send(res, r.allowed ? 200 : 409, r);

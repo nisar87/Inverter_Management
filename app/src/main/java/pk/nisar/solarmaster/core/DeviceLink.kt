@@ -24,6 +24,7 @@ data class AuthorityState(val controllerId: String?, val generation: Long, val s
                           val you: String?, val youAreController: Boolean, val vendorWaitMs: Long = 0)
 /** Held in memory only; stored by the caller in encrypted storage. */
 class VendorCredentials(val inverterKey: String?, val tuyaId: String?, val tuyaKey: String?) { override fun toString() = "VendorCredentials(<hidden>)" }
+data class WorkLease(val generation:Long,val you:String,val validMs:Long,val vendorWaitMs:Long)
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
 data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
@@ -103,6 +104,17 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     }
 
     fun heartbeat(generation: Long): LinkResult<Boolean> = call("POST", "/api/device/heartbeat", JSONObject().put("generation", generation)) { it.optBoolean("ok", false).takeIf { ok -> ok } }
+
+    /** Permission for short-lived local work; vendor wait is separately enforced.
+     * The caller measures expiry from BEFORE the request, not receipt. */
+    fun workLease(generation:Long):LinkResult<WorkLease> =
+        call("POST","/api/device/work-lease",JSONObject().put("generation",generation)){j->
+            if(!j.getBoolean("ok"))null else WorkLease(j.getLong("generation"),j.getString("you"),
+                j.getLong("validMs"),j.getLong("vendorWaitMs")).takeIf{
+                it.generation==generation && it.you.isNotBlank() &&
+                    it.validMs in 1..WorkPermission.MAX_LEASE_MS && it.vendorWaitMs in 0..3_900_000L
+            }
+        }
 
     /** True only when the server says an automatic action is allowed right now. The reason is kept when it is not. */
     fun authorize(controllerGeneration: Long, intentGen: Long): LinkResult<Boolean> =

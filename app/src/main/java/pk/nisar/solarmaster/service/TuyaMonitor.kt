@@ -40,6 +40,7 @@ object TuyaMonitor {
             return@withContext
         }
         mutex.withLock {
+            if(!pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())return@withLock
             val now = System.currentTimeMillis()
             if (!force && now - lastPoll in 0..54_999L) return@withLock
             lastPoll = now
@@ -51,12 +52,14 @@ object TuyaMonitor {
                 val dps = TuyaSocket(Store.s("tuya_ip", "")).use { sock ->
                     val s = TuyaSession(sock, deviceId, localKey)
                     s.connect()
+                    check(pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())
                     answered = try { s.refresh() } catch (e: Exception) { false }
                     delay(1500)
+                    check(pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())
                     s.query()
                 }
                 val received = System.currentTimeMillis()
-                if (generation != Store.loadGeneration() || deviceId != Store.tuyaId || localKey != Store.tuyaKey || !configured) {
+                if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() || generation != Store.loadGeneration() || deviceId != Store.tuyaId || localKey != Store.tuyaKey || !configured) {
                     state.value = BreakerState(null, 0, TuyaDecode.Freshness.UNKNOWN, "Breaker configuration changed")
                     return@withLock
                 }
@@ -92,11 +95,12 @@ object TuyaMonitor {
         try {
             val tasks = (1..254).map { n -> Callable<String?> {
                 val host = "$prefix.$n"
+                if(!pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())return@Callable null
                 try { TuyaSocket(host, connectMs = 300, readMs = 1500).use { TuyaSession(it, Store.tuyaId, Store.tuyaKey).connect() }; host } catch (e: Exception) { null }
             } }
             val found = pool.invokeAll(tasks).mapNotNull { try { it.get() } catch (e: Exception) { null } }.firstOrNull()
-            if (found != null) { Store.set("tuya_ip", found); fails = 0 }
-            return found
+            if (found != null && pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) { Store.set("tuya_ip", found); fails = 0; return found }
+            return null
         } finally { pool.shutdownNow() }
     }
 }

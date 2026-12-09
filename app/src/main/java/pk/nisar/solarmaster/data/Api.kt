@@ -29,7 +29,8 @@ object SolarApi {
     const val MAX_PER_MIN = 8
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     private val writeClient = client.newBuilder().retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build()
     private val stamps = ArrayDeque<Long>()
@@ -83,6 +84,7 @@ object SolarApi {
             (built.url.encodedQuery?.let { "?$it" } ?: "")
         val t0 = System.currentTimeMillis()
         try {
+            if(!DeviceLinkRepository.vendorAllowed())throw ApiException(-4,"Master permission expired before the vendor request.")
             val o = run(built)
             record(what, "OK", t0)
             return o

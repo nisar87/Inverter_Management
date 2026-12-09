@@ -37,7 +37,8 @@ data class PendingIntent(val opId: String, val mode: String, val expectedGen: Lo
 data class LinkState(
     val linked: Boolean = false, val status: AuthorityState? = null, val lastOkMono: Long? = null, val error: String? = null,
     val approval: Approval? = null, val ai: AiStatus? = null, val reports: List<AiReport> = emptyList(), val aiError: String? = null,
-    val notice: String? = null, val pending: PendingIntent? = null
+    val notice: String? = null, val pending: PendingIntent? = null,
+    val work: WorkPermission? = null
 ) {
     /** Role at the moment of asking. Never cached: it depends on how old the last confirmed answer is. */
     fun role(mono: Long): DeviceRole = DeviceRoles.of(linked, status, lastOkMono, mono)
@@ -94,7 +95,8 @@ object DeviceLinkRepository {
      * this phone, leaves it a member without authority. Only [useStandalone] ends membership. (A reinstall wipes everything on the
      * phone, which the server cannot see: the phone then holds no vendor keys until the owner enrols it again.)
      */
-    val member: Boolean get() = Store.s("install_member", "").isNotEmpty() || identity() != null
+    val member: Boolean get() = Store.s("install_member", "").isNotEmpty() ||
+        Store.s("device_token_origin", "").isNotEmpty() || Store.deviceToken.isNotEmpty()
     private fun remember(origin: String) = Store.set("install_member", origin)
     /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */
     fun linkOrNull(): DeviceLink? = identity()?.let { link(it) }
@@ -103,23 +105,29 @@ object DeviceLinkRepository {
      * Autonomous work (learning, forecasting, battery tuning, scheduled AI) belongs to the master. A phone that is linked and not the
      * confirmed master does none of it, and a linked phone that cannot be confirmed does not fall back to doing it alone.
      */
-    fun mayRunAutonomous(mono: Long = monoClock()): Boolean = Membership.mayAct(member, state.value.role(mono))
-    /** Every vendor request (inverter cloud, Tuya LAN, weather) passes here. A phone that is not the freshly confirmed master sends none. */
-    fun vendorAllowed(): Boolean {
-        val mono = monoClock()
-        if (!mayRunAutonomous(mono)) return false
-        if (!member) return true
-        // After a change of master (or a server restart) the server asks the new master to wait, so two phones never poll in the same minute,
-        // and a vendor cooldown reported by the previous master still applies.
-        val s = state.value
-        val wait = s.status?.vendorWaitMs ?: 0L
-        return wait <= 0 || s.lastOkMono == null || mono - s.lastOkMono >= wait
+    private fun workAllowed(mono:Long,vendor:Boolean):Boolean {
+        if(pk.nisar.solarmaster.ui.Demo.on || !Store.ready || !Store.secureOk)return false
+        if(!member)return true
+        val id=identity() ?:return false
+        val s=state.value
+        val w=s.work ?:return false
+        return s.linked && s.error==null && w.valid(mono,id.origin,id.credential,s.status) &&
+            (!vendor || w.lease.vendorWaitMs==0L)
     }
+    fun mayRunAutonomous(mono: Long = monoClock()): Boolean = workAllowed(mono,false)
+    fun vendorAllowed(): Boolean = workAllowed(monoClock(),true)
 
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false
-        if (n != ServerUrl.normalize(Store.s("server_url", ""))) { epoch.incrementAndGet(); state.value = LinkState() }
-        Store.set("server_url", n); return true
+        synchronized(applyLock) {
+            if (n != ServerUrl.normalize(Store.s("server_url", ""))) {
+                if(member && Store.s("install_member","").isEmpty())
+                    remember(Store.s("device_token_origin","").ifEmpty{"remembered_member"})
+                epoch.incrementAndGet(); state.value = LinkState()
+            }
+            Store.set("server_url", n)
+        }
+        return true
     }
 
     /** The owner's passcode is used once to enroll this phone and is not kept. Returns null on success or a plain-words problem. */
@@ -213,21 +221,20 @@ object DeviceLinkRepository {
     /** Disconnects from the server. The phone stays a member WITHOUT authority: it does not start acting alone. */
     fun unlink() {
         synchronized(applyLock) {
-            if (Store.s("install_member", "").isEmpty()) identity()?.let { remember(it.origin) }
+            if (member && Store.s("install_member", "").isEmpty())
+                remember(Store.s("device_token_origin","").ifEmpty{"remembered_member"})
             epoch.incrementAndGet(); clearPending()
             Store.deviceToken = ""; Store.set("device_token_origin", "")
             state.value = LinkState()
         }
     }
 
-    /**
-     * The only way back to standalone use. Refused while this phone is the confirmed master (authority must stop first: hand it over or
-     * have the owner revoke it), and while a stored authority could still be live.
-     */
+    /** Former members cannot clear the tombstone with stale or even fresh viewer
+     * status. A separately commissioned isolated installation is required. */
     fun useStandalone(mono: Long = monoClock()): String? = synchronized(applyLock) {
-        if (state.value.role(mono) == DeviceRole.CONTROLLER) return "This phone is the master right now. Hand the master role to another phone first, or have the owner revoke it."
+        if(!MembershipDeparture.mayUseStandalone(member))
+            return "This phone belongs to a shared installation. Reconnect or request a recovery code. Standalone requires a separately commissioned isolated installation."
         epoch.incrementAndGet(); clearPending()
-        Store.deviceToken = ""; Store.set("device_token_origin", ""); Store.set("install_member", "")
         state.value = LinkState()
         null
     }
@@ -247,47 +254,71 @@ object DeviceLinkRepository {
      */
     fun sync(mono: Long = monoClock()) = synchronized(syncLock) {
         val id = identity()
-        if (id == null) { synchronized(applyLock) { if (state.value.linked) state.value = LinkState() }; return@synchronized }
+        if (id == null) { synchronized(applyLock) { state.value = LinkState() }; return@synchronized }
         val startEpoch = epoch.get()
         val l = link(id)
         val prev = state.value
+        // Withdraw permission before a new exchange; an unreachable server or
+        // delayed response cannot leave the previous lease active.
+        synchronized(applyLock) {
+            if(epoch.get()!=startEpoch || identity()!=id)return@synchronized
+            if(Store.s("install_member","").isEmpty())remember(id.origin)
+            state.value=state.value.copy(work=null,approval=null)
+        }
         val st = l.status()
         var approval: Approval? = null
-        var pending = loadPending()
-        var notice: String? = null
-        if (st.ok) {
+        var work:WorkPermission?=null
+        var confirmed=st.value
+        var pending=loadPending()
+        var credentials:VendorCredentials?=null
+        if (st.ok && epoch.get()==startEpoch && identity()==id) {
             val s = st.value!!
             pending = reconcile(l, pending, id, s)
-            if (s.youAreController) {
-                // Announce, then ask. Only a complete success gives an approval; anything less leaves none.
+            if (s.youAreController && s.state=="active" && s.you!=null && s.you==s.controllerId) {
                 val hb = l.heartbeat(s.generation)
-                val a = if (hb.ok) l.authorize(s.generation, s.intentGen) else null
-                if (a != null && a.ok) approval = Approval(id.origin, id.credential, s.generation, s.intentGen, mono, "cycle")
-                if (hb.ok) provision(l)
-            } else if (Store.b("keys_provisioned", false)) {
-                // This phone stopped being the master: the credentials the server handed it go with the role.
-                Store.apiKey = ""; Store.tuyaId = ""; Store.tuyaKey = ""; Store.set("keys_provisioned", false)
+                if(hb.ok){
+                    val started=monoClock()
+                    val lease=l.workLease(s.generation).value
+                    if(lease!=null && lease.you==s.you){
+                        val candidate=WorkPermission(id.origin,id.credential,started,lease)
+                        val healthy=s.copy(controllerHealthy=true,heartbeatAgeMs=0)
+                        if(candidate.valid(monoClock(),id.origin,id.credential,healthy)){
+                            work=candidate;confirmed=healthy
+                            val a=l.authorize(s.generation,s.intentGen)
+                            if(a.ok)approval=Approval(id.origin,id.credential,s.generation,s.intentGen,mono,"cycle")
+                            if(Store.apiKey.isEmpty() || Store.tuyaId.isEmpty())
+                                credentials=l.credentials().value
+                        }
+                    }
+                }
             }
         }
-        synchronized(dispatchLock) { synchronized(applyLock) {
-            if (epoch.get() != startEpoch || identity() != id) return@synchronized      // the world changed while the request was in flight
+        synchronized(applyLock) {
+            if (epoch.get() != startEpoch || identity() != id) return@synchronized
+            val currentWork=work?.takeIf{it.valid(monoClock(),id.origin,id.credential,confirmed)}
+            // Credential response is applied only after the captured identity and
+            // permission are rechecked. Separate credential ownership is a later
+            // migration; never erase locally entered credentials on uncertainty.
+            if(currentWork!=null)credentials?.let{provision(it)}
             state.value = prev.copy(linked = true,
-                status = if (st.ok) st.value else if (st.code == 401) null else prev.status,
+                status = if (st.ok) confirmed else if (st.code == 401) null else prev.status,
                 lastOkMono = if (st.ok) mono else if (st.code == 401) null else prev.lastOkMono,
-                approval = approval, pending = pending,
-                error = when { st.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 401 -> "This phone is no longer enrolled."; else -> "The server answered with an error." },
-                notice = prev.notice)
-        } }
+                approval = approval?.takeIf{currentWork!=null}, work=currentWork, pending = pending,
+                error = when {
+                    st.ok && confirmed?.youAreController==true && currentWork==null -> "Master permission not confirmed."
+                    st.ok -> null
+                    st.unreachable -> "The server could not be reached."
+                    st.code == 401 -> "This phone is no longer enrolled."
+                    else -> "The server answered with an error."
+                }, notice = prev.notice)
+        }
     }
 
     /**
      * A master that holds no inverter key asks the server for the installation's credentials. The server answers only the healthy master,
      * over this authenticated link. Keys the owner typed on this phone are never replaced. Nothing is logged or shown.
      */
-    private fun provision(l: DeviceLink) {
-        if (Store.apiKey.isNotEmpty() && !Store.b("keys_provisioned", false)) return
-        if (Store.apiKey.isNotEmpty() && Store.tuyaId.isNotEmpty()) return
-        val c = l.credentials().value ?: return
+    private fun provision(c: VendorCredentials) {
         if (c.inverterKey != null && Store.apiKey.isEmpty()) { Store.apiKey = c.inverterKey; Store.set("keys_provisioned", true) }
         if (c.tuyaId != null && c.tuyaKey != null && Store.tuyaId.isEmpty()) { Store.tuyaId = c.tuyaId; Store.tuyaKey = c.tuyaKey; Store.set("keys_provisioned", true) }
     }
@@ -384,7 +415,7 @@ object DeviceLinkRepository {
         sync()
         val s = state.value
         val gen = s.status?.generation
-        if (s.role(monoClock()) != DeviceRole.CONTROLLER || gen == null)
+        if (!vendorAllowed() || gen == null || identity()!=id)
             return "This phone is linked to a server and is not the confirmed controller right now. Change inverter settings from the controller phone, or unlink this phone."
         val r = link(id).sharedEvent("command.begin", JSONObject().put("commandId", commandId).put("key", key).put("from", from).put("to", to),
             opId = "begin-$commandId".take(64), generation = gen)
@@ -428,9 +459,9 @@ object DeviceLinkRepository {
     fun runRequests() {
         val id = identity() ?: return
         val st = state.value
-        if (st.role(monoClock()) != DeviceRole.CONTROLLER) return
+        if (!mayRunAutonomous() || st.status==null) return
         val solar = pk.nisar.solarmaster.service.Engine.status.value?.pvWatt
-        try { RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { state.value.role(monoClock()) == DeviceRole.CONTROLLER } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock).process() } catch (e: Exception) { }
+        try { RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock).process() } catch (e: Exception) { }
     }
 
     /** Ask for the breaker to be switched. Any authorized phone may ask; only the master can act, and only when switching is enabled. */
@@ -457,7 +488,7 @@ object DeviceLinkRepository {
             // server, the run stops before its next change and its result is discarded.
             val stillMine = { epoch.get() == startEpoch && identity() == id }
             val report = try {
-                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { state.value.role(monoClock()) == DeviceRole.CONTROLLER }, stillMine).cycle()
+                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
             } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
             if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0 }
         } finally { sharedFlight.set(false) }

@@ -15,6 +15,10 @@ const MODES = new Set(['AUTO', 'KEEP_ON', 'KEEP_OFF']);
 const HEARTBEAT_FRESH_MS = 30_000;
 const TAKEOVER_STALE_MS = 120_000;
 const TRANSFER_TTL_MS = 5 * 60_000;
+const WORK_LEASE_MS = 15_000;
+// Covers the short client lease, bounded network requests and a quiet interval.
+// A restart also waits; this is not a hardware fence against old/incompatible clients.
+const COLLECTOR_QUIET_MS = 90_000;
 const MAX_OPS = 200_000;
 const ID = /^[A-Za-z0-9_-]{8,64}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -32,6 +36,7 @@ class Authority {
     this.file = file; this.now = now;
     this.mono = mono || (now === Date.now ? monoNow : now);
     this.startedAt = this.mono();
+    this.collectorFence = null; this.collectorChangedAt = this.startedAt;
     this.devices = new Map();            // id -> { name, enrolledAt, revoked, tokenHash }
     this.byToken = new Map();            // tokenHash -> id (active devices only)
     this.controllerId = null; this.generation = 0;
@@ -196,6 +201,26 @@ class Authority {
     return { ok: true };
   }
 
+  /** Short local-work lease, independent of AUTO/manual intent. Never issued to
+   * a viewer, unhealthy controller or a transfer in progress. Vendor collection
+   * has an additional monotonic quiet period on generation or credential change.
+   * Observing a change late lengthens, never shortens, that quiet period. */
+  workLease(id, generation) {
+    const g = this._guard(); if (g) return g;
+    if (!this._active(id) || id !== this.controllerId || generation !== this.generation)
+      return { ok: false, reason: 'not_controller' };
+    if (this.transfer || !this._fresh()) return { ok: false, reason: 'authority_unhealthy' };
+    const t = this.mono();
+    if (!Number.isSafeInteger(t) || t < this.startedAt || t < this.collectorChangedAt)
+      return { ok: false, reason: 'clock_rollback' };
+    const fence = this.generation + ':' + this.devices.get(id).tokenHash;
+    if (fence !== this.collectorFence) {
+      this.collectorFence = fence; this.collectorChangedAt = t;
+    }
+    return { ok: true, generation: this.generation, you: id, validMs: WORK_LEASE_MS,
+      vendorWaitMs: Math.max(0, COLLECTOR_QUIET_MS - (t - this.collectorChangedAt)) };
+  }
+
   _transferLive() {
     const t = this.transfer;
     if (!t) return null;
@@ -286,4 +311,4 @@ class Authority {
   }
 }
 
-module.exports = { Authority, MODES, HEARTBEAT_FRESH_MS, TAKEOVER_STALE_MS, TRANSFER_TTL_MS };
+module.exports = { Authority, MODES, HEARTBEAT_FRESH_MS, TAKEOVER_STALE_MS, TRANSFER_TTL_MS, WORK_LEASE_MS, COLLECTOR_QUIET_MS };

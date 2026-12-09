@@ -18,14 +18,20 @@ import java.io.IOException
  */
 class AuthorityGateTest {
     private class Server : Transport {
-        var iAmController = false; var down = false
+        var iAmController = false; var down = false; var heartbeatOk = true; var leaseOk = true; var waitMs=0L
+        var onLease:(()->Unit)?=null
         override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {
             if (down) throw IOException("down")
             if (deviceToken != "tok") return HttpReply(401, """{"reason":"bad_token"}""")
             return when (path) {
-                "/api/device/status" -> HttpReply(200, """{"controllerId":"phone-test","generation":4,"state":"ok","heartbeatAgeMs":null,"controllerHealthy":true,
+                "/api/device/status" -> HttpReply(200, """{"controllerId":"phone-test","generation":4,"state":"active","heartbeatAgeMs":null,"controllerHealthy":true,
                     "intent":{"mode":"AUTO","gen":1,"by":null},"you":"${if (iAmController) "phone-test" else "phone-other"}","youAreController":$iAmController}""")
-                "/api/device/heartbeat" -> HttpReply(200, """{"ok":true}""")
+                "/api/device/heartbeat" -> HttpReply(if(heartbeatOk)200 else 409, """{"ok":$heartbeatOk}""")
+                "/api/device/work-lease" -> {
+                    onLease?.invoke()
+                    if(leaseOk && iAmController)HttpReply(200,"""{"ok":true,"generation":4,"you":"phone-test","validMs":15000,"vendorWaitMs":$waitMs}""")
+                    else HttpReply(409,"""{"ok":false,"reason":"not_controller"}""")
+                }
                 "/api/device/authorize" -> HttpReply(200, """{"allowed":true}""")
                 else -> HttpReply(404, "{}")
             }
@@ -82,18 +88,43 @@ class AuthorityGateTest {
         assertNotNull("a manual inverter write is refused without a credential", DeviceLinkRepository.beginCommand("c1", "k", "a", "b"))
     }
 
-    @Test fun onlyAnExplicitStandaloneChoiceEndsMembershipAndNeverWhileThePhoneIsTheMaster() {
+    @Test fun formerMembersCannotEscapeThroughStandaloneEvenWithFreshViewerStatus() {
         server.iAmController = true; DeviceLinkRepository.sync(mono)
         assertNotNull(DeviceLinkRepository.useStandalone(mono)); assertTrue(DeviceLinkRepository.member)
         server.iAmController = false; mono += 1_000; DeviceLinkRepository.sync(mono)
-        assertNull(DeviceLinkRepository.useStandalone(mono))
-        assertFalse(DeviceLinkRepository.member); assertTrue(DeviceLinkRepository.mayRunAutonomous(mono))
+        assertNotNull(DeviceLinkRepository.useStandalone(mono))
+        mono += 100_000; assertNotNull(DeviceLinkRepository.useStandalone(mono))
+        DeviceLinkRepository.unlink(); assertNotNull(DeviceLinkRepository.useStandalone(mono))
+        assertTrue(DeviceLinkRepository.member); assertFalse(DeviceLinkRepository.mayRunAutonomous(mono))
     }
 
     @Test fun theMasterMayWorkOnlyWhileTheServerKeepsConfirmingIt() {
         server.iAmController = true; DeviceLinkRepository.sync(mono)
         assertTrue(DeviceLinkRepository.vendorAllowed())
-        mono += 100_000; assertFalse("no confirmation for more than 90 s: the vendor gate closes", DeviceLinkRepository.vendorAllowed())
+        mono += 15_000; assertFalse("work permission expires independently of UI role", DeviceLinkRepository.vendorAllowed())
         server.down = true; mono += 1_000; DeviceLinkRepository.sync(mono); assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    @Test fun failedHeartbeatOrLeaseImmediatelyWithdrawsPermission(){
+        server.iAmController=true;DeviceLinkRepository.sync(mono);assertTrue(DeviceLinkRepository.vendorAllowed())
+        server.heartbeatOk=false;mono+=1000;DeviceLinkRepository.sync(mono)
+        assertFalse(DeviceLinkRepository.mayRunAutonomous(mono));assertFalse(DeviceLinkRepository.vendorAllowed())
+        server.heartbeatOk=true;server.leaseOk=false;mono+=1000;DeviceLinkRepository.sync(mono)
+        assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    @Test fun waitingIsNotLocallyConvertedIntoVendorPermission(){
+        server.iAmController=true;server.waitMs=1000;DeviceLinkRepository.sync(mono)
+        assertTrue(DeviceLinkRepository.mayRunAutonomous(mono));assertFalse(DeviceLinkRepository.vendorAllowed())
+        mono+=2000;assertFalse(DeviceLinkRepository.vendorAllowed())
+        server.waitMs=0;DeviceLinkRepository.sync(mono);assertTrue(DeviceLinkRepository.vendorAllowed())
+    }
+
+    @Test fun lateLeaseResponseAndChangedCredentialCannotAuthorize(){
+        server.iAmController=true;server.onLease={mono+=15000}
+        DeviceLinkRepository.sync(mono);assertFalse(DeviceLinkRepository.vendorAllowed())
+        server.onLease=null;DeviceLinkRepository.sync(mono);assertTrue(DeviceLinkRepository.vendorAllowed())
+        Store.deviceToken="rotated"
+        assertFalse(DeviceLinkRepository.mayRunAutonomous(mono));assertFalse(DeviceLinkRepository.vendorAllowed())
     }
 }

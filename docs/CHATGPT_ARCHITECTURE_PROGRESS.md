@@ -1,0 +1,15 @@
+# Lead architecture continuation — work permission and membership (9 Dec 2026)
+
+## Package A1: ARCH-01/02/05 first hardening
+
+Pinned parent 700408ed5b37afd972ba0f88c0d5981317c74138. Dedicated branch chatgpt/shared-architecture. Quality branch and its exclusively owned presentation files are untouched.
+
+- Server issues a 15-second work lease only to the authenticated healthy current controller for its current generation, independent of manual hold. The new collector must obtain a new lease with vendorWaitMs=0; a client cannot turn a positive wait into permission by waiting locally. A monotonic 90-second quiet interval starts when a generation/credential change is observed, including first use after host restart, plus existing shared cooldown. Old display role is not authority.
+- Phone binds grant to captured origin, credential, controller identity/generation, active status, and monotonic request-start time. Prior permission is withdrawn at the start of a refresh; failed heartbeat/lease, slow reply, identity change, unhealthy/transferring status and expiry fail closed. Separate local work vs vendor collection allows analysis during a vendor waiting period. Production NoActuator unchanged.
+- The member tombstone now also recognizes a stored origin or nonempty device token (including mismatched origin). An explicit standalone choice cannot clear membership, even with fresh viewer status. A separately commissioned isolated-installation recovery protocol remains to implement; ordinary never-enrolled standalone remains supported. Existing re-enrollment/recovery code remains available.
+- Inverter requests have an overall 30-second timeout and an extra dispatch-time gate; weather checks every individual request and rechecks before cache/publish; Tuya checks after its mutex, between LAN session operations and per discovery task. Local data from expired authority must not be presented as current; remaining in-flight publication races need further review. These software bounds and 90-second quiet policy do not physically fence a malicious, legacy, suspended or compromised phone. LAN read/write total deadlines and remote command/intent atomicity remain open.
+- Credential responses are fetched separately and applied only after the captured identity and current permission are checked. The inherited ambiguous keys_provisioned flag no longer erases potentially local keys just because role changed; old keys remain locked by membership. Per-credential provenance, safe removal and server-generation-bound provisioning still pending.
+- 5 new JVM cases, 3 added actual Store/transport instrumentation cases, 1 existing unsafe standalone expectation replaced with stricter safety behavior, 4 Node unit cases. CI pending. No live device/vendor requests, paid calls, deployment, release or branch merge. ARCH-03 hardware and dispatch contract remain open; no live switching.
+
+## Next
+Verify exact CI and fix real failures. Add real HTTP lease route regression, monotonic cooldown persistence/expiry and bounded Tuya deadline/late-publication tests, then tackle remote execution grants and durable meter selection/strict telemetry.
