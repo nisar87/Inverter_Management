@@ -17,3 +17,15 @@ Base: 023ca40dcb77630820e15cfed60511cd5608c8ee. Parallel ownership: independent 
 The current telemetry schema has provenance labels rather than installation identities. This package does not authorize physical commands, change charging settings or replace the existing simulation policy. The shared architecture should carry the advisory NightPlan snapshot from the master and suppress independent viewer refreshes. Installation-bound historical migration and future policy integration remain open. The UI intentionally does not present this legacy-history model as a guaranteed runtime or safety interlock.
 
 No host deployment, paid API call, physical actuation, main-branch merge or release.
+
+
+## Package 2 — Measured performance and prospective forecast scoring
+
+- Independent per-channel integration of adjacent minute observations: PV, inverter output, battery DC charge and discharge. Explicit coverage, missing-run length and sampled peaks. Midnight boundaries counted only once; duplicate timestamps excluded. No invented grid import or monetary savings.
+- The Energy screen includes 30 completed days of saved measured history, with expandable day details.
+- First actually issued forecast retained per target date, lead day and model kind (reference or calibrated) for 60 days. Scores compare with later ended dates only, at 99% coverage or more and no gap longer than five minutes. An error interval accounts for unobserved energy under the plausible PV limit. Real zero output is supported; no MAPE and no retrospective backfill.
+- Existing weather refresh passes its already-read PV observations to the local issuance ledger. No extra network calls. The Forecast screen reports next-day comparison progress and MAE range; at least five comparable forecasts are required before displaying accuracy.
+- New computations guard demo and secondary/offline linked roles. This remains local until Claude's master snapshot protocol is integrated. Local timestamps and legacy provenance labels are not trusted source identity.
+- Ten new unit-test methods for interval accounting and forecast audit. CI pending. No private measurement records added to repository.
+
+Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt and the new product-specific files contain these changes; shared architecture must integrate authoritative publication/read-only rendering and avoid duplicate refreshes. Existing weather/telemetry collection and physical automation remain unchanged.

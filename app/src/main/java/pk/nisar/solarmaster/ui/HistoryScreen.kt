@@ -44,18 +44,20 @@ fun HistoryScreen(v: Int) {
         Spacer(Modifier.height(12.dp))
         GCard(Modifier.fillMaxWidth()) {
             Row {
-                Stat("Grid units", days.sumOf { it.gridUnits }.f1(), C.grid, Modifier.weight(1f))
+                Stat("Inverter grid", days.sumOf { it.gridUnits }.f1(), C.grid, Modifier.weight(1f))
                 Stat("Solar kWh", days.sumOf { it.pv }.f1(), C.solar, Modifier.weight(1f))
                 Stat("Used kWh", days.sumOf { it.outLoad }.f1(), C.load, Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
             Row {
-                Stat("Grid cost", "Rs ${(days.sumOf { it.gridUnits } * Store.rate).f0()}", C.text, Modifier.weight(1f))
-                Stat("Solar saved", "Rs ${(days.sumOf { it.pv } * Store.rate).f0()}", C.batt, Modifier.weight(1f))
+                Stat("Grid estimate", "Rs ${(days.sumOf { it.gridUnits } * Store.rate).f0()}", C.text, Modifier.weight(1f))
+                Stat("Days recorded", days.size.toString(), C.batt, Modifier.weight(1f))
                 Stat("Peak load", "${(days.maxOfOrNull { it.peakLoad } ?: 0.0).f0()} W", C.text, Modifier.weight(1f))
             }
+            Text("Provider inverter totals and rate estimate, not whole-house import or actual bill cost.", color = C.dim, fontSize = T.cap)
         }
         InsightsCard()
+        HistoricalPerformanceCard()
 
         Section("Per day  ·  blue = grid units, yellow = solar")
         GCard(Modifier.fillMaxWidth()) {

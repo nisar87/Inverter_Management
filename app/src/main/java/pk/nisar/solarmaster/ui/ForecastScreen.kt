@@ -103,6 +103,7 @@ fun ForecastScreen() {
                     Text(state.error ?: "Refresh when the network is available. Old forecasts will not be presented as current.",color=C.dim,fontSize=T.cap)
                 }
             }
+            if (!Demo.on && state.siteKey == WeatherRepository.key(site)) ForecastAccuracyCard(state.accuracy)
             TextButton(onClick={ confirmDisable=true },enabled=!busy && !Demo.on) { Text("Disable weather and clear cached forecasts") }
         }
         Text("Weather data: Open-Meteo · personal noncommercial use",color=C.dim,fontSize=T.cap,modifier=Modifier.padding(vertical=10.dp))
@@ -125,7 +126,7 @@ fun ForecastScreen() {
         }){Text("Save and enable")}},dismissButton={TextButton(onClick={setup=false}){Text("Cancel")}})
     }
     if(confirmDisable) AlertDialog(onDismissRequest={confirmDisable=false},title={Text("Disable weather?")},
-        text={Text("Weather requests stop and cached forecasts are removed. Inverter and meter history are retained.")},
+        text={Text("Weather requests stop and cached forecasts and their accuracy ledger are removed. Inverter and meter history are retained.")},
         confirmButton={TextButton(onClick={confirmDisable=false;run { WeatherRepository.disable() }}){Text("Disable")}},
         dismissButton={TextButton(onClick={confirmDisable=false}){Text("Cancel")}})
 }

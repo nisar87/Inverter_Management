@@ -11,7 +11,7 @@ import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
-data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "")
+data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null)
 
 object WeatherRepository {
     val state = MutableStateFlow(WeatherSnapshot())
@@ -29,8 +29,10 @@ object WeatherRepository {
         Store.set("lat",lat.toFloat()); Store.set("lon",lon.toFloat())
         val actual = SolarSite(Store.lat.toDouble(),Store.lon.toDouble(),Store.panelW/1000.0)
         val signature = key(actual)
-        if (previous.isNotBlank() && previous != signature)
+        if (previous.isNotBlank() && previous != signature) {
             Store.set("weather_training_from",MeterAccounting.date(System.currentTimeMillis()).toString())
+            ForecastAuditRepository.clear()
+        }
         Store.set("weather_confirmed_site",signature)
         Store.set("weather_consent",confirmed)
         state.value = WeatherSnapshot()
@@ -38,6 +40,7 @@ object WeatherRepository {
 
     @Synchronized fun disable() {
         Store.set("weather_consent",false)
+        ForecastAuditRepository.clear()
         for (kind in listOf("forecast","archive")) {
             Store.quiet("weather_${kind}_json","")
             Store.quiet("weather_${kind}_site","")
@@ -142,7 +145,11 @@ object WeatherRepository {
             val model = SolarForecast.calibrate(harvest,historical,s.panelKw,today)
             val predictions = if (forecast.isBlank()) emptyList() else days(forecast).filter { it.date in today.plusDays(1)..today.plusDays(6) }
                 .map { SolarForecast.predict(it,s.panelKw,model,today) }
-            if (site() != s) WeatherSnapshot(error="Installation settings changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature)
+            val completedAt = System.currentTimeMillis()
+            val accuracy = if (MeterAccounting.date(completedAt)==today) runCatching {
+                ForecastAuditRepository.update(s,predictions,points,fetched,completedAt)
+            }.getOrNull() else null
+            if (site() != s) WeatherSnapshot(error="Installation settings changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature,accuracy)
         } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
     }
 }
