@@ -166,6 +166,20 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         }
 
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
+    /** Bounded private minute history, independent of the shared event cursor. */
+    fun minuteHistory(streamId:String?,after:Long=0,limit:Int=SharedMinuteCodec.MAX_PAGE):LinkResult<SharedMinutePage>{
+        if(after<0 || limit !in 1..SharedMinuteCodec.MAX_PAGE ||
+            (streamId==null && after!=0L) || (streamId!=null && !SharedMinuteCodec.streamValid(streamId)))
+            return LinkResult(null,400,"invalid")
+        val path="/api/device/history?after=$after&limit=$limit"+(streamId?.let{"&streamId=$it"}?:"")
+        return call("GET",path,null){SharedMinuteCodec.page(it,streamId,after,limit)}
+    }
+    fun appendMinutes(streamId:String,generation:Long,rows:List<SharedMinuteSample>):LinkResult<SharedMinuteAck>{
+        val body=runCatching{SharedMinuteCodec.batch(streamId,generation,rows)}.getOrNull()
+            ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/history/batch",body){SharedMinuteCodec.ack(it,streamId,rows.size)}
+    }
+
     fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =
         call("GET", "/api/device/shared/state?since=$since" + (types?.let { "&types=" + it.joinToString(",") } ?: ""), null) { SharedParse.page(it) }
 

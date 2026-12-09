@@ -128,6 +128,24 @@ class RealServerTest {
     private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen, { gen() != null })
     private fun code() = owner("/api/authority/pair", JSONObject()).getString("code")
 
+    @Test fun minuteHistorySurvivesServerRestartAndIsReadableWithoutVendorKeys(){
+        val (master,second,gen)=twoPhones()
+        val initial=second.link.minuteHistory(null).value!!
+        val minute=System.currentTimeMillis()/60_000L-3
+        val samples=listOf(SharedMinuteSample(minute,loadW=700.0,pvW=0.0),
+            SharedMinuteSample(minute+1,battV=24.0,chargeA=0.0))
+        assertFalse(second.link.appendMinutes(initial.streamId,gen,samples).ok)
+        assertEquals(2,master.link.appendMinutes(initial.streamId,gen,samples).value!!.accepted)
+        assertEquals(2,master.link.appendMinutes(initial.streamId,gen,samples).value!!.duplicates)
+        val first=second.link.minuteHistory(initial.streamId,0,1).value!!
+        assertTrue(first.more);assertEquals(samples[0],first.rows.single().sample)
+        restartServer()
+        val next=second.link.minuteHistory(initial.streamId,first.upTo,1).value!!
+        assertFalse(next.more);assertEquals(samples[1],next.rows.single().sample)
+        assertEquals(master.id,next.rows.single().by);assertEquals(gen,next.rows.single().generation)
+        assertFalse(second.link.minuteHistory("a".repeat(32),first.upTo).ok)
+    }
+
     @Test fun twoPhonesShareOneInstallationAndASecondaryNeedsNoKeys() {
         val master = pairPhone("phone-master-0001", "Master", code()) { null }
         val gen = master.link.status().value!!.generation
