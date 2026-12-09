@@ -60,7 +60,7 @@ class HistoricalEvidenceUiTest {
             val solar=when(i){0L->unknown;1L->zero;2L->partial;else->complete}
             PerformanceDay(from.plusDays(i),solar,complete,unknown,unknown,null,null,null)
         }
-        val summary=PerformanceSummary(from,through,days,EnergyObservation(22.0,6480,10080,1440),
+        val summary=PerformanceSummary(from,through,days,EnergyObservation(22.0,7920,10080,1440),
             EnergyObservation(35.0,10080,10080,0),EnergyObservation(null,0,10080,10080),
             EnergyObservation(null,0,10080,10080),null,null,null)
         render {

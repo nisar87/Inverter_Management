@@ -1,6 +1,7 @@
 package pk.nisar.solarmaster.ui.quality
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -34,9 +35,10 @@ private fun buildTrend(s:PerformanceSummary):TrendSeries? {
     val dates=generateSequence(start){it.plusDays(1)}.take(7).takeWhile{it<=s.through}.toList()
     val rows=s.days.groupBy{it.date}
     fun point(d:LocalDate,o:EnergyObservation?):TrendPoint {
-        val kwh=o?.kwh?.takeIf{it.isFinite() && it>=0.0 && o.coveredMinutes>0 &&
-            o.expectedMinutes>0 && o.coveredMinutes<=o.expectedMinutes}
-        return TrendPoint(d,kwh,kwh!=null && o?.complete==true)
+        if(o==null || o.expectedMinutes<=0 || o.coveredMinutes !in 1..o.expectedMinutes)
+            return TrendPoint(d,null,false)
+        val kwh=o.kwh?.takeIf{it.isFinite() && it>=0.0}
+        return TrendPoint(d,kwh,kwh!=null && o.complete)
     }
     val solar=dates.map{d->point(d,rows[d]?.singleOrNull()?.solar)}
     val output=dates.map{d->point(d,rows[d]?.singleOrNull()?.output)}
