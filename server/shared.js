@@ -45,6 +45,34 @@ const billDetails = (d) => d && typeof d === 'object' && !Array.isArray(d) && Ob
 const flat = (m, maxKeys, maxBytes) => m && typeof m === 'object' && !Array.isArray(m) && Object.keys(m).length <= maxKeys && JSON.stringify(m).length <= maxBytes &&
   Object.entries(m).every(([k, v]) => KEY.test(k) && (scalar(v) || (Array.isArray(v) && v.length <= 16 && v.every(scalar))));
 
+// Exact typed telemetry allowlist. Optional evidence stays absent/null;
+// unknown keys, numeric strings and malformed booleans are refused.
+const ranges = {
+  acVolt:[0,5000],acFreq:[0,200],acWatt:[0,150000],acAmp:[0,500],
+  outVolt:[0,5000],outFreq:[0,200],pvVolt:[0,5000],pvWatt:[0,150000],pvAmp:[0,500],pvEff:[0,100],
+  temp1:[-40,125],temp2:[-40,125],fan:[0,100],loadW:[0,150000],loadVA:[0,150000],loadPct:[0,100],loadA:[0,500],
+  battVolt:[0,500],battPct:[0,100],chgA:[0,500],chgW:[0,150000],disA:[0,500],disW:[0,150000],
+  oChgA:[0,500],oDisA:[0,500],oBattV:[0.000001,500],oSoc:[0,100],oPvW:[0,150000],oLoadW:[0,150000],oAcW:[0,150000]
+};
+const observedKeys=new Set(['oChgA','oDisA','oBattV','oSoc','oPvW','oLoadW','oAcW']);
+const inRange=(v,lo,hi)=>typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
+const fieldList=(v,max)=>Array.isArray(v) && v.length<=max && new Set(v).size===v.length && v.every(x=>str(x,100));
+const statusFields=[...Object.keys(ranges),'mode','error','chargeMode','lastUpdate','updateAgeMin','fetchedAt','acKnown','missing','alertMissing','oTemps'];
+const validStatus=(s)=>only(s,statusFields) && JSON.stringify(s).length<=6000 && Object.entries(s).every(([k,v])=>{
+  if(Object.prototype.hasOwnProperty.call(ranges,k))return (observedKeys.has(k) && v===null) || inRange(v,...ranges[k]);
+  if(['mode','error','chargeMode','lastUpdate'].includes(k))return text(v,100);
+  if(k==='updateAgeMin')return Number.isSafeInteger(v) && v>=-1 && v<=100000000;
+  if(k==='fetchedAt')return ms(v);
+  if(k==='acKnown')return typeof v==='boolean';
+  if(k==='missing')return fieldList(v,16);
+  if(k==='alertMissing')return v===null || fieldList(v,32);
+  if(k==='oTemps')return Array.isArray(v) && v.length<=8 && v.every(x=>inRange(x,-40,125));
+  return false;
+});
+const validBreaker=(b)=>only(b,['fresh','readAtMs','closed','watts']) && typeof b.fresh==='boolean' &&
+  Number.isSafeInteger(b.readAtMs) && b.readAtMs>=0 && b.readAtMs<=4_000_000_000_000 &&
+  (b.closed===undefined || b.closed===null || typeof b.closed==='boolean') &&
+  (b.watts===undefined || b.watts===null || inRange(b.watts,0,150000));
 const TERMINAL = new Set(['CONFIRMED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'ABANDONED', 'REVIEWED']);
 const NEEDS_REVIEW = 'UNCONFIRMED';
 
@@ -130,7 +158,7 @@ class SharedLog {
     this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
-    this.telemetry = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
+    this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
       const loaded = loadAndRepair(file);
@@ -406,7 +434,7 @@ class SharedLog {
     return { ok: true, rev: this.rev, upTo, more, colRev: { ...this.colRev }, events,
       openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === NEEDS_REVIEW).map(({ events: ev, ...c }) => c),
       openRequests: [...this.requests.values()].filter((r) => !TERMINAL.has(r.state)).map(({ events: ev, ...r }) => r),
-      floors: { ...this.floors }, telemetry: this.telemetry && this.telemetry.generation === this.generation() ? { ...this.telemetry, ageMs: Math.max(0, this.now() - this.telemetry.receivedAt) } : null };
+      floors: { ...this.floors }, telemetry: this.currentTelemetry() };
   }
 
   /** The master's latest reading and the breaker's. In memory only: after a restart phones see "no data", never an old number as current. */
@@ -415,7 +443,11 @@ class SharedLog {
     if (!snapshot || typeof snapshot !== 'object' || !only(snapshot, ['atMs', 'status', 'breaker', 'pvW', 'loadW', 'battV', 'battA', 'pausedForMs']) || !ms(snapshot.atMs)) return { ok: false, reason: 'invalid' };
     if (snapshot.pausedForMs !== undefined && !nat(snapshot.pausedForMs, 3_900_000)) return { ok: false, reason: 'invalid' };
     for (const k of ['pvW', 'loadW', 'battV', 'battA']) if (snapshot[k] !== undefined && !(typeof snapshot[k] === 'number' && Number.isFinite(snapshot[k]) && Math.abs(snapshot[k]) < 100_000)) return { ok: false, reason: 'invalid' };
-    for (const k of ['status', 'breaker']) if (snapshot[k] !== undefined && !flat(snapshot[k], 60, 6000)) return { ok: false, reason: 'invalid' };
+    if (snapshot.status !== undefined && !validStatus(snapshot.status)) return { ok: false, reason: 'invalid' };
+    if (snapshot.breaker !== undefined && !validBreaker(snapshot.breaker)) return { ok: false, reason: 'invalid' };
+    const stamp=this.mono();
+    if(!Number.isSafeInteger(stamp) || stamp<0)return {ok:false,reason:'invalid_clock'};
+    this.telemetryMono=stamp;
     this.telemetry = { ...snapshot, by: deviceId, receivedAt: this.now(), generation };
     if (snapshot.pausedForMs !== undefined) this.pausedUntil = Math.max(this.pausedUntil, this.now() + snapshot.pausedForMs);   // the vendor's cooldown follows the installation, not the phone
     return { ok: true };
@@ -429,7 +461,18 @@ class SharedLog {
   }
 
   /** True while a master has sent telemetry recently: the host must not also poll the vendor. */
-  masterIsCollecting(maxAgeMs = 5 * 60_000) { return !!this.telemetry && this.now() - this.telemetry.receivedAt <= maxAgeMs && this.telemetry.generation === this.generation(); }
+  currentTelemetry(){
+    const t=this.telemetry;
+    if(!t || this.telemetryMono===null || t.generation!==this.generation() ||
+        !this.isController(t.by,t.generation))return null;
+    const ageMs=this.mono()-this.telemetryMono;
+    if(!Number.isSafeInteger(ageMs) || ageMs<0)return null;
+    return {...t,ageMs};
+  }
+  masterIsCollecting(maxAgeMs=5*60_000){
+    const t=this.currentTelemetry();
+    return !!t && t.ageMs<maxAgeMs && Math.abs(t.atMs-t.receivedAt)<=120_000;
+  }
 
   /**
    * Checkpoint and retention. Keeps every event that still matters (active-period meter history, latest upserts, open

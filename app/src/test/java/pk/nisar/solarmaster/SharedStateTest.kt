@@ -63,6 +63,26 @@ class SharedStateTest {
         assertFalse(StatusJson.legacyDisplayEligible(back))
     }
 
+    @Test fun livePolicyRequiresCurrentAuthorityAndConservativeAge(){
+        val at=1_700_000_000_000L
+        val s=status().copy(fetchedAt=at)
+        val a=AuthorityState("phone-master",4,"active",0,true,"AUTO",1,null,"phone-viewer",false)
+        val t=SharedTelemetry(at+1000,at+1000,"phone-master",4,StatusJson.toJson(s),
+            StatusJson.breakerJson(false,true,at),1000)
+        val accepted=SharedLivePolicy.accept(t,a,1000,at+3000)!!
+        assertNotNull(accepted.status);assertEquals(false,accepted.breakerClosed)
+        assertNull(SharedLivePolicy.accept(t.copy(generation=3),a,0,at))
+        assertNull(SharedLivePolicy.accept(t,a.copy(controllerHealthy=false),0,at))
+        assertNull(SharedLivePolicy.accept(t.copy(ageMs=299999),a,2,at))
+        assertNull(SharedLivePolicy.accept(t.copy(ageMs=-1),a,0,at))
+        assertNull(SharedLivePolicy.accept(t.copy(atMs=at+3600000),a,0,at))
+        assertNull(SharedLivePolicy.accept(t,a,-1,at))
+        val future=t.copy(breaker=StatusJson.breakerJson(true,true,at+2000))
+        assertNull(SharedLivePolicy.accept(future,a,0,at)!!.breakerClosed)
+        val malformed=t.copy(status=JSONObject(t.status.toString()).put("pvWatt","0"))
+        assertNull(SharedLivePolicy.accept(malformed,a,0,at)!!.status)
+    }
+
     private class Fake(val reply: HttpReply? = null, val fail: Boolean = false) : Transport {
         var last: Triple<String, String?, String?>? = null
         override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {

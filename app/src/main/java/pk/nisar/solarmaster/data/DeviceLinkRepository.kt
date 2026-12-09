@@ -101,6 +101,15 @@ object DeviceLinkRepository {
     /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */
     fun linkOrNull(): DeviceLink? = identity()?.let { link(it) }
 
+    /** Capture one origin/credential/epoch for the entire live exchange. */
+    internal class LiveSession(val link:DeviceLink,val current:()->Boolean)
+    internal fun liveSession():LiveSession?{
+        val id=identity() ?:return null
+        val e=epoch.get()
+        return LiveSession(link(id)){epoch.get()==e && identity()==id &&
+            !pk.nisar.solarmaster.ui.Demo.on && Store.secureOk}
+    }
+
     /**
      * Autonomous work (learning, forecasting, battery tuning, scheduled AI) belongs to the master. A phone that is linked and not the
      * confirmed master does none of it, and a linked phone that cannot be confirmed does not fall back to doing it alone.

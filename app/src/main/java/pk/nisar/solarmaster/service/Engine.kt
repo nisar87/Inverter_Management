@@ -46,18 +46,18 @@ object Engine {
                 else -> null
             }
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
-            if (master) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
-            if (master) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
-            if (master) try { SimController.evaluate() } catch (e: Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { SimController.evaluate() } catch (e: Exception) { }
             s
         }
     }
 
     private fun pollShared(ctx: Context): Status? {
         val s = pk.nisar.solarmaster.data.SharedSync.pullLive()
-        if (s == null) { error.value = "Waiting for the master phone's reading."; return null }
+        if (s == null) { status.value=null; error.value = "Waiting for a current verified reading from the master phone."; return null }
         status.value = s; error.value = null
-        try { AlertEngine.evaluate(ctx, s) } catch (e: Exception) { }
+        // Secondary phones read shared evidence, not locally generated electrical alerts.
         try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { }
         return s
     }
@@ -65,6 +65,9 @@ object Engine {
     private suspend fun pollOnce(ctx: Context): Status? {
         return try {
             val s = SolarApi.status()
+            if(!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()){
+                status.value=null;return null
+            }
             status.value = s
             error.value = null
             AlertEngine.evaluate(ctx, s)

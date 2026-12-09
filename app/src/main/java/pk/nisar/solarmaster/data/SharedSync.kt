@@ -17,9 +17,9 @@ object SharedSync {
         if (pk.nisar.solarmaster.ui.Demo.on) return false
         val st = DeviceLinkRepository.state.value
         val gen = st.status?.generation ?: return false
-        if (st.role(mono) != DeviceRole.CONTROLLER) return false
+        if (!DeviceLinkRepository.mayRunAutonomous(mono)) return false
         if (mono - lastPushMono in 0..14_999L) return false
-        val l = DeviceLinkRepository.linkOrNull() ?: return false
+        val session=DeviceLinkRepository.liveSession() ?:return false
         lastPushMono = mono
         val b = pk.nisar.solarmaster.service.TuyaMonitor.state.value
         val breaker = StatusJson.breakerJson(b.reading?.closed, b.freshness == TuyaDecode.Freshness.FRESH || b.freshness == TuyaDecode.Freshness.UNCHANGED, b.readAt, b.reading?.watts)
@@ -27,7 +27,8 @@ object SharedSync {
         // A vendor pause (HTTP 403) belongs to the installation: the next master must honour it too.
         val pausedFor = Store.l("paused_until", 0) - wallMs
         if (pausedFor > 0) snap.put("pausedForMs", pausedFor.coerceAtMost(3_900_000L))
-        return l.putTelemetry(gen, snap).ok
+        if(!session.current() || !DeviceLinkRepository.mayRunAutonomous() || DeviceLinkRepository.state.value.status?.generation!=gen)return false
+        return session.link.putTelemetry(gen,snap).ok && session.current()
     }
 
     /** The master's breaker reading as the last pull saw it. Null until one arrives, after it goes stale, and after ANY failed pull or change of role. */
@@ -38,25 +39,21 @@ object SharedSync {
      * authority, or this pull failed. Age is the SERVER's measurement of when it received the reading (never the master's own clock, which
      * may be wrong or in the future), advanced by nothing else: a missing age means "not live".
      */
-    fun pullLive(wallMs: Long = System.currentTimeMillis()): Status? {
-        liveBreaker.value = null                                  // a failed pull leaves nothing behind that could be mistaken for current
-        if (pk.nisar.solarmaster.ui.Demo.on) return null
-        val l = DeviceLinkRepository.linkOrNull() ?: return null
-        val page = l.sharedState(NO_EVENTS_SINCE).value ?: return null
-        val t = page.telemetry ?: return null
-        val active = DeviceLinkRepository.state.value.status
-        if (active != null && t.generation != active.generation) return null          // reading from a previous master
-        val age = t.ageMs ?: return null
-        if (age < 0) return null
-        val receivedAt = wallMs - age                              // the reading's time, translated to THIS phone's clock
-        val br = t.breaker
-        liveBreaker.value = br?.let {
-            val readAge = age + (t.atMs - it.optLong("readAtMs", 0)).coerceAtLeast(0)          // both stamps are the master's own clock, so their difference is valid
-            SharedBreaker(if (it.has("closed")) it.optBoolean("closed") else null, it.optBoolean("fresh", false) && readAge <= LIVE_MAX_AGE_MS, wallMs - readAge)
-        }
-        val j = t.status ?: return null
-        val s = StatusJson.fromJson(j, receivedAt, wallMs)
-        return if (age > LIVE_MAX_AGE_MS) s.copy(updateAgeMin = (age / 60_000L).coerceAtLeast(5)) else s
+    @Synchronized fun pullLive(wallMs:Long=System.currentTimeMillis()):Status?{
+        liveBreaker.value=null
+        if(pk.nisar.solarmaster.ui.Demo.on)return null
+        val session=DeviceLinkRepository.liveSession() ?:return null
+        val began=DeviceLinkRepository.monoClock()
+        val t=session.link.sharedState(NO_EVENTS_SINCE).value?.telemetry ?:return null
+        // Verify the live authority after the snapshot response.
+        val a=session.link.status().value ?:return null
+        val elapsed=DeviceLinkRepository.monoClock()-began
+        if(!session.current())return null
+        val accepted=SharedLivePolicy.accept(t,a,elapsed,wallMs+elapsed) ?:return null
+        if(!session.current())return null
+        if(accepted.breakerClosed!=null && accepted.breakerAt!=null)
+            liveBreaker.value=SharedBreaker(accepted.breakerClosed,true,accepted.breakerAt)
+        return accepted.status?.takeIf(StatusJson::legacyDisplayEligible)
     }
 }
 

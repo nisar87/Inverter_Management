@@ -72,8 +72,8 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         // Once an installation has a master, the host never asks the vendor itself ("collector mode"): the reading is the master's, with
         // its age measured by this server's own clock, or nothing.
         if (shared && authority && authority.generation > 0) {
-          const t = shared.telemetry, fresh = shared.masterIsCollecting();
-          return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? (now || Date.now)() - t.receivedAt : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
+          const t = shared.currentTelemetry(), fresh = shared.masterIsCollecting();
+          return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? t.ageMs : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
         }
         return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil });
       }

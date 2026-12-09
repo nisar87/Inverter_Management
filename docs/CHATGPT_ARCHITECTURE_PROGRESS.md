@@ -23,3 +23,9 @@ Verify exact CI and fix real failures. Add real HTTP lease route regression, mon
 ## Package A3a — typed status decoding
 - Replace absent/malformed scalar fallback with explicit typed validation and bounded numeric values. Preserve nullable observed channels and separate optional diagnostic alertMissing metadata compatible with product branch. Vendor raw diagnostic parser marks missing/invalid inputs; snapshot headline fields only emit measured values. Existing legacy scalars retain compatibility placeholders and must not be treated as evidence.
 - Two added JVM tests for malformed fields, missing values, metadata and measured headline serialization. Clock rollback now yields unknown age. A2 full build passed 48217117514; emulator still running. A3a CI pending. Shared receiver gating and server monotonic age follow separately; no claim of full ARCH-11 closure.
+
+## Package A3b — live transport eligibility
+- Server restricts live telemetry to typed status/breaker fields, records monotonic receipt time and withholds previous-generation/unhealthy/rollback readings. Host live view also rejects master clock skew over two minutes.
+- Android captures one origin/token/epoch, checks live server authority after reading the snapshot, validates controller identity/generation and conservative receipt + transport + sample lag. Breaker is separately validated, and a malformed field cannot imply a closed/open position. Failed pulls clear Engine.status; secondary phones no longer independently evaluate electrical warnings.
+- Compatibility limitation: until integrated product UI handles per-channel unknowns, incomplete or legacy-unqualified Status is withheld from the legacy dashboard. Partial measurements remain on the wire. Remaining shared notification delivery, continuous cache invalidation and atomic publication under authority changes need testing.
+- Three Node and one JVM regression tests added. CI pending. No live hardware or provider calls.
