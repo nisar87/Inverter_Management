@@ -17,6 +17,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import pk.nisar.solarmaster.core.BillScanDraft
 import pk.nisar.solarmaster.core.BillWord
+import pk.nisar.solarmaster.core.BillPhotoCrop
+import pk.nisar.solarmaster.core.BillPhotoQuality
 import pk.nisar.solarmaster.core.IescoBillScan
 import pk.nisar.solarmaster.core.MeterAccounting
 import pk.nisar.solarmaster.ui.Demo
@@ -46,7 +48,7 @@ object BillScanner {
     private val lock = ReentrantLock()
 
     /** Must run off the main thread. One scan at a time prevents unbounded bitmap allocations. */
-    fun scan(context: Context, uri: Uri): LocalBillScan {
+    fun scan(context: Context, uri: Uri, crop:BillPhotoCrop=BillPhotoCrop()): LocalBillScan {
         if (Demo.on) throw BillScanException("Scanning is disabled in demo mode.")
         if (uri.scheme != "content") throw BillScanException("Choose a bill using the document picker.")
         if (!lock.tryLock()) throw BillScanException("A bill scan is already in progress.")
@@ -74,7 +76,7 @@ object BillScanner {
                     }
                 }
             } ?: throw BillScanException("The selected file could not be opened.")
-            return read(file)
+            return read(file,crop)
         } catch (e: BillScanException) {
             throw e
         } catch (e: Exception) {
@@ -87,13 +89,19 @@ object BillScanner {
     }
 
     /** Internal file adapter also used by synthetic instrumentation fixtures. */
-    internal fun read(file: File): LocalBillScan {
+    internal fun read(file: File,crop:BillPhotoCrop=BillPhotoCrop()): LocalBillScan {
         if(file.length() !in 1..MAX_FILE_BYTES) throw BillScanException("Choose a non-empty file smaller than 20 MB.")
         val signature=ByteArray(5)
         val bytes=FileInputStream(file).use { it.read(signature) }
         val pdf=bytes==5 && String(signature,Charsets.US_ASCII)=="%PDF-"
-        val bitmap=if(pdf) renderPdf(file) else decodeImage(file)
-        val recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        if(!crop.valid || (pdf && !crop.isDefault)) throw BillScanException("Invalid photo crop.")
+        val original=if(pdf) renderPdf(file) else decodeImage(file)
+        val bitmap=if(crop.isDefault) original else try {
+            val b=crop.bounds(original.width,original.height) ?: throw BillScanException("Crop is too small. Keep the whole bill visible.")
+            Bitmap.createBitmap(original,b[0],b[1],b[2],b[3]).also{if(it!==original)original.recycle()}
+        } catch(e:Exception) { original.recycle();throw e }
+        val quality=if(pdf) null else runCatching{photoQuality(bitmap)}.getOrNull()
+        val recognizer=try{TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)}catch(e:Exception){bitmap.recycle();throw e}
         var task: Task<Text>?=null
         try {
             val pending=recognizer.process(InputImage.fromBitmap(bitmap,0))
@@ -104,8 +112,9 @@ object BillScanner {
                     val b=element.boundingBox ?: return@mapNotNull null
                     BillWord(element.text,b.left,b.top,b.right,b.bottom)
                 }.toList()
+            val draft=IescoBillScan.extract(words,MeterAccounting.date(System.currentTimeMillis()))
             return LocalBillScan(if(pdf) BillScanSource.PDF else BillScanSource.IMAGE,
-                IescoBillScan.extract(words,MeterAccounting.date(System.currentTimeMillis())))
+                if(quality==null) draft else draft.copy(warnings=listOf(quality)+draft.warnings))
         } finally {
             // On timeout the native task may still be consuming the bitmap. Let its reference keep it
             // alive rather than recycling memory underneath the recognizer.
@@ -135,7 +144,30 @@ object BillScanner {
         }
     }
 
-    private fun decodeImage(file:File):Bitmap {
+    /** Bounded preview of the captured file, respecting EXIF, before OCR. IO only. */
+    internal fun preview(file:File):Bitmap {
+        if(file.length() !in 1..MAX_FILE_BYTES) throw BillScanException("Choose a photo smaller than 20 MB.")
+        return decodeImage(file,1000,1_000_000L)
+    }
+
+    private fun photoQuality(bitmap:Bitmap):String? {
+        if(minOf(bitmap.width,bitmap.height)<900)
+            return "The image is small for a full bill. Retake at higher resolution if digits are unclear."
+        val scale=minOf(1.0,640.0/maxOf(bitmap.width,bitmap.height))
+        val small=Bitmap.createScaledBitmap(bitmap,(bitmap.width*scale).toInt().coerceAtLeast(2),
+            (bitmap.height*scale).toInt().coerceAtLeast(2),true)
+        try {
+            val pixels=IntArray(small.width*small.height)
+            small.getPixels(pixels,0,small.width,0,0,small.width,small.height)
+            for(i in pixels.indices) {
+                val p=pixels[i]
+                pixels[i]=(77*Color.red(p)+150*Color.green(p)+29*Color.blue(p))/256
+            }
+            return BillPhotoQuality.warning(pixels,small.width,small.height)
+        } finally { if(small!==bitmap)small.recycle() }
+    }
+
+    private fun decodeImage(file:File,maxSide:Int=MAX_SIDE,maxPixels:Long=MAX_RENDER_PIXELS):Bitmap {
         val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeFile(file.absolutePath,bounds)
         val w=bounds.outWidth; val h=bounds.outHeight
@@ -143,7 +175,7 @@ object BillScanner {
             bounds.outMimeType !in setOf("image/jpeg","image/png","image/webp","image/heif","image/heic"))
             throw BillScanException("Choose a clear JPEG, PNG, WebP or supported HEIF bill image.")
         var sample=1
-        while(maxOf(w,h).toLong()/sample>MAX_SIDE || w.toLong()*h/(sample.toLong()*sample)>MAX_RENDER_PIXELS)
+        while(maxOf(w,h).toLong()/sample>maxSide || w.toLong()*h/(sample.toLong()*sample)>maxPixels)
             sample*=2
         val decoded=BitmapFactory.decodeFile(file.absolutePath,BitmapFactory.Options().apply {
             inSampleSize=sample
