@@ -36,6 +36,12 @@ interface MeterJournalDao {
     fun before(kind: String, at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = 'observation' AND atMs > :at ORDER BY atMs, id")
     fun after(at: Long): List<MeterJournalRow>
+    @Query("SELECT * FROM meter_journal WHERE kind='observation' AND atMs>:from AND atMs<=:to ORDER BY atMs,id LIMIT :limit")
+    fun boundedObservations(from:Long,to:Long,limit:Int):List<MeterJournalRow>
+    @Query("SELECT COUNT(DISTINCT periodStart) FROM meter_journal WHERE kind='source'")
+    fun sourceIdentities():Int
+    @Query("SELECT COUNT(*) FROM meter_journal WHERE kind='observation' AND atMs=:at")
+    fun observationsAt(at:Long):Int
 }
 
 data class MeterSnapshot(
@@ -141,6 +147,50 @@ object MeterRepository {
             else snapshot
         state.value = shown
         return shown
+    }
+
+    /** Read-only actual ledger capture for PQ-FIN-01. No save, reconciliation,
+     * vendor request or physical operation. Linked viewers cannot calculate. */
+    @Synchronized internal fun billingCapture(a:LocalBillingAssociation,now:Long):BillingLedgerCapture?{
+        if(a.meter !in 0..1 || !pk.nisar.solarmaster.data.DeviceLinkRepository.member ||
+            !pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() ||
+            Store.b("meter_selection_review",false) || Store.l("meter_allocation_review_at",0)>0)return null
+        val load=Store.loadGeneration();val id=Store.tuyaId
+        if(id.isBlank() || load!=a.loadGeneration)return null
+        val fingerprint=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(id.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+        if(fingerprint!=a.counterFingerprint)return null
+        return try{
+            val database=db()
+            val captured=database.runInTransaction(Callable{
+                val dao=database.meterJournal()
+                val source=dao.latest("source") ?:return@Callable null
+                if(dao.sourceIdentities()!=1 || source.periodStart!=fingerprint || source.atMs>now)return@Callable null
+                val selected=dao.latest("selection") ?:return@Callable null
+                val observed=dao.latest("observation") ?:return@Callable null
+                if(selected.meter!=a.meter || !SelectionIdentity.valid(selected.periodStart) ||
+                    dao.selectionsAt(selected.atMs).size!=1 || dao.observationsAt(observed.atMs)!=1 ||
+                    observed.generation!=selected.id || observed.meter!=a.meter ||
+                    observed.atMs<selected.atMs || !MeterAccounting.isRecent(observed.atMs,now))return@Callable null
+                val actual=database.bills().newest(a.meter) ?:return@Callable null
+                val bill=anchor(dao.latestFor("bill",a.meter)) ?:return@Callable null
+                val plan=anchor(dao.latestFor("plan",a.meter)) ?:return@Callable null
+                val today=MeterAccounting.date(now)
+                val lower=maxOf(a.confirmedAt,source.atMs)
+                val from=maxOf(lower,minOf(bill.atMs,plan.atMs, MeterAccounting.startOf(today.minusDays(MeterOutlook.LOOKBACK_DAYS.toLong()))))
+                val rows=dao.boundedObservations(from,now,60_001)
+                if(rows.size>60_000)return@Callable null
+                val obs=(listOfNotNull(dao.before("observation",from))+rows).filter{it.atMs>=lower}
+                    .map{CounterObservation(it.atMs,it.value,it.meter,it.generation)}
+                val usage=MeterAccounting.allowance(a.meter,obs,plan,bill,now)
+                BillingLedgerCapture(a.meter,selected.meter,selected.periodStart,selected.atMs,observed.atMs,
+                    fingerprint,load,source.atMs,LocalDate.parse(actual.details.readingDate),actual.revision,actual.savedAt,
+                    bill,plan,usage,BillingInputPolicy.completeDays(obs,today,lower),now,false)
+            })
+            captured?.takeIf{Store.loadGeneration()==load && Store.tuyaId==id &&
+                pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() &&
+                !Store.b("meter_selection_review",false) && Store.l("meter_allocation_review_at",0)==0L}
+        }catch(_:Exception){null}
     }
 
     /** -1 denotes changeover in progress or an unknown physical selection. */
