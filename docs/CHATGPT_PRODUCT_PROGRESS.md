@@ -101,3 +101,15 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 
 - Previous camera and meter-identification head 8f4330b passed full CI (48200931599); OCR emulator passed at 207fe15 (48200565716).
 - Corrected the existing real Android v4 upgrade test to include v9→10 and v10→11. Added a v10 fixture verifying preserved meter identity, unique active equipment, atomic retirement/replacement and unresolved issues surviving close/reopen. The branch-scoped device workflow now runs both OCR and upgrade test classes. Latest device and APK CI pending.
+
+### Verified device milestone
+
+- At 1b0ae32, product OCR and database upgrade emulator workflow 48202162450 completed successfully. APK workflow 48202162415 was still in progress at this check; do not infer its result.
+
+## Package 5 — Historical automation replay
+
+- Added an independent pure-Kotlin historical policy assessment and on-demand Energy card. Reads only qualified saved inverter telemetry for up to 30 completed dates ending at the latest recorded day; exact two-minute evaluations and one-minute coverage, duplicate/invalid/missing observations excluded. Every missing intervening minute ends the scenario segment. No future dates, fabricated zero readings, or reported SOC as reserve.
+- Evidence-only mode passes unknown breaker/pump/reserve/allowance into the existing pure decision engine. It cannot support a switch from legacy inverter history. Reports measured coverage, stable-solar candidate checks and sustained-deficit checks (not continuous durations).
+- Separate explicit hypothetical exercise uses the existing policy, timing, shortfall classifier, dwell and transition limits: fixed 80% hypothetical reserve, default policy 45% required reserve, sufficient fixed meter allowance, healthy known breaker, assumed clear pump, grid initially ON in each independent contiguous segment. Missing actual inputs are not backfilled or presented as observations. Requests are hypothetical, not confirmed events, and no counterfactual savings or real operating durations are calculated. Historical faults, manual instructions and dynamic reserve are not reconstructed.
+- Eight new regression tests cover missing control evidence, sustained deficit, short clouds, missing intervening minutes, duplicates and invalid channels, date bounds, deterministic ordering and empty history. CI pending.
+- No changes to shared command/controller files, physical control, vendor polling, database schema or server. Master/standalone only, using the existing product gate. Future architecture integration should distribute a master-produced report and add source-bound archived full policy-input snapshots if genuine decision replay is required. Raw private history remains outside Git. No deployment, API spend, release or branch merge.

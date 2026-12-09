@@ -58,6 +58,7 @@ fun HistoryScreen(v: Int) {
         }
         InsightsCard()
         HistoricalPerformanceCard()
+        HistoricalReplayCard()
 
         Section("Per day  ·  blue = grid units, yellow = solar")
         GCard(Modifier.fillMaxWidth()) {
