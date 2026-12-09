@@ -41,7 +41,7 @@ class AlertObservation private constructor(val ageMinutes:Long?,val fresh:Boolea
         }
     }
     private fun reading(v:Double?,low:Double,high:Double,field:String?=null):Double? =
-        v?.takeIf{fresh && it.isFinite() && it in low..high && (field==null || field !in status.missing)}
+        v?.takeIf{fresh && it.isFinite() && it in low..high && (field==null || (status.alertMissing?.let{field !in it} == true))}
     val acVoltage=reading(status.acVolt.takeIf{status.acKnown},0.0,5000.0,"AC_Volt")
     val pvVoltage=reading(status.pvVolt,0.0,5000.0,"PV_Volt")
     val load=reading(status.observedLoadW,0.0,150000.0)
@@ -53,7 +53,7 @@ class AlertObservation private constructor(val ageMinutes:Long?,val fresh:Boolea
     val fan=reading(status.fan,0.0,100.0,"Inv_Fan")
     val frequency=reading(status.outFreq,0.0,200.0,"Output_Freq")
     val temperature=status.observedTempsC.mapNotNull{reading(it,-40.0,125.0)}.maxOrNull()
-    val faultText=status.error.trim().takeIf{fresh && "Dev_Error" !in status.missing && !it.equals("null",true)}
+    val faultText=status.error.trim().takeIf{fresh && (status.alertMissing?.let{"Dev_Error" !in it} == true) && !it.equals("null",true)}
     fun condition(value:Double?,test:(Double)->Boolean):AlertCondition =
         if(value==null)AlertCondition.UNKNOWN else if(test(value))AlertCondition.ACTIVE else AlertCondition.CLEAR
     fun condition(value:Boolean?):AlertCondition =

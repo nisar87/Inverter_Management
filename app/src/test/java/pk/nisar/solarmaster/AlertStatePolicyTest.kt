@@ -18,7 +18,7 @@ class AlertStatePolicyTest {
         chgA=12.0,chgW=288.0,disA=0.0,disW=0.0,mode="Battery",error="",chargeMode="Solar first",
         lastUpdate="12:00 9-Dec-26",updateAgeMin=1,fetchedAt=at+30_000,
         observedPvW=1800.0,observedLoadW=900.0,observedAcW=400.0,observedBattV=24.0,
-        observedChargeA=12.0,observedDischargeA=0.0,observedSoc=80.0,observedTempsC=listOf(40.0,42.0))
+        observedChargeA=12.0,observedDischargeA=0.0,observedSoc=80.0,observedTempsC=listOf(40.0,42.0),alertMissing=emptyList())
     private fun evidence(s:Status=status(),t:Long=now)=AlertObservation.of(s,t,MeterAccounting.zone)
     @Test fun missingEvidenceCannotClearOrRepeatActiveAlarm(){
         val r=step(active,AlertCondition.UNKNOWN,now,repeat=1)
@@ -55,13 +55,21 @@ class AlertStatePolicyTest {
     }
     @Test fun missingChannelsAreUnknownButMeasuredZeroRemainsZero(){
         val r=evidence(status().copy(acVolt=0.0,acKnown=false,observedPvW=null,observedBattV=null,
-            observedLoadW=0.0,observedTempsC=emptyList(),missing=listOf("PV_Volt","Dev_Error","Inv_Fan")))
+            observedLoadW=0.0,observedTempsC=emptyList(),alertMissing=listOf("PV_Volt","Dev_Error","Inv_Fan")))
         assertNull(r.acVoltage);assertNull(r.pv);assertNull(r.pvVoltage);assertNull(r.batteryVoltage)
         assertNull(r.temperature);assertNull(r.faultText);assertNull(r.fan)
         assertEquals(0.0,r.load!!,0.0)
         assertEquals(AlertCondition.UNKNOWN,r.condition(r.pv){it<20})
         assertEquals(AlertCondition.ACTIVE,r.condition(r.load){it==0.0})
         assertEquals(0.0,evidence(status().copy(acVolt=0.0)).acVoltage!!,0.0)
+    }
+    @Test fun legacyAlertFieldMetadataIsNotTrustedAndRequiredFieldsRemainIndependent(){
+        val legacy=evidence(status().copy(alertMissing=null))
+        assertNull(legacy.acVoltage);assertNull(legacy.pvVoltage);assertNull(legacy.chargeW)
+        assertNull(legacy.frequency);assertNull(legacy.faultText)
+        assertEquals(900.0,legacy.load!!,0.0)
+        val optional=evidence(status().copy(alertMissing=listOf("Inv_Fan"),missing=emptyList()))
+        assertNull(optional.fan);assertEquals(230.0,optional.acVoltage!!,0.0)
     }
     @Test fun strictRawVoltageAndFrequencyParsingRejectMalformedInsteadOfInventingZero(){
         assertEquals(0.0,VendorObservation.voltageReading("0 V")!!,0.0)

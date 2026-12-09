@@ -162,7 +162,8 @@ object SolarApi {
                 "PV_Watt".takeIf { measuredPv == null },
                 "Batt_Status".takeIf { measuredSoc == null },
                 "Batt_Charge_A".takeIf { observedChargeA == null },
-                "Batt_Discharge_A".takeIf { measuredDischarge == null },
+                "Batt_Discharge_A".takeIf { measuredDischarge == null }),
+            alertMissing = listOfNotNull(
                 "AC_Volt".takeIf { measuredAcVoltage == null },
                 "PV_Volt".takeIf { measuredPvVoltage == null },
                 "Output_Freq".takeIf { measuredFrequency == null },
