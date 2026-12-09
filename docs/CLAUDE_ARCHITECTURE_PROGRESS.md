@@ -35,3 +35,7 @@ Remaining limitations
 - Notification sharing not implemented; phone clock skew affects telemetry age.
 - No deployment, TLS hosting or GitHub Secrets provisioning done (documentation only). No real-phone partition tests.
 - `BatteryIntelligence.kt`, `SolarForecast.kt` and their tests were not touched.
+
+
+## Audit response (2026-12-09)
+See `docs/CLAUDE_AUDIT_RESPONSE.md` for per-finding status and CI evidence (commit 51c0758, run 48213016742).

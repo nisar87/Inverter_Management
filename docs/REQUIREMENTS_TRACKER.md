@@ -82,3 +82,7 @@ Handover checkpoint 3283590 passed run 48156286689. The branch then advanced (74
 Needs live hardware, credentials or owner approval (nothing was done): breaker actuation and commissioning, real OpenAI key and first paid call, server host/TLS provisioning, enrolling real phones, Tuya historical-consumption access beyond current credentials, release signing.
 
 Nothing here is live-device, visual-review or commissioning evidence. Room schema upgrades keep the database; a downgrade to an older binary needs a compatible backup or a forward fix. Switching remains gated.
+
+
+## Independent audit ARCH-01..13
+Status and evidence per finding: `docs/CLAUDE_AUDIT_RESPONSE.md` (ARCH-07, 11, 12, 13 are Partial with listed gaps).
