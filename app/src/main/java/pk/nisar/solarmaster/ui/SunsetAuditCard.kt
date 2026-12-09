@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.ui.quality.EvidenceDisclosure
 
 @Composable
 internal fun SunsetAuditCard(audit:SunsetPathAudit?){
@@ -21,7 +22,7 @@ internal fun SunsetAuditCard(audit:SunsetPathAudit?){
         Text(if(matched==0)"Collecting measured evidence" else "$matched completed outlook comparisons",
             color=C.text,fontSize=T.body,fontWeight=FontWeight.Medium)
         Text("Checks charge and discharge current paths, not actual battery charge percentage.",color=C.dim,fontSize=T.cap)
-        TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide validation evidence" else "Validation evidence")}
+        EvidenceDisclosure(expanded,"Validation evidence","Hide validation evidence"){expanded=!expanded}
         if(expanded){
             RowItem("Issued / elapsed","${audit.issued} / ${audit.elapsed}")
             RowItem("Elapsed but unscored",audit.unscored.toString(),"Incomplete or invalid measured current path")
