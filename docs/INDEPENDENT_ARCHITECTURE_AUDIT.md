@@ -44,3 +44,60 @@ Only changed-file overlap at the two audited branch heads is `data/db/BillReposi
 5. Integration branch only after both sides review merge contract; no main/dev merge, real API spend, deployment, hardware actuation or release without owner approval. Electrical commissioning remains blocked.
 
 Audit author: independent review in ChatGPT product development thread. Findings are open until a commit and specific regression evidence demonstrate resolution.
+
+## Follow-up audit — product 7d5cf61 / architecture 1aecc75 (9 December 2026)
+
+Scope: independent, read-only review of both pinned branch heads and exact CI evidence. Earlier findings above are historical; only rechecked issues are updated below. No merge, release, actual actuator, vendor request or paid AI use.
+
+### P0: dispatch regression is NOT green
+
+Architecture run [48210025487](https://github.com/nisar87/Inverter_Management/actions/runs/48210025487) build job 147983573645 failed: RealServerTest ran 15 cases, 0 skipped, 1 failure. The failing assertion at [RealServerTest.kt:368](https://github.com/nisar87/Inverter_Management/blob/1aecc75b7930da3798e446e8f930a50225f5ff71/app/src/test/java/pk/nisar/solarmaster/RealServerTest.kt#L354-L377) expects no fake breaker sends when its fence changes. This is a release-blocking test, not evidence of an actual physical operation.
+
+Source diagnosis: the generation supplier in the second half of this test returns the old generation until call count is greater than four. The ordinary path through RequestExecutor calls generation once at entry, once after the live status check, once inside dispatchLock, and once inside DispatchFence.valid. Thus the test can fail without ever injecting the intended generation change. Do not remove the assertion or merely declare it flaky. Replace callback-count timing with deterministic injection directly before the fake actuator's fence check (assert that injection really occurred and fence returned false). Preserve the stale-grant and replay tests.
+
+A separate architectural gap remains even if that test passes: [GridRequests.kt](https://github.com/nisar87/Inverter_Management/blob/1aecc75b7930da3798e446e8f930a50225f5ff71/app/src/main/java/pk/nisar/solarmaster/core/GridRequests.kt) checks live server status before acquiring the local dispatch lock; the final fence only checks local monotonic grant age and a generation supplier reading cached phone state. A local lock cannot serialize a different phone's server-side transfer, revocation or intent change. A server can invalidate the grant without the old phone observing it before a LAN write. A final HTTP check alone still has a check/write gap. Require an explicit server-arbitrated execution/transfer contract, short exclusive operation lease, defined handling of revocation, uncertainty and partition, and hardware-side enforcement or equivalent installation-level isolation before live actuation. Exercise real server transfer/revoke/intent updates between authorization, last status, local read-back and fake dispatch; force transport loss and expired grant; assert zero sends in cases that are already invalidated and no false confirmations. NoActuator remains the only production actuator: **do not enable live writes**.
+
+### Integration overlaps and decisions
+
+GitHub compare from 023ca40dcb77630820e15cfed60511cd5608c8ee shows product +32 commits, architecture +24 commits, six changed-file overlaps at these pinned heads. Overlap does not automatically mean a textual conflict.
+
+| File | Required reconciliation |
+|---|---|
+| app/build.gradle.kts | Preserve product bundled OCR/Room/test dependencies and architecture tests, QR/pairing dependencies if added. Verify combined dependency graph and migrations. |
+| data/WeatherRepository.kt | Preserve product immutable archive view (nonblocking read while a Room transaction is held), forecast audit/source guards and sunrise/sunset inputs. Use Claude's membership and vendor-authority gates; no extra polling by secondaries or host. |
+| data/db/BillRepository.kt | Preserve bill identity/provenance, pseudonymous account mapping and transactional unique constraints plus shared durable row IDs and conflict semantics. Never create independent linked identity ledgers. |
+| service/Background.kt | Preserve Claude's master-only lifecycle/worker gates and sync. Integrate the single LocalHealthReportRepository.runDue hook into the existing MaintenanceWorker on IO, after authority is refreshed; do not replace the full file or introduce another scheduler. Maintenance reminder work must not be starved by product reports. |
+| ui/Dashboard.kt | Keep Claude's onboarding, master/secondary roles, manual shared intent, request/readback controls and commissioning restrictions; retain product HomePowerEvidence and compact cards. A secondary must not show false live data or local estimates. |
+| docs/REQUIREMENTS_TRACKER.md | Reconcile status by requirement ID, preserve both sets of evidence, mark real-device and deployment gates explicitly. |
+
+Additional semantic overlaps even when Git merges cleanly: product ProductAnalysis.allowed currently uses the earlier link-state model; Claude's remembered install_member membership, secure storage and mayRunAutonomous are essential for disconnected/revoked/credential-loss cases. Adopt one common authoritative predicate for every product calculation and publication; bind results to installation + controller generation, reject stale generations, and revalidate immediately before persistence/publication. Do not interpret missing credentials as permission to become standalone. On secondary mobiles, read authoritative snapshots without invoking product repositories, vendor clients or analysis workers.
+
+### Product evidence transport contract (proposal, not implemented)
+
+Current architecture shared log synchronizes meter/bill/maintenance/day rows and preferences; current live telemetry is an in-memory latest snapshot with generation and receipt time. That is not durable minute history. Product branch now also needs authoritative histories for measured current, forecasting and maintenance. Avoid a journal event per poll; design separately bounded durable telemetry batches and rollups, retain current-period meter evidence, verify sequence/source, per-channel availability, source timestamp, server receipt time, configuration epoch and origin generation. On transfer, recovery must retain history without requiring viewers to supply vendor keys.
+
+Extend shared server schemas and Android projection with typed, bounded, validated snapshots and immutable records. Explicit allowlists and schema versions; server assigns receipt time, installation identity and revision, checks current controller generation and idempotent operation ID. Avoid raw API credentials, private account/bill identifiers, unbounded nested JSON and treating wall-clock time as authority. Required data families:
+
+- Live power/actual breaker state, observed history, separate inverter output vs Tuya grid domains.
+- Battery reserve/anchor/references, backup and sunset scenarios, care/cycle evidence, prospective sunset paths and their validation.
+- Solar/hourly demand/grid forecasts and immutable first-issued accuracy records; target, lead, forecast provenance and error bounds.
+- Maintenance equipment book, servicing history, outcomes, inspection reminders and matched evidence.
+- Meter identity, corrections, bill review/provenance, both calendar and billing allowances.
+- Installation rolling review and first-issued weekly/monthly reports: report key is installation identity + kind + canonical local period start, not phone ID; atomically accept only one authoritative issue. Retain seven weekly and three monthly summaries or documented equivalent; preserve observed coverage and missing measurements. Share notification preferences and delivery IDs without reissuing already-accepted reports after transfer.
+
+The new local health-report codec is a starting typed representation, not a ready server endpoint. Its local configuration fingerprint must not be used as a cross-phone installation ID. Shared publication, delivery deduplication, durable history and verified server time remain open. A keyless secondary must receive the same report/forecast values and never repeat calculations; do not publish or read product estimates when generation, installation, schema or age do not match.
+
+### Integration acceptance sequence
+
+1. Both exact branch heads green, including deterministic P0 grant tests. Do not bypass or weaken tests.
+2. Prepare a separate integration branch only after the owner approves reconciliation; preserve the two development branches. No main/release merge.
+3. Complete common membership gate, Room schema migrations, durable server ingestion and snapshot validation; then wire the product interfaces.
+4. Test two actual authenticated Android clients with real Node transport: secondary with no keys and secondary with legacy keys, zero duplicate vendor work; pairing, conflicting changes, authority transfer, revocation, clock rollback/skew, server/phone process restart, partial synchronization, retries, old snapshots, and journal compaction. Verify shared reports delivered once and identical historical measurements.
+5. Inspect actual Android captures at compact/large text, light/dark, offline/demo, with both roles; run all OCR/migration, JVM, Node, UI and lint/build checks on the same exact integration SHA. Actual installation validation, secure TLS deployment, electrical commissioning and release require separate owner approval.
+
+### Product CI at audit time
+
+- Installation review 48210922894: full APK build passed.
+- Revised UI 48211372286: unit tests and debug build/lint passed; release build still running.
+- Prior UI instrumentation run 48211372300: instrumentation APK compilation passed, emulator cancelled by newer push; no new UI tests claimed passed from this run.
+- Periodic report code 7d5cf61: APK 48211925656 and UI 48211925575 in progress.
