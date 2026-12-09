@@ -94,4 +94,14 @@ class SharedStateTest {
         fun pref(rev: Long, k: String, v: String) = SharedEvent(rev, "pref.set", "o$rev", "p", rev, null, JSONObject().put("key", k).put("value", v))
         assertEquals(mapOf("a" to "3", "b" to "2"), SharedProjection.preferences(listOf(pref(5, "a", "3"), pref(1, "a", "1"), pref(2, "b", "2"))))
     }
+
+    @Test fun sharedInverterChangesShowTheLeaseAndOnlyARecordedResultCountsAsDone() {
+        fun ev(rev: Long, type: String, p: String, at: Long = rev * 1000) = SharedEvent(rev, type, "o$rev", "phone-a", at, 1, JSONObject(p))
+        val list = SharedProjection.changes(listOf(
+            ev(1, "command.begin", """{"commandId":"c1","key":"ac_charging_current","from":"20","to":"30"}"""), ev(2, "command.finish", """{"commandId":"c1","outcome":"CONFIRMED"}"""),
+            ev(3, "command.begin", """{"commandId":"c2","key":"output_priority","from":"SBU","to":"SUB"}"""),
+            ev(4, "command.begin", """{"commandId":"c3","key":"k","from":"1","to":"2"}"""), ev(5, "command.finish", """{"commandId":"c3","outcome":"UNCONFIRMED"}"""), ev(6, "command.review", """{"commandId":"c3","observed":"2"}""")))
+        assertEquals(listOf("c3", "c2", "c1"), list.map { it.commandId })
+        assertEquals(mapOf("c1" to "CONFIRMED", "c2" to "SENT", "c3" to "REVIEWED"), list.associate { it.commandId to it.state })
+    }
 }

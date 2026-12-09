@@ -8,10 +8,10 @@ import pk.nisar.solarmaster.core.*
  * simulated decisions are kept separately and never appear here.
  */
 object SwitchTimeline {
-    data class State(val entries: List<SwitchEntry> = emptyList(), val loaded: Boolean = false, val error: String? = null)
+    data class State(val entries: List<SwitchEntry> = emptyList(), val changes: List<SharedChange> = emptyList(), val loaded: Boolean = false, val error: String? = null)
     val state = MutableStateFlow(State())
     @Volatile private var lastMono = 0L
-    private val types = listOf("grid.switch")
+    private val types = listOf("grid.switch", "command.begin", "command.finish", "command.review")
 
     fun refresh(mono: Long = DeviceLinkRepository.monoClock(), force: Boolean = false) {
         if (!force && mono - lastMono in 0..29_999L) return
@@ -24,6 +24,6 @@ object SwitchTimeline {
             if (!page.more) break
             since = page.upTo
         }
-        state.value = State(SharedProjection.timeline(all), true, null)
+        state.value = State(SharedProjection.timeline(all), SharedProjection.changes(all), true, null)
     }
 }

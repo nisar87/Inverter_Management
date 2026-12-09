@@ -41,7 +41,22 @@ data class SwitchEntry(val atMs: Long, val source: String, val action: String, v
                        /** How long the breaker then stayed in this state, from the next recorded change. Null for the latest one. */
                        val heldMs: Long? = null)
 
+/** An inverter-setting change as the master recorded it (the lease, then the result). Same on every phone. */
+data class SharedChange(val commandId: String, val key: String, val from: String, val to: String, val atMs: Long, val by: String, val state: String)
+
 object SharedProjection {
+    /** Inverter-setting changes, newest first. A change with no recorded result stays "SENT": it is never shown as done. */
+    fun changes(events: List<SharedEvent>): List<SharedChange> {
+        val begin = LinkedHashMap<String, SharedEvent>(); val state = HashMap<String, String>()
+        for (e in events.sortedBy { it.rev }) when (e.type) {
+            "command.begin" -> begin.putIfAbsent(e.payload.getString("commandId"), e)
+            "command.finish" -> state[e.payload.getString("commandId")] = e.payload.getString("outcome")
+            "command.review" -> state[e.payload.getString("commandId")] = "REVIEWED"
+        }
+        return begin.values.map { e -> val p = e.payload
+            SharedChange(p.getString("commandId"), p.getString("key"), p.getString("from"), p.getString("to"), e.at, e.by, state[p.getString("commandId")] ?: "SENT") }.sortedByDescending { it.atMs }
+    }
+
     /** Actual switching only. Simulated decisions are never in the shared log, so they cannot appear here. Newest first, de-duplicated by time and action. */
     fun timeline(events: List<SharedEvent>): List<SwitchEntry> {
         val raw = events.filter { it.type == "grid.switch" }.map {

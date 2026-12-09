@@ -75,7 +75,20 @@ fun ChangesScreen(v: Int) {
         journal = result.getOrDefault(emptyList())
     }
     val old = remember(v) { ChangeLog.all() }
+    val shared by pk.nisar.solarmaster.data.SwitchTimeline.state.collectAsState()
+    LaunchedEffect(v) { if (pk.nisar.solarmaster.data.DeviceLinkRepository.configured) withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.SwitchTimeline.refresh() } }
     Screen("Changes", null) {
+        if (shared.changes.isNotEmpty()) {
+            Text("From all phones", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(bottom = 6.dp))
+            shared.changes.take(40).forEach { c ->
+                GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Row { Text(c.key.replace('_', ' '), color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); Text(stamp.format(Date(c.atMs)), color = C.dim, fontSize = T.cap) }
+                    Text("${c.from} to ${c.to}", color = C.text, fontSize = T.body)
+                    Text(when (c.state) { "CONFIRMED" -> "Confirmed by the inverter"; "REJECTED" -> "The inverter refused it"; "REVIEWED" -> "Checked by the owner afterwards"; "UNCONFIRMED" -> "Sent, but not confirmed. Check the inverter."; else -> "Sent, no result recorded yet" },
+                        color = if (c.state == "CONFIRMED") C.batt else C.warn, fontSize = T.cap)
+                }
+            }
+        }
         if (unavailable) Text("Command history unavailable",color=C.warn)
         else if (journal.isEmpty() && old.isEmpty()) EmptyState(Ic.Wrench, "No changes yet.")
         journal.take(60).forEach { c ->

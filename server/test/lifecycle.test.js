@@ -74,6 +74,24 @@ test('transferring the master voids authorized requests and open command leases;
   close(s);
 });
 
+test('revoking the master voids its authorized requests and open leases, and the revoked phone can write nothing more', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  w(s, A, 'request.authorize', { requestId: 'r1' });
+  assert.ok(w(s, A, 'command.begin', { commandId: 'c1', key: 'k', from: '1', to: '2' }).ok);
+  const oldGen = s.authority.generation;
+  assert.ok(s.authority.revoke(A).ok);
+  const st = s.shared.read(0);
+  assert.strictEqual(st.openRequests.length, 0);
+  assert.deepStrictEqual(st.openCommands.map((c) => [c.commandId, c.state]), [['c1', 'UNCONFIRMED']]);
+  for (const t of ['request.execute', 'command.finish']) {
+    const payload = t === 'request.execute' ? { requestId: 'r1' } : { commandId: 'c1', outcome: 'CONFIRMED' };
+    assert.strictEqual(s.shared.write({ deviceId: A, generation: oldGen, opId: op(), type: t, payload }).reason, 'not_controller');
+  }
+  assert.strictEqual(s.authority.status().controllerId, null, 'no phone is master until the owner chooses one');
+  close(s);
+});
+
 test('extended meter, bill and maintenance rows keep source, generation, quality, uncertainty and billing dates', () => {
   const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
   const row = { meter: 0, kind: 'observation', atMs: T - 1000, value: 123456, generation: 2, periodStart: '2026-11-20', uncertainty: 5, source: 'phone-B-0002', quality: 'fresh' };
