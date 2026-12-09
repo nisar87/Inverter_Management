@@ -80,6 +80,36 @@ class HistoryMigrationTest {
         }
     }
 
+    @Test fun billIdentityMigrationPreservesExistingBillsAndEnforcesUniqueAccounts() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            val st=c.createStatement()
+            HistoryMigrations.V8_V9.forEach{st.execute(it)}
+            st.execute("INSERT INTO confirmed_bill(meter,revision,savedAt,provenance,readingDate,units,amount,classification) VALUES(1,1,100,'confirmed_entry','2026-11-01',100,200,'Unknown')")
+            HistoryMigrations.V9_V10.forEach{st.execute(it)}
+            st.execute("INSERT INTO bill_meter_identity VALUES(0,'consumer','reference','serial','1234','5678',100)")
+            assertTrue(runCatching{st.execute("INSERT INTO bill_meter_identity VALUES(1,'consumer','reference2','serial2','1234','5679',100)")}.isFailure)
+            st.executeQuery("SELECT meter,units FROM confirmed_bill").use{assertTrue(it.next());assertEquals(1,it.getInt(1));assertEquals(100,it.getInt(2))}
+        }
+    }
+
+    @Test fun equipmentBookMigrationPreservesMeterIdentityAndRetiredRecords() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use{c->
+            val st=c.createStatement()
+            st.execute("PRAGMA foreign_keys=ON")
+            HistoryMigrations.V9_V10.forEach{st.execute(it)}
+            st.execute("INSERT INTO bill_meter_identity VALUES(0,'consumer','reference','serial','1234','5678',100)")
+            HistoryMigrations.V10_V11.forEach{st.execute(it)}
+            st.execute("INSERT INTO equipment_asset(assetId,kind,activeKind,label,createdAt,revision) VALUES('old','BATTERY','BATTERY','Old bank',100,1)")
+            st.execute("INSERT INTO equipment_record(id,assetId,type,date,note,recordedAt) VALUES('issue','old','ISSUE','2026-12-01','Observed issue',100)")
+            assertTrue(runCatching{st.execute("INSERT INTO equipment_asset(assetId,kind,activeKind,label,createdAt,revision) VALUES('new','BATTERY','BATTERY','New bank',200,1)")}.isFailure)
+            st.execute("UPDATE equipment_asset SET activeKind=NULL,retiredOn='2026-12-09',replacedById='new' WHERE assetId='old'")
+            st.execute("INSERT INTO equipment_asset(assetId,kind,activeKind,label,createdAt,revision) VALUES('new','BATTERY','BATTERY','New bank',200,1)")
+            assertTrue(runCatching{st.execute("DELETE FROM equipment_asset WHERE assetId='old'")}.isFailure)
+            st.executeQuery("SELECT COUNT(*) FROM equipment_record WHERE assetId='old'").use{assertTrue(it.next());assertEquals(1,it.getInt(1))}
+            st.executeQuery("SELECT COUNT(*) FROM bill_meter_identity").use{assertTrue(it.next());assertEquals(1,it.getInt(1))}
+        }
+    }
+
     @Test fun sameMinuteIsStoredOnce() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
             val st = c.createStatement()

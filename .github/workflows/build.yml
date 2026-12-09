@@ -97,7 +97,7 @@ jobs:
           files: SolarMaster-*.apk
 
   android-device:
-    if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture'
+    if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -132,3 +132,6 @@ jobs:
             review/*.png
             review/*.txt
             instrumentation.txt
+            product-review/
+            run-main.txt
+            run-one.txt

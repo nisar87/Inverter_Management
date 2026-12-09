@@ -33,6 +33,21 @@ class SharedStateTest {
         assertTrue(StatusJson.snapshot(s, 1L).toString().let { !it.contains("token", true) && !it.contains("key", true) })
     }
 
+    @Test fun optionalWarningQualitySurvivesTransportWithoutInventingAcKnown() {
+        val at=1_700_000_000_000L
+        val original=status().copy(alertMissing=listOf("Inv_Fan"),missing=listOf("pvAmp"))
+        val j=StatusJson.toJson(original)
+        val decoded=StatusJson.fromJson(j,at,at)
+        assertEquals(listOf("Inv_Fan"),decoded.alertMissing)
+        assertEquals(listOf("pvAmp"),decoded.missing)
+        j.remove("alertMissing");j.remove("acKnown")
+        val legacy=StatusJson.fromJson(j,at,at)
+        assertNull(legacy.alertMissing);assertFalse(legacy.acKnown)
+        j.put("acKnown",true);j.put("acVolt","not a reading");j.put("oPvW","0")
+        val invalid=StatusJson.fromJson(j,at,at)
+        assertFalse(invalid.acKnown);assertNull(invalid.observedPvW)
+    }
+
     @Test fun anOldMasterReadingAgesOnThePhoneInsteadOfLookingCurrent() {
         val j = StatusJson.toJson(status(age = 1))
         val at = 1_700_000_000_000L

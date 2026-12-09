@@ -76,6 +76,22 @@ fun ForecastScreen() {
                     Text(if(calibration==null) "At least 15 sufficiently complete days matched with historical weather are needed. Reference yield is a rough horizontal-radiation estimate, not expected actual harvest." else "Harvest estimates reflect previous installation and usage conditions. Actual production can differ because of weather, load, battery state and curtailment.",color=C.dim,fontSize=T.cap)
                     calibration?.validationMaeKwh?.let { Text("Retrospective fit error: ${it.f1()} kWh (${calibration.validationDays} held-out days; not future forecast error)",color=C.dim,fontSize=T.cap) }
                 }
+                val tomorrowPrediction = state.predictions.firstOrNull { it.date==today.plusDays(1) }
+                val hourlyPlan = remember(tomorrowPrediction,state.hours) {
+                    tomorrowPrediction?.let { SolarDayPlanning.plan(it,state.hours) }
+                }
+                SolarPlanningCard(hourlyPlan,WeatherPolicy.fresh(state.fetchedAt,now))
+                val demand = state.demand?.takeIf { it.date==today.plusDays(1) }
+                val comparison = state.demandComparison?.takeIf {
+                    it.date==today.plusDays(1) && WeatherPolicy.fresh(state.fetchedAt,now)
+                }
+                if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
+                    DemandPlanningCard(demand,comparison)
+                    val gridForecast=pk.nisar.solarmaster.data.GridForecastRepository.current(state.gridForecast,now)
+                    GridForecastCard(gridForecast,today,WeatherPolicy.fresh(state.fetchedAt,now),
+                        state.gridForecast?.audit.takeIf{gridForecast!=null})
+                }
+
                 WeatherPolicy.dates(today).forEach { day ->
                     val p=state.predictions.firstOrNull { it.date==day }
                     GCard(Modifier.fillMaxWidth().padding(bottom=8.dp)) {
@@ -103,6 +119,7 @@ fun ForecastScreen() {
                     Text(state.error ?: "Refresh when the network is available. Old forecasts will not be presented as current.",color=C.dim,fontSize=T.cap)
                 }
             }
+            if (!Demo.on && state.siteKey == WeatherRepository.key(site)) ForecastAccuracyCard(state.accuracy)
             TextButton(onClick={ confirmDisable=true },enabled=!busy && !Demo.on) { Text("Disable weather and clear cached forecasts") }
         }
         Text("Weather data: Open-Meteo · personal noncommercial use",color=C.dim,fontSize=T.cap,modifier=Modifier.padding(vertical=10.dp))
@@ -125,7 +142,7 @@ fun ForecastScreen() {
         }){Text("Save and enable")}},dismissButton={TextButton(onClick={setup=false}){Text("Cancel")}})
     }
     if(confirmDisable) AlertDialog(onDismissRequest={confirmDisable=false},title={Text("Disable weather?")},
-        text={Text("Weather requests stop and cached forecasts are removed. Inverter and meter history are retained.")},
+        text={Text("Weather requests stop and cached forecasts and their accuracy ledger are removed. Inverter and meter history are retained.")},
         confirmButton={TextButton(onClick={confirmDisable=false;run { WeatherRepository.disable() }}){Text("Disable")}},
         dismissButton={TextButton(onClick={confirmDisable=false}){Text("Cancel")}})
 }

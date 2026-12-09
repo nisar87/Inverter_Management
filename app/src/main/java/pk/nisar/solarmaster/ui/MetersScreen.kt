@@ -37,6 +37,11 @@ fun MetersScreen(v: Int) {
         return
     }
     val snapshot by MeterRepository.state.collectAsState()
+    var scanBill by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var accounts by remember { mutableStateOf<List<pk.nisar.solarmaster.core.RegisteredBillMeter>>(emptyList()) }
+    LaunchedEffect(v,scanBill) {
+        if(!Demo.on) accounts=withContext(Dispatchers.IO){pk.nisar.solarmaster.data.db.BillIdentityRepository.registered()}
+    }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
@@ -59,6 +64,9 @@ fun MetersScreen(v: Int) {
     }
     Screen("Meters", "170 kWh allowance each · 200 kWh desired billing ceiling") {
         if (Demo.on) Text("Demo · example values only", color = C.warn, fontSize = T.cap)
+        Button(onClick={scanBill=true},enabled=!Demo.on && !busy,modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)) {
+            Text("Scan either electricity bill")
+        }
         message?.let { Text(it, color = C.warn, fontSize = T.cap) }
         snapshot.error?.let { Text(it, color = C.warn, fontSize = T.cap) }
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -95,6 +103,9 @@ fun MetersScreen(v: Int) {
             val left = snapshot.current(m, now)
             GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = if (snapshot.active == m) C.batt else null) {
                 Text(Store.meterName(m) + if (snapshot.active == m) " · In use" else "", color = C.text, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                if(!Demo.on) accounts.firstOrNull{it.slot==m}?.let {
+                    Text("Account ending ${it.identity.consumerSuffix} · serial ending ${it.identity.serialSuffix}",color=C.dim,fontSize=T.cap)
+                }
                 Text(left?.let { "${(it / 100.0).f1()} kWh remaining" } ?: "Allowance not confirmed",
                     color = if (left == null || left == 0L) C.warn else C.batt, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 if (a.billing == null && snapshot.latestBills.getOrNull(m) != null)
@@ -113,6 +124,8 @@ fun MetersScreen(v: Int) {
             Text("The whole-house breaker counter includes the water pump. No pump estimate is added. Each meter keeps its own calendar and billing history. Uncertain increments are reserved conservatively until reconciled.", color = C.dim, fontSize = T.cap)
         }
     }
+
+    if(scanBill && !Demo.on) BillEditor(null,null){scanBill=false}
 
     select?.let { m ->
         AlertDialog(onDismissRequest = { select = null },

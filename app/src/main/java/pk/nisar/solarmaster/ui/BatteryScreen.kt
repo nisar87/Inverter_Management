@@ -16,6 +16,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.BatteryRepository
+import pk.nisar.solarmaster.data.NightPlan
+import pk.nisar.solarmaster.data.NightPlanStatus
+import pk.nisar.solarmaster.data.NightPlanningRepository
 import pk.nisar.solarmaster.data.Status
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.service.Engine
@@ -106,6 +109,14 @@ fun BatteryScreen() {
             else Text("Requires a current charge estimate and five consecutive minutes of reasonably stable discharge.",color=C.dim,fontSize=T.cap)
             Text("Actual backup depends on load, temperature, battery condition and inverter cut-off. Not a promised outage duration.",color=C.dim,fontSize=T.cap)
         }
+        val night = state.nightPlan?.takeIf { relevant && NightPlanningRepository.isCurrent(it, p, now) }
+        val sunset=state.sunset?.takeIf{relevant}?.let{pk.nisar.solarmaster.data.SunsetReadinessRepository.current(it,p,anchor,r,now)}
+        if (!Demo.on) NightPlanCard(night, p.reservePct, r != null, sunset)
+        if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
+            val cycles = state.cycleReview?.takeIf { relevant && pk.nisar.solarmaster.data.BatteryCycleRepository.current(it,now) }
+            BatteryCycleCard(cycles?.evidence)
+            SunsetAuditCard(pk.nisar.solarmaster.data.SunsetPathAuditRepository.current(state.sunsetAudit,p,now))
+        }
         Section("Observed battery stress")
         val days=if(relevant) state.days else emptyList()
         val recent=days.takeLast(7)
@@ -154,7 +165,7 @@ fun BatteryScreen() {
             dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
     }
     if(clear) AlertDialog(onDismissRequest={clear=false},title={Text("Clear charge reference?")},
-        text={Text("The current-based estimate becomes unavailable. Historical observations remain stored.")},
+        text={Text("The current-based estimate and optional full-charge cycle comparison references are cleared. Historical inverter observations remain stored.")},
         confirmButton={TextButton(onClick={clear=false;work { BatteryRepository.clear() }}){Text("Clear")}},
         dismissButton={TextButton(onClick={clear=false}){Text("Cancel")}})
 }
@@ -171,5 +182,81 @@ fun BatterySummary(onOpen: ()->Unit) {
     GCard(Modifier.fillMaxWidth(),onClick=onOpen) {
         Text(r?.let { "${it.percent.f0()}% estimated charge" } ?: "Review battery health",color=if(r==null) C.text else C.batt,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
         Text(r?.let { "Scenario range ${it.lowPct.f0()}–${it.highPct.f0()}% · advisory" } ?: "Charge reference, backup and stress history",color=C.dim,fontSize=T.cap)
+    }
+}
+
+
+/** Simple headline first. Scenario assumptions and data quality are available on demand. */
+@Composable
+private fun NightPlanCard(plan: NightPlan?, reservePct: Double, currentChargeFresh: Boolean, sunset: SunsetReadiness? = null) {
+    var details by remember { mutableStateOf(false) }
+    GCard(Modifier.fillMaxWidth().padding(bottom=10.dp)) {
+        Text("Nighttime energy plan",color=C.text,fontWeight=FontWeight.SemiBold)
+        val d=plan?.demand
+        val a=plan?.assessment
+        if (plan?.status != NightPlanStatus.READY || d == null || a == null) {
+            val reason=when (plan?.status) {
+                NightPlanStatus.SITE_REQUIRED -> "Confirm the installation location to learn the local night."
+                NightPlanStatus.INSUFFICIENT_HISTORY -> "Learning: at least seven well-covered nights are needed."
+                NightPlanStatus.MASTER_REQUIRED -> "Awaiting the master mobile's nighttime analysis."
+                NightPlanStatus.UNSUPPORTED_PROFILE -> "Confirm the flooded battery and inverter specifications."
+                else -> "Awaiting current historical analysis."
+            }
+            Text(reason,color=C.dim,fontSize=T.cap)
+        } else {
+            val result=when {
+                a.outcome == BackupFeasibility.FULL_BANK_SHORTFALL -> "Grid backup likely needed"
+                !currentChargeFresh || a.outcome == BackupFeasibility.CHARGE_UNKNOWN -> "Current charge not established"
+                a.outcome == BackupFeasibility.CURRENT_CHARGE_SHORTFALL -> "Current charge may not cover the night"
+                a.outcome == BackupFeasibility.POSSIBLY_COVERED -> "Demand within planning scenarios"
+                else -> "Backup remains uncertain"
+            }
+            Text(result,color=if (a.outcome==BackupFeasibility.POSSIBLY_COVERED && currentChargeFresh) C.text else C.warn,
+                fontSize=20.sp,fontWeight=FontWeight.SemiBold)
+            RowItem("Expected inverter demand","${d.typicalKwh.f1()} kWh","${stamp(d.fromMinute)} to ${stamp(d.toMinute)}")
+            RowItem("Demand scenario","${d.lowKwh.f1()}–${d.highKwh.f1()} kWh")
+            RowItem("Full battery to reserve","${a.fullBankLowKwh.f1()}–${a.fullBankHighKwh.f1()} kWh",
+                "Preserving ${reservePct.f0()}% owner-selected reserve")
+            val lo=a.currentLowKwh
+            val hi=a.currentHighKwh
+            if (currentChargeFresh && lo != null && hi != null) {
+                RowItem("At present charge","${lo.f1()}–${hi.f1()} kWh","Not a prediction of charge at sunset")
+            }
+            RowItem("Typical charge needed at night start","${a.typicalRequiredPct.f0()}%",
+                "Under the stated capacity/efficiency scenarios; may exceed 100%")
+            if(sunset!=null){
+                HorizontalDivider(Modifier.padding(vertical=6.dp))
+                Text("Sunset charge outlook",color=C.text,fontWeight=FontWeight.SemiBold)
+                Text("${sunset.lowPct.f0()}–${sunset.highPct.f0()}%",color=C.batt,fontSize=24.sp,fontWeight=FontWeight.Bold)
+                Text("Typical scenario ${sunset.typicalPct.f0()}% · ${sunset.analogs.size} comparable historical afternoons",color=C.dim,fontSize=T.cap)
+                Text(when(sunset.feasibility){
+                    SunsetFeasibility.SCENARIO_SHORTFALL->"Compared scenarios fall short of nighttime demand"
+                    SunsetFeasibility.WITHIN_SCENARIOS->"Within modeled nighttime demand range"
+                    SunsetFeasibility.UNCERTAIN->"Sunset readiness remains uncertain"
+                },color=if(sunset.feasibility==SunsetFeasibility.WITHIN_SCENARIOS) C.text else C.warn,fontSize=T.cap)
+            } else if (d.fromMinute>System.currentTimeMillis()/60_000L)
+                Text("Sunset outlook requires fresh anchored charge, forecast and comparable historical current paths.",color=C.dim,fontSize=T.cap)
+            Text("Learned from ${d.nights} nights · advisory only",color=C.dim,fontSize=T.cap)
+            TextButton(onClick={details=!details}) { Text(if(details) "Hide planning details" else "Planning details") }
+            if(details) {
+                sunset?.let{outlook->
+                    RowItem("Sunset scenario generated",stamp(outlook.basedOnMinute),"Target ${stamp(outlook.sunsetMinute)}")
+                    RowItem("Charge required scenarios","${outlook.minimumRequiredPct.f0()}–${outlook.highRequiredPct.f0()}%")
+                    outlook.analogs.forEach{analog->
+                        RowItem(analog.date.toString(),"${analog.typicalPct.f0()}% modeled",
+                            "${analog.chargeAh.f1()} Ah charge / ${analog.dischargeAh.f1()} Ah discharge observed")
+                    }
+                    Text("Scenario replays historical net current paths from the current estimated charge. Similar weather and initial readings do not prove equal loads, charging source, state of charge or future behavior. Uses existing capacity and charging-loss assumptions, not measured efficiency. No controller input.",color=C.dim,fontSize=T.cap)
+                }
+                RowItem("Typical nighttime load",plan.typicalNightW?.let { "${it.f0()} W" } ?: "Unknown")
+                RowItem("Lowest accepted coverage",plan.lowestCoveragePct?.let { "${it.f1()}%" } ?: "Unknown")
+                RowItem("Sparse-slot fallback","${d.fallbackMinutes} min")
+                Text("The range uses historical half-hour demand and capacity/loss scenarios (65–100% nominal capacity, 80–95% AC efficiency). These are not measured battery capacity, a promise of runtime, or manufacturer limits.",
+                    color=C.dim,fontSize=T.cap)
+                if(a.typicalRequiredPct>100.0) Text("Typical demand would need more than a full charge at the selected reserve. Do not lower safety limits to meet it.",color=C.warn,fontSize=T.cap)
+                Text("Stored inverter-output history is not yet installation-bound. External loads are excluded. The plan does not authorize switching or change charging settings.",
+                    color=C.dim,fontSize=T.cap)
+            }
+        }
     }
 }

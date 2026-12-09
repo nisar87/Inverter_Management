@@ -20,7 +20,7 @@ data class MaintenanceRow(
 @Dao
 interface MaintenanceDao {
     @Insert fun insert(row: MaintenanceRow): Long
-    /** Shared-sync queries (read only; no schema change). */
+    /** Shared-sync queries; no new schema. */
     @Query("SELECT * FROM maintenance_event WHERE id > :after ORDER BY id LIMIT :limit") fun pendingAfter(after: Long, limit: Int): List<MaintenanceRow>
     @Query("SELECT * FROM maintenance_event WHERE task = :task AND atMs = :at AND kind = :kind LIMIT 1") fun exact(task: String, at: Long, kind: String): MaintenanceRow?
     @Query("SELECT * FROM maintenance_event WHERE task = :task ORDER BY id DESC LIMIT 1")
@@ -144,29 +144,57 @@ object MaintenanceRepository {
         refresh(now)
     }
 
-    /** Called from WorkManager independently of the inverter API. One notification per due task per day. */
+    /** Independently of the inverter API. Keep one maintenance notification, not
+     * one notification per due task. The tag isolates it from inverter clear IDs.
+     * Never mark a reminder sent if Android notifications are disabled. */
     @Synchronized fun notifyDue(ctx: Context, now: Long = System.currentTimeMillis()): Boolean {
-        val snapshot = refresh(now)
-        if (!snapshot.loaded) return false
-        val today = MeterAccounting.date(now)
-        val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        val allowed = manager.areNotificationsEnabled() &&
-            manager.getNotificationChannel(Notifier.CH_MAINTENANCE)?.importance != android.app.NotificationManager.IMPORTANCE_NONE
-        snapshot.plans.forEach { plan ->
-            val id = 200 + plan.task.ordinal
-            if (plan.due.isAfter(today)) {
-                Notifier.cancel(ctx, id)
-            } else {
-                val key = "maintenance_notice_${plan.task.name}"
-                if (allowed && Store.s(key, "") != today.toString()) {
-                    Notifier.show(ctx, id, Notifier.CH_MAINTENANCE, "maintenance_${plan.task.name}",
-                        plan.task.title + if (plan.due.isBefore(today)) " overdue" else " due",
-                        plan.reason + ". Open Activity → Maintenance to record the result.")
-                    Store.set(key, today.toString())
-                }
-            }
+        val snapshot=refresh(now)
+        if(!snapshot.loaded)return false
+        val manager=ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val tag="solar_maintenance_digest"
+        val id=700
+        val today=MeterAccounting.date(now)
+        val key="maintenance_digest_seen_v1"
+        val stored=Store.s(key,"")
+        val plan=MaintenanceNoticePolicy.plan(snapshot.plans,today,stored)
+        // No numeric-ID cancellation of old alerts: older versions reused IDs
+        // 200+task ordinal for maintenance and inverter recovery notifications.
+        if(plan.notices.isEmpty()){
+            manager.cancel(tag,id)
+            return true
         }
-        if (!SystemProfile.current().isFlooded) Notifier.cancel(ctx, 200 + MaintenanceTask.WATER.ordinal)
-        return true
+        Notifier.channels(ctx)
+        if(!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(Notifier.CH_MAINTENANCE)?.importance==
+                android.app.NotificationManager.IMPORTANCE_NONE)return true
+        val active=manager.activeNotifications.firstOrNull{it.tag==tag && it.id==id}
+        val body=plan.text+"\nOpen Activity → Maintenance to record inspections."
+        // Do not recreate a dismissed reminder until another task/issue is due
+        // or the next day. Update a still-present digest silently if tasks clear.
+        if(plan.newlyDue.isEmpty() && (active==null ||
+            (active.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()==plan.title &&
+             active.notification.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString()==body)))return true
+        val notification=android.app.Notification.Builder(ctx,Notifier.CH_MAINTENANCE)
+            .setSmallIcon(pk.nisar.solarmaster.R.drawable.ic_stat)
+            .setContentTitle(plan.title)
+            .setContentText(plan.notices.first().task.title)
+            .setStyle(android.app.Notification.BigTextStyle().bigText(body))
+            .setContentIntent(Notifier.openApp(ctx)).setAutoCancel(true)
+            .setOnlyAlertOnce(plan.newlyDue.isEmpty())
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).build()
+        return try{
+            manager.notify(tag,id,notification)
+            if(plan.newlyDue.isNotEmpty()){
+                // Retain per-task Activity evidence even though Android receives one digest.
+                plan.newlyDue.forEach{n->
+                    val task=snapshot.plans.first{it.task==n.task}
+                    Store.addAlert(pk.nisar.solarmaster.data.AlertEntry(now,
+                        "maintenance_${n.task.name}",n.task.title+if(n.unresolved)" — unresolved issue" else if(n.overdue)" overdue" else " due",
+                        task.reason+". Open Activity → Maintenance to record the result."))
+                }
+                Store.quiet(key,plan.nextSeen)
+            }
+            true
+        }catch(_:Exception){false}
     }
 }

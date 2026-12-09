@@ -135,8 +135,14 @@ object SolarApi {
         val measuredDischarge = observation.chargeAmps(d.str("Batt_Discharge_A"))
         val measuredSoc = observation.percent(d.str("Batt_Status"))
         val measuredPv = observation.watts(d.str("PV_Watt"))
+        val measuredAcVoltage = observation.voltageReading(d.str("AC_Volt"))
+        val measuredPvVoltage = observation.voltageReading(d.str("PV_Volt"))
+        val measuredFrequency = observation.frequencyReading(d.str("Output_Freq"))
+        val measuredFan = observation.percent(d.str("Inv_Fan"))
+        val measuredDischargeW = observation.watts(d.str("Batt_Discharge_W"))
+        val measuredChargeW = observation.watts(d.str("Batt_Charge_W"))
         return Status(
-            acVolt = num(d.str("AC_Volt")), acFreq = num(d.str("AC_Freq")),
+            acVolt = measuredAcVoltage ?: 0.0, acFreq = num(d.str("AC_Freq")),
             acWatt = num(d.str("AC_Watt")), acAmp = num(d.str("AC_Amp")),
             outVolt = num(d.str("Output_Volt")), outFreq = num(d.str("Output_Freq")),
             pvVolt = num(d.str("PV_Volt")), pvWatt = num(d.str("PV_Watt")),
@@ -152,12 +158,20 @@ object SolarApi {
             chargeMode = d.str("Batt_Charg_Mode"),
             lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
             fetchedAt = System.currentTimeMillis(),
-            acKnown = d.str("AC_Volt").isNotBlank(),
+            acKnown = measuredAcVoltage != null,
             missing = listOfNotNull(
                 "PV_Watt".takeIf { measuredPv == null },
                 "Batt_Status".takeIf { measuredSoc == null },
                 "Batt_Charge_A".takeIf { observedChargeA == null },
                 "Batt_Discharge_A".takeIf { measuredDischarge == null }),
+            alertMissing = listOfNotNull(
+                "AC_Volt".takeIf { measuredAcVoltage == null },
+                "PV_Volt".takeIf { measuredPvVoltage == null },
+                "Output_Freq".takeIf { measuredFrequency == null },
+                "Inv_Fan".takeIf { measuredFan == null },
+                "Batt_Discharge_W".takeIf { measuredDischargeW == null },
+                "Batt_Charge_W".takeIf { measuredChargeW == null },
+                "Dev_Error".takeIf { !d.has("Dev_Error") || d.isNull("Dev_Error") }),
             observedChargeA = observedChargeA, observedDischargeA = measuredDischarge,
             observedBattV = measuredV, observedSoc = measuredSoc, observedPvW = measuredPv,
             observedLoadW = measuredLoad, observedTempsC = temps, observedAcW = observation.watts(d.str("AC_Watt"))

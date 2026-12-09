@@ -32,6 +32,11 @@ private fun dueLabel(due: LocalDate, today: LocalDate): String = when {
 
 @Composable
 fun MaintenanceScreen() {
+    var showBook by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if(showBook) {
+        EquipmentBookScreen { showBook=false }
+        return
+    }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val snapshot by MaintenanceRepository.state.collectAsState()
@@ -58,6 +63,9 @@ fun MaintenanceScreen() {
         while (true) { today = MeterAccounting.date(System.currentTimeMillis()); delay(60_000) }
     }
     Screen("Maintenance", "Care for your solar installation") {
+        OutlinedButton(onClick={showBook=true},enabled=!Demo.on && !busy,modifier=Modifier.fillMaxWidth().padding(bottom=8.dp)){
+            Text("Equipment service book")
+        }
         if (Demo.on) Text("Demo · maintenance changes disabled", color = C.warn, fontSize = T.cap)
         error?.let { Text(it, color = C.warn, fontSize = T.cap) }
         snapshot.error?.let { Text(it, color = C.warn, fontSize = T.cap) }
@@ -85,6 +93,8 @@ fun MaintenanceScreen() {
                     Button(onClick = { record = p }, enabled = !busy && !Demo.on, modifier = Modifier.fillMaxWidth()) { Text("Record inspection") }
                 }
             }
+            MaintenanceOutcomeCard()
+            BatteryCareReviewCard()
             Section("Battery charging exposure")
             GCard(Modifier.fillMaxWidth()) {
                 val trend = snapshot.trend

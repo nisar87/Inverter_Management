@@ -14,7 +14,6 @@ import pk.nisar.solarmaster.data.Store
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        // Membership decides the role: a secondary reads the shared snapshot; the vendor gate lives inside every vendor client.
         try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
         if (!Engine.serviceRunning) {
             Engine.pollStatus(applicationContext)
@@ -29,7 +28,6 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 class TunerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        // Learning belongs to the master phone; a linked phone that is not the confirmed master does none of it.
         try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
         if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) return Result.success()
         try { pk.nisar.solarmaster.core.TunerRun.daily(applicationContext) } catch (e: Exception) { }
@@ -42,10 +40,23 @@ class MaintenanceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
         Store.init(applicationContext)
+        // Only the eligible master or genuine standalone phone issues autonomous reminders/reports.
+        if (pk.nisar.solarmaster.data.DeviceLinkRepository.member) {
+            try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+        }
+        if (!pk.nisar.solarmaster.data.ProductAnalysis.allowed()) return@withContext Result.success()
+        // Due inspections take precedence over optional energy report work.
+        // Never let a report error change maintenance retry semantics.
+        val delivered = try {
+            pk.nisar.solarmaster.data.db.MaintenanceRepository.notifyDue(applicationContext)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { false }
+        if (!delivered) return@withContext Result.retry()
         try {
-            if (pk.nisar.solarmaster.data.db.MaintenanceRepository.notifyDue(applicationContext)) Result.success()
-            else Result.retry()
-        } catch (e: Exception) { Result.retry() }
+            pk.nisar.solarmaster.data.LocalHealthReportRepository.runDue(applicationContext)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { }
+        Result.success()
     }
 }
 
@@ -53,7 +64,7 @@ class WeatherWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (!pk.nisar.solarmaster.ui.Demo.on) {
             Store.init(applicationContext)
-            pk.nisar.solarmaster.data.WeatherRepository.refresh()   // gated inside: only the master requests forecasts
+            pk.nisar.solarmaster.data.WeatherRepository.refresh()
         }
         Result.success()
     }
@@ -96,9 +107,8 @@ class AiReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
         Store.init(applicationContext)
         if (!Store.b("ai_auto", false) || !pk.nisar.solarmaster.data.DeviceLinkRepository.configured) return@withContext Result.success()
-        // Scheduled analysis is the master's job; other phones only read the reports and may ask for one by hand.
         try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
-        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) return@withContext Result.success()
+        if (!pk.nisar.solarmaster.data.ProductAnalysis.allowed()) return@withContext Result.success()
         try {
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))
             // The server is the authority on what exists and on whether a paid attempt was already made, so nothing is marked as

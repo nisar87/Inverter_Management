@@ -30,4 +30,5 @@ for M in $(grep -oE 'fun [A-Za-z0-9_]+\(\)' app/src/androidTest/java/pk/nisar/so
 done
 
 adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/review review || true
+adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review || true
 exit $FAIL

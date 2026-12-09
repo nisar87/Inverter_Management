@@ -55,9 +55,9 @@ object Engine {
 
     private fun pollShared(ctx: Context): Status? {
         val s = pk.nisar.solarmaster.data.SharedSync.pullLive()
-        if (s == null) { error.value = "Waiting for the master phone's reading."; return null }
+        if (s == null) { status.value = null; error.value = "Waiting for the master phone's reading."; return null }
         status.value = s; error.value = null
-        try { AlertEngine.evaluate(ctx, s) } catch (e: Exception) { }
+        // Secondary phones do not independently evaluate or deliver electrical alerts.
         try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { }
         return s
     }

@@ -21,13 +21,14 @@ object StatusJson {
         put("mode", s.mode.take(100)); put("error", s.error.take(100)); put("chargeMode", s.chargeMode.take(100)); put("lastUpdate", s.lastUpdate.take(100))
         put("updateAgeMin", s.updateAgeMin); put("fetchedAt", s.fetchedAt); put("acKnown", s.acKnown)
         put("missing", JSONArray(s.missing.take(16).map { it.take(100) }))
+        s.alertMissing?.let { put("alertMissing", JSONArray(it.take(32).map { f -> f.take(100) })) }
         s.observedChargeA?.let { put("oChgA", it) }; s.observedDischargeA?.let { put("oDisA", it) }; s.observedBattV?.let { put("oBattV", it) }
         s.observedSoc?.let { put("oSoc", it) }; s.observedPvW?.let { put("oPvW", it) }; s.observedLoadW?.let { put("oLoadW", it) }; s.observedAcW?.let { put("oAcW", it) }
         put("oTemps", JSONArray(s.observedTempsC.take(8)))
     }
 
     private fun JSONObject.d(k: String): Double = optDouble(k, 0.0).let { if (it.isNaN()) 0.0 else it }
-    private fun JSONObject.od(k: String): Double? = if (has(k) && !isNull(k)) optDouble(k).takeIf { !it.isNaN() } else null
+    private fun JSONObject.od(k: String): Double? = if (has(k) && !isNull(k)) (opt(k) as? Number)?.toDouble()?.takeIf { it.isFinite() } else null
 
     /**
      * [masterAtMs] is when the master fetched it; [nowMs] this phone's clock. The reading ages by the time since, so a master that
@@ -44,8 +45,9 @@ object StatusJson {
             j.d("loadW"), j.d("loadVA"), j.d("loadPct"), j.d("loadA"), j.d("battVolt"), j.d("battPct"),
             j.d("chgA"), j.d("chgW"), j.d("disA"), j.d("disW"),
             j.optString("mode"), j.optString("error"), j.optString("chargeMode"), j.optString("lastUpdate"),
-            if (base < 0) -1 else base + extra, masterAtMs, j.optBoolean("acKnown", true), missing,
-            j.od("oChgA"), j.od("oDisA"), j.od("oBattV"), j.od("oSoc"), j.od("oPvW"), j.od("oLoadW"), temps, j.od("oAcW"))
+            if (base < 0) -1 else base + extra, masterAtMs, (j.opt("acKnown") == true && j.od("acVolt")?.let { it in 0.0..5000.0 } == true), missing,
+            j.od("oChgA"), j.od("oDisA"), j.od("oBattV"), j.od("oSoc"), j.od("oPvW"), j.od("oLoadW"), temps, j.od("oAcW"),
+            j.optJSONArray("alertMissing")?.let { v -> (0 until v.length()).map { v.optString(it) } })
     }
 
     /** The whole snapshot the host accepts: headline numbers plus the status. Never contains a key, credential or identifier of this phone. */
