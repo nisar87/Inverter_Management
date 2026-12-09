@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -49,7 +48,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -252,58 +250,48 @@ fun Pill(text: String, color: Color, modifier: Modifier = Modifier, onClick: (()
     }
 }
 
-/** Adaptive evidence row. One measurement pass instead of a separate
- * BoxWithConstraints subcomposition per row. Full-width qualifiers, logical
- * reading order, original click action and minimum target remain intact. */
+/** Adaptive evidence row. Preserve the device-verified stacked/two-column
+ * presentation; prefer ordinary Compose layout over a custom measure pass
+ * after the latter failed the enlarged-font actual text overflow regression. */
 @Composable
 fun RowItem(label: String, value: String, sub: String? = null, onClick: (() -> Unit)? = null) {
     val valueColor = if (onClick != null) C.accentSoft else C.dim
-    Layout(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = 8.dp),
-        content = {
-            Text(label, color = C.text, fontSize = T.body)
-            Text(value, color = valueColor, fontSize = T.body, fontWeight = FontWeight.SemiBold)
-            if (sub != null) Text(sub, color = C.dim, fontSize = T.cap)
-            if (onClick != null) AppIcon(Ic.Chevron, C.dim, 18)
-        }
-    ) { children, constraints ->
-        // Typical parent supplies a bounded card width. For an unconstrained
-        // host use a finite fallback rather than creating infinite text bounds.
-        val width = if (constraints.hasBoundedWidth) constraints.maxWidth
-            else maxOf(constraints.minWidth, 280.dp.roundToPx())
-        val compact = width.toDp().value / fontScale.coerceAtLeast(1f) < 280f
-        val verticalGap = 4.dp.roundToPx()
-        val icon = if (onClick != null) children.last().measure(Constraints(maxWidth = width)) else null
-        val iconWidth = icon?.width ?: 0
-        val iconGap = if (icon != null) minOf(4.dp.roundToPx(), width - iconWidth) else 0
-        val available = (width - iconWidth - iconGap).coerceAtLeast(0)
-        val horizontalGap = if (compact) 0 else minOf(12.dp.roundToPx(), available)
-        val divided = available - horizontalGap
-        val labelWidth = if (compact) width else (divided * (1.2f / 2.2f)).toInt()
-        val valueWidth = if (compact) available else divided - labelWidth
-        val labelBox = children[0].measure(Constraints(maxWidth = labelWidth))
-        val valueBox = children[1].measure(Constraints(maxWidth = valueWidth))
-        val qualifier = if (sub != null) children[2].measure(Constraints(maxWidth = width)) else null
-        val valueRowHeight = maxOf(valueBox.height, icon?.height ?: 0)
-        val headingHeight = if (compact) labelBox.height + verticalGap + valueRowHeight
-            else maxOf(labelBox.height, valueRowHeight)
-        val wantedHeight = headingHeight + (qualifier?.let { verticalGap + it.height } ?: 0)
-        val height = wantedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
-        val top = ((height - wantedHeight) / 2).coerceAtLeast(0)
-        layout(width, height) {
-            if (compact) {
-                labelBox.placeRelative(0, top)
-                val rowTop = top + labelBox.height + verticalGap
-                valueBox.placeRelative(0, rowTop + (valueRowHeight - valueBox.height) / 2)
-                icon?.placeRelative(width - iconWidth, rowTop + (valueRowHeight - icon.height) / 2)
-            } else {
-                labelBox.placeRelative(0, top + (headingHeight - labelBox.height) / 2)
-                valueBox.placeRelative(available - valueBox.width, top + (headingHeight - valueBox.height) / 2)
-                icon?.placeRelative(width - iconWidth, top + (headingHeight - icon.height) / 2)
+    // Explicit, internally consistent font size and line height. Give each
+    // wrapping paragraph its allocated full width instead of relying on a
+    // shrink-wrapped Text node's fractional font measurement.
+    val labelStyle = TextStyle(fontFamily = Inter, fontSize = T.body,
+        lineHeight = 22.sp, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
+    val valueStyle = labelStyle.copy(fontWeight = FontWeight.SemiBold)
+    val evidenceStyle = labelStyle.copy(fontSize = T.cap, lineHeight = 18.sp)
+    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .padding(vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth.value / LocalDensity.current.fontScale.coerceAtLeast(1f) < 280f
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (compact) {
+                    Text(label, modifier = Modifier.fillMaxWidth(), color = C.text, style = labelStyle)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(value, modifier = Modifier.weight(1f), color = valueColor, style = valueStyle)
+                        if (onClick != null) {
+                            Spacer(Modifier.width(4.dp))
+                            AppIcon(Ic.Chevron, C.dim, 18)
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, modifier = Modifier.weight(1.2f), color = C.text, style = labelStyle)
+                        Spacer(Modifier.width(12.dp))
+                        Text(value, modifier = Modifier.weight(1f), color = valueColor,
+                            style = valueStyle.copy(textAlign = TextAlign.End))
+                        if (onClick != null) {
+                            Spacer(Modifier.width(4.dp))
+                            AppIcon(Ic.Chevron, C.dim, 18)
+                        }
+                    }
+                }
+                if (sub != null) Text(sub, modifier = Modifier.fillMaxWidth(), color = C.dim, style = evidenceStyle)
             }
-            qualifier?.placeRelative(0, top + headingHeight + verticalGap)
         }
     }
 }

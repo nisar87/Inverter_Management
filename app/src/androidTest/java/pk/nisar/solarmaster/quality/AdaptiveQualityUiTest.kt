@@ -74,13 +74,18 @@ class AdaptiveQualityUiTest {
         val help = compose.onNodeWithText("Verified measured current paths", useUnmergedTree = true).assertIsDisplayed()
         assertTrue(value.fetchSemanticsNode().boundsInRoot.top >= label.fetchSemanticsNode().boundsInRoot.bottom - 1f)
         assertTrue(help.fetchSemanticsNode().boundsInRoot.top >= value.fetchSemanticsNode().boundsInRoot.bottom - 1f)
-        for (node in listOf(label, value, help)) {
+        // Preserve a real capture even if the strict text-layout check fails.
+        capture("adaptive-evidence-dark-320-2x")
+        for ((name, node) in listOf("label" to label, "value" to value, "qualifier" to help)) {
             val layouts = mutableListOf<TextLayoutResult>()
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
-            assertTrue("Missing actual evidence text layout", layouts.isNotEmpty())
-            assertTrue("Evidence text overflow at 2x", layouts.all { !it.hasVisualOverflow })
+            assertTrue("Missing actual evidence text layout: " + name, layouts.isNotEmpty())
+            assertTrue("Evidence text overflow at 2x: " + name + " " + layouts.joinToString {
+                "size=" + it.size + " constraints=" + it.layoutInput.constraints +
+                    " lines=" + it.lineCount + " widthOverflow=" + it.didOverflowWidth +
+                    " heightOverflow=" + it.didOverflowHeight
+            }, layouts.all { !it.hasVisualOverflow })
         }
-        capture("adaptive-evidence-dark-320-2x")
         compose.onNodeWithText("Review confirmed bill").performScrollTo().assertHasClickAction().performClick()
         compose.runOnIdle { assertEquals(1, clicks.get()) }
         compose.onNodeWithText("PKR 12,345.67", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
