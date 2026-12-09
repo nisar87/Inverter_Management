@@ -322,8 +322,20 @@ fun GridControl() {
             pk.nisar.solarmaster.core.Intent.KEEP_OFF -> "Grid stays off until you pick Auto or Keep ON."
         }, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 10.dp))
         val r = br.reading
-        Text("Breaker: " + when { r == null -> "not connected"; br.freshness == pk.nisar.solarmaster.core.TuyaDecode.Freshness.STALE -> "no fresh reading"
+        val sb by pk.nisar.solarmaster.data.SharedSync.liveBreaker.collectAsState()
+        // A phone that cannot reach the breaker shows the master phone's reading, and says so.
+        Text("Breaker: " + when {
+            r == null && sb != null -> when { !sb!!.fresh -> "no fresh reading from the master phone"; sb!!.closed == true -> "on (from the master phone)"; sb!!.closed == false -> "off (from the master phone)"; else -> "position unknown" }
+            r == null -> "not connected"; br.freshness == pk.nisar.solarmaster.core.TuyaDecode.Freshness.STALE -> "no fresh reading"
             r.closed == true -> "on"; r.closed == false -> "off"; else -> "position unknown" }, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        if (link.linked) {
+            var asked by remember { mutableStateOf<String?>(null) }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Turn grid ON now", C.accentSoft) { scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(true) } }
+                Pill("Turn grid OFF now", C.accentSoft) { scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(false) } }
+            }
+            asked?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        }
         d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull()?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
             color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))

@@ -113,7 +113,8 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     }
 
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
-    fun sharedState(since: Long): LinkResult<SharedPage> = call("GET", "/api/device/shared/state?since=$since", null) { SharedParse.page(it) }
+    fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =
+        call("GET", "/api/device/shared/state?since=$since" + (types?.let { "&types=" + it.joinToString(",") } ?: ""), null) { SharedParse.page(it) }
 
     /** The master's reading, sent so other phones need no inverter key. Rejected by the server unless this phone is the current controller. */
     fun putTelemetry(generation: Long, snapshot: JSONObject): LinkResult<Boolean> =

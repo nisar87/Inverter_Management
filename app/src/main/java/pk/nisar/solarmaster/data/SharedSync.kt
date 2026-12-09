@@ -21,17 +21,25 @@ object SharedSync {
         if (mono - lastPushMono in 0..14_999L) return false
         val l = DeviceLinkRepository.linkOrNull() ?: return false
         lastPushMono = mono
-        return l.putTelemetry(gen, StatusJson.snapshot(s, wallMs)).ok
+        val b = pk.nisar.solarmaster.service.TuyaMonitor.state.value
+        val breaker = StatusJson.breakerJson(b.reading?.closed, b.freshness == TuyaDecode.Freshness.FRESH || b.freshness == TuyaDecode.Freshness.UNCHANGED, b.readAt, b.reading?.watts)
+        return l.putTelemetry(gen, StatusJson.snapshot(s, wallMs, breaker)).ok
     }
+
+    /** The master's breaker reading as the last pull saw it. Null until one arrives or after it goes stale. */
+    val liveBreaker = kotlinx.coroutines.flow.MutableStateFlow<SharedBreaker?>(null)
 
     /** Any other phone: the master's latest reading as a [Status], or null when there is none or it is too old to call live. */
     fun pullLive(wallMs: Long = System.currentTimeMillis()): Status? {
         if (pk.nisar.solarmaster.ui.Demo.on) return null
         val l = DeviceLinkRepository.linkOrNull() ?: return null
         val page = l.sharedState(NO_EVENTS_SINCE).value ?: return null
-        val t = page.telemetry ?: return null
+        val t = page.telemetry ?: return null.also { liveBreaker.value = null }
+        liveBreaker.value = t.breaker?.let { SharedBreaker(if (it.has("closed")) it.optBoolean("closed") else null, it.optBoolean("fresh", false) && wallMs - t.atMs <= LIVE_MAX_AGE_MS, it.optLong("readAtMs", 0)) }
         val j = t.status ?: return null
         if (wallMs - t.atMs > LIVE_MAX_AGE_MS) return StatusJson.fromJson(j, t.atMs, wallMs).copy(updateAgeMin = ((wallMs - t.atMs) / 60_000L).coerceAtLeast(5))
         return StatusJson.fromJson(j, t.atMs, wallMs)
     }
 }
+
+data class SharedBreaker(val closed: Boolean?, val fresh: Boolean, val readAtMs: Long)

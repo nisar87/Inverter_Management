@@ -1,5 +1,6 @@
 package pk.nisar.solarmaster.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -23,8 +24,8 @@ fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
 
 @Composable
 fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
-    AreaScaffold("Activity", listOf("Decisions", "Alerts", "Changes", "Maintenance", "Reports", "Phones"), onGear, startTab) { i ->
-        when (i) { 0 -> DecisionsScreen(v); 1 -> AlertsScreen(v); 2 -> ChangesScreen(v); 3 -> MaintenanceScreen(); 4 -> ReportsScreen(); else -> PhonesScreen() }
+    AreaScaffold("Activity", listOf("Decisions", "Switching", "Alerts", "Changes", "Maintenance", "Reports", "Phones"), onGear, startTab) { i ->
+        when (i) { 0 -> DecisionsScreen(v); 1 -> SwitchingScreen(); 2 -> AlertsScreen(v); 3 -> ChangesScreen(v); 4 -> MaintenanceScreen(); 5 -> ReportsScreen(); else -> PhonesScreen() }
     }
 
 private val stamp = SimpleDateFormat("d MMM HH:mm", Locale.US)
@@ -97,3 +98,36 @@ fun ChangesScreen(v: Int) {
         }
     }
 }
+
+
+/** What the breaker actually did, the same on every phone. Simulated decisions are on the Decisions tab and never mixed in here. */
+@Composable
+fun SwitchingScreen() {
+    val st by pk.nisar.solarmaster.data.SwitchTimeline.state.collectAsState()
+    var open by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.SwitchTimeline.refresh(force = true) } }
+    Screen("Switching", null) {
+        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.configured) { EmptyState(Ic.Pulse, "Link this phone to your server in Phones to see the switching history shared by all phones."); return@Screen }
+        StatusBanner(Kind.Info, "Real changes only", "Each line is a change the breaker confirmed. Nothing is shown here that was only simulated.", modifier = Modifier.padding(bottom = 12.dp))
+        st.error?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(bottom = 8.dp)) }
+        if (st.loaded && st.entries.isEmpty()) EmptyState(Ic.Pulse, "No switching recorded yet. Breaker switching is not enabled in this version.")
+        st.entries.take(100).forEach { e ->
+            GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { open = if (open == e.atMs) null else e.atMs }) {
+                Row {
+                    Text(stamp.format(Date(e.atMs)) + " — Grid " + (if (e.source == "AUTO") "automatically " else "manually ") + "switched " + e.action,
+                        color = C.text, fontWeight = FontWeight.SemiBold, fontSize = T.body, modifier = Modifier.weight(1f))
+                }
+                val solar = e.solarW?.let { "Solar: %,d W · ".format(Locale.US, it.toLong()) } ?: ""
+                Text(solar + e.reason, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
+                Text(if (e.result == "CONFIRMED") "Breaker confirmed" + (e.heldMs?.let { " · stayed " + e.action + " for " + duration(it) } ?: " · current state") else "The breaker did not confirm. Check it.",
+                    color = if (e.result == "CONFIRMED") C.batt else C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
+                if (open == e.atMs) {
+                    Text("Source: " + (if (e.source == "AUTO") "automatic decision" else "requested by an owner phone") + (e.intent?.let { " · choice: " + intentText(it) } ?: ""), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+                    e.requestId?.let { Text("Request: $it", color = C.dim, fontSize = T.cap) }
+                }
+            }
+        }
+    }
+}
+
+private fun duration(ms: Long): String { val m = ms / 60_000; return if (m < 60) "$m min" else "${m / 60} h ${m % 60} min" }

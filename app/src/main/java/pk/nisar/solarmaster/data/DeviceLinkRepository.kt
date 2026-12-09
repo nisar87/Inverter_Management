@@ -327,10 +327,28 @@ object DeviceLinkRepository {
         if (loop?.isActive == true) return
         loop = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             while (true) {
-                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) { sync(); syncShared() } } catch (e: Exception) { }
+                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) { sync(); syncShared(); runRequests(); SwitchTimeline.refresh() } } catch (e: Exception) { }
                 kotlinx.coroutines.delay(10_000)
             }
         }
+    }
+
+    /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
+    @Volatile var actuator: GridActuator = NoActuator
+    fun runRequests() {
+        val id = identity() ?: return
+        val st = state.value
+        if (st.role(monoClock()) != DeviceRole.CONTROLLER) return
+        val solar = pk.nisar.solarmaster.service.Engine.status.value?.pvWatt
+        try { RequestExecutor(link(id), actuator, { state.value.status?.generation }, { solar }).process() } catch (e: Exception) { }
+    }
+
+    /** Ask for the breaker to be switched. Any authorized phone may ask; only the master can act, and only when switching is enabled. */
+    fun requestGrid(on: Boolean): String {
+        val id = identity() ?: return "This phone is not linked to a server."
+        if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change anything."
+        val r = GridRequests.submit(link(id), on)
+        return if (r.ok) "Requested. The master phone will answer shortly." else GridRequests.explain(r.reason)
     }
 
     val sharedReport = MutableStateFlow<SyncReport?>(null)

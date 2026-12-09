@@ -82,8 +82,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       if (req.url.startsWith('/api/device/shared/')) {
         if (!shared) return send(res, 404, { error: 'Shared state is not configured' });
         if (req.method === 'GET' && req.url.startsWith('/api/device/shared/state')) {
-          const since = Number(new URL(req.url, 'http://x').searchParams.get('since') || 0);
-          const r = shared.read(since); return send(res, r.ok ? 200 : 409, r);
+          const q = new URL(req.url, 'http://x').searchParams;
+          const since = Number(q.get('since') || 0);
+          const types = q.get('types') ? q.get('types').split(',').filter((t) => /^[a-z]+\.[a-z]+$/.test(t)).slice(0, 8) : null;
+          const r = shared.read(since, types); return send(res, r.ok ? 200 : 409, r);
         }
         if (req.method === 'POST') {
           let b; try { b = JSON.parse(await readBody(req, 16384)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }

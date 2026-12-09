@@ -303,15 +303,19 @@ class SharedLog {
   }
 
   /** Records after [since], at most one page, in order; the caller continues from `upTo` until `more` is false. */
-  read(since = 0) {
+  read(since = 0, types = null) {
     const g = this._guard(); if (g) return g;
     if (!Number.isSafeInteger(since) || since < 0) return { ok: false, reason: 'invalid' };
     this._reconcile();
     let lo = 0, hi = this.events.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (this.events[m].rev > since) hi = m; else lo = m + 1; }
-    const events = this.events.slice(lo, lo + PAGE).map(({ fp, ...e }) => e);
-    const upTo = events.length ? events[events.length - 1].rev : since;
-    return { ok: true, rev: this.rev, upTo, more: lo + PAGE < this.events.length, colRev: { ...this.colRev }, events,
+    // An optional type filter lets a screen ask for one kind of record (for example the switching history) without paging through the rest.
+    let pool = this.events, from = lo;
+    if (types) { pool = []; for (let i = lo; i < this.events.length; i++) if (types.includes(this.events[i].type)) pool.push(this.events[i]); from = 0; }
+    const events = pool.slice(from, from + PAGE).map(({ fp, ...e }) => e);
+    const upTo = events.length ? events[events.length - 1].rev : (types ? this.rev : since);
+    const more = types ? from + PAGE < pool.length : lo + PAGE < this.events.length;
+    return { ok: true, rev: this.rev, upTo, more, colRev: { ...this.colRev }, events,
       openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === NEEDS_REVIEW).map(({ events: ev, ...c }) => c),
       openRequests: [...this.requests.values()].filter((r) => !TERMINAL.has(r.state)).map(({ events: ev, ...r }) => r),
       floors: { ...this.floors }, telemetry: this.telemetry };

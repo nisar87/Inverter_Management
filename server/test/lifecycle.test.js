@@ -105,6 +105,9 @@ test('actual switching history is master-only; preferences and day totals are la
   assert.strictEqual(w(s, B, 'grid.switch', sw).reason, 'not_controller');
   assert.ok(w(s, A, 'grid.switch', sw).ok);
   assert.ok(w(s, B, 'pref.set', { key: 'tariff_mode', value: 'a' }).ok);
+  const only = s.shared.read(0, ['grid.switch']);
+  assert.deepStrictEqual(only.events.map((e) => e.type), ['grid.switch'], 'a type filter returns just that kind');
+  assert.strictEqual(only.upTo, only.events[0].rev);
   const rev = s.shared.rev;
   assert.ok(w(s, A, 'pref.set', { key: 'tariff_mode', value: 'a' }).duplicate);
   assert.strictEqual(s.shared.rev, rev);

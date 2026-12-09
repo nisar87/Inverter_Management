@@ -49,6 +49,10 @@ object StatusJson {
     }
 
     /** The whole snapshot the host accepts: headline numbers plus the status. Never contains a key, credential or identifier of this phone. */
-    fun snapshot(s: Status, atMs: Long): JSONObject = JSONObject().put("atMs", atMs).put("pvW", s.pvWatt).put("loadW", s.loadW)
-        .put("battV", s.battVolt).put("battA", s.chgA - s.disA).put("status", toJson(s))
+    fun snapshot(s: Status, atMs: Long, breaker: JSONObject? = null): JSONObject = JSONObject().put("atMs", atMs).put("pvW", s.pvWatt).put("loadW", s.loadW)
+        .put("battV", s.battVolt).put("battA", s.chgA - s.disA).put("status", toJson(s)).apply { breaker?.let { put("breaker", it) } }
+
+    /** What the master's own breaker reading says, for phones that cannot reach the breaker. [closed] null = unknown. */
+    fun breakerJson(closed: Boolean?, fresh: Boolean, readAtMs: Long, watts: Double? = null): JSONObject = JSONObject().put("fresh", fresh).put("readAtMs", readAtMs)
+        .apply { closed?.let { put("closed", it) }; watts?.let { put("watts", it) } }
 }
