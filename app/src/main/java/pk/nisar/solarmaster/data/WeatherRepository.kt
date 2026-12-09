@@ -11,7 +11,7 @@ import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
-data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null)
+data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null, val demand: DemandDayForecast? = null, val demandComparison: SolarDemandComparison? = null)
 
 object WeatherRepository {
     val state = MutableStateFlow(WeatherSnapshot())
@@ -151,7 +151,14 @@ object WeatherRepository {
             val accuracy = if (MeterAccounting.date(completedAt)==today) runCatching {
                 ForecastAuditRepository.update(s,predictions,points,fetched,completedAt)
             }.getOrNull() else null
-            if (site() != s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature,accuracy)
+            if (site() != s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed") else {
+                val hourlyRows=if(forecast.isBlank()) emptyList() else hours(forecast)
+                val demand=runCatching { DailyDemandRepository.forecast(s,now) }.getOrNull()
+                val comparison=if(demand!=null && WeatherPolicy.fresh(fetched,now)) predictions.firstOrNull { it.date==demand.date }
+                    ?.let { SolarDayPlanning.plan(it,hourlyRows) }?.let { DailyDemandPlanning.compare(demand,it) } else null
+                if(site()!=s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed")
+                else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison)
+            }
         } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
     }
 }
