@@ -8,7 +8,7 @@ Read [PRODUCT_QUALITY_HANDOVER.md](PRODUCT_QUALITY_HANDOVER.md) before writing c
 |---|---|---|---|
 | Q0 baseline and CI | U03/R01 | In progress | 13 inherited device tests passed; 19 PNGs inspected (17 unique), artifact hash verified. New branch-only reproduction pending. See [baseline review](product-quality/BASELINE_REVIEW.md). |
 | Q1 premium UI and accessibility | U01/U02/U03 | Implementation in progress | Responsive evidence rows, accessible selected tabs and large-text Home layout added; four new device tests pending execution. |
-| Q2 IESCO financial intelligence | M03/M04 | Not started | Verified effective tariff sources, pure finance tests, read-only card |
+| Q2 IESCO financial intelligence | M03/M04 | Implementation in progress | Primary IESCO/SRO sources documented; versioned pure base-charge scenario engine and nine JVM cases added. Actual bill projection and UI not enabled. |
 | Q3 resource profiling and optimization | U03/R01 | Not started | Measured comparable Android runs; real-phone battery measurements separate |
 | Q4 QA and handback | R01 | Not started | Freeze SHA, exact evidence, integration requests and unresolved gates |
 
@@ -36,3 +36,11 @@ See [baseline review](product-quality/BASELINE_REVIEW.md) for exact inherited SH
 - HomeDashboardCards.kt: responsive large-text static reading list when the available width cannot support two readable columns. Normal two-by-two energy diagram retained; static vs moving path description follows the actual motion state. No data/gate/model/intent/handler changes. Unknown remains unknown; true 0 W remains a reading.
 - AdaptiveQualityUiTest (four cases): compact 320 dp/2x evidence layout and click; wide normal text side-by-side; night/partial Home true zero vs missing, battery navigation and reading details at 2x; 360 dp/1.5x selected scrollable tabs. Six actual emulator captures planned. Existing 13 test cases and assertions untouched. New suite explicitly executed and capture count checked by quality workflow; separate runner directories prevent mixed suite artifacts. All device/build checks for this increment pending; not TalkBack verification. Existing baseline duplicate screenshot framing remains an open item.
 - Next: verify CI, inspect screenshots, extend refinements to finance/history and remaining cards, research official tariff schedules. No performance numbers claimed.
+
+### Q2 increment 1 — official tariff source and bounded base-charge model
+
+- Q1 commit 0bf7dbe887e06021047ab49ec0f4b7114943e9b5 scope run 48216758918 passed; APK 48216759019 running and device 48216758892 pending when checked. Q0 APK 48216410363 had passed server/unit steps; debug/lint/release still pending. Q0 device 48216410499 compiled both APKs and entered emulator step; tests not yet confirmed.
+- Added [IESCO_TARIFF_EVIDENCE.md](product-quality/IESCO_TARIFF_EVIDENCE.md) with official links, notification/effective date, bounded CY2026 support, known rates/slab rules, incomplete eligibility/rounding/levy evidence and explicit assumptions. PDF screenshot tool could not render official files; official IESCO HTML rates and notification text agree. No private records.
+- Added core/finance/DomesticTariffEngine.kt: immutable-by-use catalog, schedule overlap validation, regular reading-window gate, explicit conditional A-1(a) class and supply assumptions, exact decimal energy/fixed/minimum calculations, bounded usage, unknown fixed charges/unsupported cases, mandatory unmodelled-component list. No class inference or whole-house allocation; no all-in payable quote or UI connection yet.
+- Added nine JVM regression cases in finance/DomesticTariffEngineTest.kt: 169/170/199/200/201, lifeline/previous-slab/whole-band, zero, missing sanctioned load, decimal and overflow bounds, invalid connection, unsupported/abnormal/cross-version dates, catalog overlap/gaps. New tests await actual execution; no green result claimed.
+- Next: verify Q0/Q1 and finance CI; improve evidence history, qualification/range contracts and read-only UI. Do not bypass current authority or schema/host ownership for actual projections.
