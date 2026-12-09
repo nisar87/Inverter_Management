@@ -11,7 +11,7 @@ import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
-data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null, val demand: DemandDayForecast? = null, val demandComparison: SolarDemandComparison? = null, val gridForecast: GridForecastSnapshot? = null)
+data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null, val demand: DemandDayForecast? = null, val demandComparison: SolarDemandComparison? = null, val gridForecast: GridForecastSnapshot? = null, val todayWeather: WeatherDay? = null)
 
 object WeatherRepository {
     val state = MutableStateFlow(WeatherSnapshot())
@@ -179,7 +179,9 @@ object WeatherRepository {
             publishArchive(s,archiveAt,archive,archiveRows)
             val historical = archiveRows.filter { it.date in trainingStart(today)..today.minusDays(1) }
             val model = SolarForecast.calibrate(harvest,historical,s.panelKw,today)
-            val predictions = if (forecast.isBlank()) emptyList() else days(forecast).filter { it.date in today.plusDays(1)..today.plusDays(6) }
+            val forecastDays=if(forecast.isBlank())emptyList() else days(forecast)
+            val todayWeather=forecastDays.firstOrNull{it.date==today}
+            val predictions = forecastDays.filter { it.date in today.plusDays(1)..today.plusDays(6) }
                 .map { SolarForecast.predict(it,s.panelKw,model,today) }
             val completedAt = System.currentTimeMillis()
             val accuracy = if (MeterAccounting.date(completedAt)==today) runCatching {
@@ -195,7 +197,7 @@ object WeatherRepository {
                     val grid=runCatching { GridForecastRepository.forecast(s,now,historical,
                         if(WeatherPolicy.fresh(fetched,now)) predictions.map { it.weather } else emptyList()) }.getOrNull()
                     if(site()!=s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed")
-                    else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison,grid)
+                    else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison,grid,todayWeather)
                 }
             }
         } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }

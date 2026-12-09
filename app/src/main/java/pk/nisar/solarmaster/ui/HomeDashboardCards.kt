@@ -191,6 +191,7 @@ internal fun HomeOutlookCard(now:Long,onForecast:()->Unit,onBattery:()->Unit){
     val charge=battery.reserve?.takeIf{allowed && battery.profileKey==BatteryRepository.profileKey(profile) &&
         now/60_000L-it.minute in 0..2 && it.uncertaintyPct in 0.0..30.0}
     val assessment=plan?.assessment
+    val sunset=if(plan!=null) SunsetReadinessRepository.current(battery.sunset,profile,battery.anchor,charge,now) else null
     val rows= listOf(
         HomePlanningRow("Tomorrow · solar",
             prediction?.let{(it.harvestKwh ?: it.referenceKwh)?.let{v->"${v.f1()} kWh"}} ?: "Not available",
@@ -209,10 +210,14 @@ internal fun HomeOutlookCard(now:Long,onForecast:()->Unit,onBattery:()->Unit){
         HomePlanningRow("Nighttime battery plan",when{
             assessment?.outcome==BackupFeasibility.FULL_BANK_SHORTFALL->"Backup likely needed"
             charge==null->"Charge not established"
-            assessment?.outcome==BackupFeasibility.CURRENT_CHARGE_SHORTFALL->"May need grid backup"
-            assessment?.outcome==BackupFeasibility.POSSIBLY_COVERED->"Within planning range"
+            sunset?.feasibility==SunsetFeasibility.SCENARIO_SHORTFALL->"Sunset scenario shortfall"
+            sunset?.feasibility==SunsetFeasibility.WITHIN_SCENARIOS->"Within sunset scenarios"
+            sunset!=null->"Sunset readiness uncertain"
+            assessment?.outcome==BackupFeasibility.CURRENT_CHARGE_SHORTFALL->"Present charge may fall short"
+            assessment?.outcome==BackupFeasibility.POSSIBLY_COVERED->"Present charge within scenarios"
             else->"Readiness uncertain"
-        },plan?.demand?.let{"Typical inverter demand ${it.typicalKwh.f1()} kWh · advisory only"}
+        },sunset?.let{"Sunset charge scenario ${it.lowPct.f0()}–${it.highPct.f0()}% · advisory only"}
+            ?:plan?.demand?.let{"Typical inverter demand ${it.typicalKwh.f1()} kWh · advisory only"}
             ?:if(!allowed)"Awaiting the master" else "Review measured charge and learned nighttime demand",C.batt)
     )
     HomePlanningPanel(rows,onForecast,onBattery)

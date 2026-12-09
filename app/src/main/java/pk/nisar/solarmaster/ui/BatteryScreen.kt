@@ -110,7 +110,8 @@ fun BatteryScreen() {
             Text("Actual backup depends on load, temperature, battery condition and inverter cut-off. Not a promised outage duration.",color=C.dim,fontSize=T.cap)
         }
         val night = state.nightPlan?.takeIf { relevant && NightPlanningRepository.isCurrent(it, p, now) }
-        if (!Demo.on) NightPlanCard(night, p.reservePct, r != null)
+        val sunset=state.sunset?.takeIf{relevant}?.let{pk.nisar.solarmaster.data.SunsetReadinessRepository.current(it,p,anchor,r,now)}
+        if (!Demo.on) NightPlanCard(night, p.reservePct, r != null, sunset)
         if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
             val cycles = state.cycleReview?.takeIf { relevant && pk.nisar.solarmaster.data.BatteryCycleRepository.current(it,now) }
             BatteryCycleCard(cycles?.evidence)
@@ -186,7 +187,7 @@ fun BatterySummary(onOpen: ()->Unit) {
 
 /** Simple headline first. Scenario assumptions and data quality are available on demand. */
 @Composable
-private fun NightPlanCard(plan: NightPlan?, reservePct: Double, currentChargeFresh: Boolean) {
+private fun NightPlanCard(plan: NightPlan?, reservePct: Double, currentChargeFresh: Boolean, sunset: SunsetReadiness? = null) {
     var details by remember { mutableStateOf(false) }
     GCard(Modifier.fillMaxWidth().padding(bottom=10.dp)) {
         Text("Nighttime energy plan",color=C.text,fontWeight=FontWeight.SemiBold)
@@ -220,9 +221,32 @@ private fun NightPlanCard(plan: NightPlan?, reservePct: Double, currentChargeFre
             if (currentChargeFresh && lo != null && hi != null) {
                 RowItem("At present charge","${lo.f1()}–${hi.f1()} kWh","Not a prediction of charge at sunset")
             }
+            RowItem("Typical charge needed at night start","${a.typicalRequiredPct.f0()}%",
+                "Under the stated capacity/efficiency scenarios; may exceed 100%")
+            if(sunset!=null){
+                HorizontalDivider(Modifier.padding(vertical=6.dp))
+                Text("Sunset charge outlook",color=C.text,fontWeight=FontWeight.SemiBold)
+                Text("${sunset.lowPct.f0()}–${sunset.highPct.f0()}%",color=C.batt,fontSize=24.sp,fontWeight=FontWeight.Bold)
+                Text("Typical scenario ${sunset.typicalPct.f0()}% · ${sunset.analogs.size} comparable historical afternoons",color=C.dim,fontSize=T.cap)
+                Text(when(sunset.feasibility){
+                    SunsetFeasibility.SCENARIO_SHORTFALL->"Compared scenarios fall short of nighttime demand"
+                    SunsetFeasibility.WITHIN_SCENARIOS->"Within modeled nighttime demand range"
+                    SunsetFeasibility.UNCERTAIN->"Sunset readiness remains uncertain"
+                },color=if(sunset.feasibility==SunsetFeasibility.WITHIN_SCENARIOS) C.text else C.warn,fontSize=T.cap)
+            } else if (d.fromMinute>System.currentTimeMillis()/60_000L)
+                Text("Sunset outlook requires fresh anchored charge, forecast and comparable historical current paths.",color=C.dim,fontSize=T.cap)
             Text("Learned from ${d.nights} nights · advisory only",color=C.dim,fontSize=T.cap)
             TextButton(onClick={details=!details}) { Text(if(details) "Hide planning details" else "Planning details") }
             if(details) {
+                sunset?.let{outlook->
+                    RowItem("Sunset scenario generated",stamp(outlook.basedOnMinute),"Target ${stamp(outlook.sunsetMinute)}")
+                    RowItem("Charge required scenarios","${outlook.minimumRequiredPct.f0()}–${outlook.highRequiredPct.f0()}%")
+                    outlook.analogs.forEach{analog->
+                        RowItem(analog.date.toString(),"${analog.typicalPct.f0()}% modeled",
+                            "${analog.chargeAh.f1()} Ah charge / ${analog.dischargeAh.f1()} Ah discharge observed")
+                    }
+                    Text("Scenario replays historical net current paths from the current estimated charge. Similar weather and initial readings do not prove equal loads, charging source, state of charge or future behavior. Uses existing capacity and charging-loss assumptions, not measured efficiency. No controller input.",color=C.dim,fontSize=T.cap)
+                }
                 RowItem("Typical nighttime load",plan.typicalNightW?.let { "${it.f0()} W" } ?: "Unknown")
                 RowItem("Lowest accepted coverage",plan.lowestCoveragePct?.let { "${it.f1()}%" } ?: "Unknown")
                 RowItem("Sparse-slot fallback","${d.fallbackMinutes} min")
