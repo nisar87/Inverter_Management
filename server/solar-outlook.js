@@ -27,17 +27,28 @@ function validOutlook(o){
 function copy(o){return JSON.parse(JSON.stringify(o));}
 class SolarOutlook{
   constructor({isController,now=Date.now,mono=monoNow}){
-    Object.assign(this,{isController,now,mono});this.current=null;this.lastMono=null;
+    Object.assign(this,{isController,now,mono});this.current=null;this.lastMono=null;this.lastPublication=null;
   }
   publish(by,p){
-    if(!exact(p,['generation','outlook'])||!int(p.generation,1,Number.MAX_SAFE_INTEGER)||
-       (p.outlook!==null&&!validOutlook(p.outlook)))return {ok:false,reason:'invalid'};
+    if(!exact(p,['generation','issuedAt','outlook'])||!int(p.generation,1,Number.MAX_SAFE_INTEGER)||!timestamp(p.issuedAt)||
+       (p.outlook!==null&&(!validOutlook(p.outlook)||p.outlook.issuedAt!==p.issuedAt)))return {ok:false,reason:'invalid'};
     if(!this.isController(by,p.generation))return {ok:false,reason:'not_controller'};
     const now=this.now(),m=this.mono();
     if(!timestamp(now)||!int(m,0,Number.MAX_SAFE_INTEGER)||
         (this.lastMono!==null&&m<this.lastMono)){this.current=null;return {ok:false,reason:'invalid_clock'};}
     this.lastMono=m;
-    if(p.outlook===null){this.current=null;return {ok:true};}
+    if(p.issuedAt>now||now-p.issuedAt>HOLD)return {ok:false,reason:'outlook_expired'};
+    const last=this.lastPublication;
+    if(last&&last.by===by&&last.generation===p.generation){
+      if(p.issuedAt<last.issuedAt)return {ok:false,reason:'outlook_older'};
+      if(p.issuedAt===last.issuedAt){
+        return JSON.stringify(p.outlook)===last.content?{ok:true}:{ok:false,reason:'outlook_conflict'};
+      }
+    }
+    if(p.outlook===null){
+      this.lastPublication={by,generation:p.generation,issuedAt:p.issuedAt,content:'null'};
+      this.current=null;return {ok:true};
+    }
     const o=p.outlook;
     // No future or expired data; forecasts issued on another local day cannot
     // become tomorrow's forecast merely by re-publication.
@@ -47,6 +58,7 @@ class SolarOutlook{
     if(previous&&previous.by===by&&previous.generation===p.generation&&
        (o.weatherAt<previous.outlook.weatherAt||o.issuedAt<previous.outlook.issuedAt))
        return {ok:false,reason:'outlook_older'};
+    this.lastPublication={by,generation:p.generation,issuedAt:p.issuedAt,content:JSON.stringify(o)};
     this.current={by,generation:p.generation,outlook:copy(o),receivedAt:now,receivedMono:m};
     return {ok:true};
   }

@@ -17,7 +17,7 @@ function fixture(){
   const s=new SolarOutlook({now:()=>clock.wall,mono:()=>clock.mono,
     isController:(id,g)=>healthy&&id===owner&&g===generation});
   return {s,clock,transfer(){generation++;owner=B;},unhealthy(){healthy=false;},
-    put(o,id=A,g=generation){return s.publish(id,{generation:g,outlook:o});}};
+    put(o,id=A,g=generation){return s.publish(id,{generation:g,issuedAt:o?.issuedAt??clock.wall,outlook:o});}};
 }
 test('only current healthy master publishes; exact six days, no control fields or learned claims',()=>{
   const f=fixture(),o=sample();
@@ -37,8 +37,10 @@ test('expiry, rollback, withdrawal and authority transfer cannot revive the old 
   f.clock.wall+=119999;f.clock.mono+=119999;assert.ok(f.s.read().snapshot);
   f.clock.mono++;assert.equal(f.s.read().snapshot,null);
   assert.ok(f.put(sample(f.clock.wall)).ok);f.clock.wall--;assert.equal(f.s.read().snapshot,null);
-  assert.ok(f.put(sample(f.clock.wall)).ok);assert.ok(f.put(null).ok);assert.equal(f.s.read().snapshot,null);
-  assert.ok(f.put(sample(f.clock.wall)).ok);f.transfer();assert.equal(f.s.read().snapshot,null);
+  f.clock.wall+=2;
+  assert.ok(f.put(sample(f.clock.wall)).ok);f.clock.wall++;assert.ok(f.put(null).ok);assert.equal(f.s.read().snapshot,null);
+  assert.equal(f.put(sample(f.clock.wall-1)).reason,'outlook_older');
+  f.clock.wall++;assert.ok(f.put(sample(f.clock.wall)).ok);f.transfer();assert.equal(f.s.read().snapshot,null);
   assert.equal(f.put(sample(f.clock.wall),A,1).reason,'not_controller');
   assert.ok(f.put(sample(f.clock.wall),B,2).ok);
 });
@@ -64,7 +66,7 @@ test('real HTTP viewer receives master outlook but cannot publish or withdraw it
     return {code:r.status,body:await r.json()};
   }
   assert.equal((await call(null)).code,401);
-  const p={generation:a.generation,outlook:sample()};
+  const p={generation:a.generation,issuedAt:T,outlook:sample()};
   assert.equal((await call(v.token,p)).code,403);
   assert.equal((await call(m.token,p)).code,200);
   assert.deepEqual((await call(v.token)).body.snapshot.outlook,p.outlook);

@@ -128,6 +128,21 @@ class RealServerTest {
     private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen, { gen() != null })
     private fun code() = owner("/api/authority/pair", JSONObject()).getString("code")
 
+    @Test fun viewerReadsMasterSolarReferenceAndTransferWithdrawsIt(){
+        val (master,second,gen)=twoPhones()
+        val now=System.currentTimeMillis()-1000
+        val outlook=SharedSolarOutlook(now,now-1000,WeatherPolicy.dates(MeterAccounting.date(now)).map{
+            SharedSolarDay(it,4.2,8.0,22.0,null,7.0,6.0,0)
+        })
+        assertFalse(second.link.publishSolarOutlook(gen,now,outlook).ok)
+        assertTrue(master.link.publishSolarOutlook(gen,now,outlook).ok)
+        assertEquals(outlook,second.link.solarOutlook().value!!.snapshot!!.outlook)
+        val nonce=master.link.beginTransfer(second.id).value!!
+        assertTrue(second.link.acceptTransfer(nonce).ok)
+        assertNull(second.link.solarOutlook().value!!.snapshot)
+        assertFalse(master.link.publishSolarOutlook(gen,now,outlook).ok)
+    }
+
     @Test fun minuteHistorySurvivesServerRestartAndIsReadableWithoutVendorKeys(){
         val (master,second,gen)=twoPhones()
         val initial=second.link.minuteHistory(null).value!!

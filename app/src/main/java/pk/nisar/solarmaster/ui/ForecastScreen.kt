@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.WeatherRepository
+import pk.nisar.solarmaster.data.DeviceLinkRepository
+import pk.nisar.solarmaster.data.SharedSolarRepository
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -27,6 +29,13 @@ private fun temp(v: Double?) = v?.takeIf { it in -80.0..65.0 }?.let { "${it.f0()
 
 @Composable
 fun ForecastScreen() {
+    val linked by DeviceLinkRepository.state.collectAsState()
+    val revision by Store.version.collectAsState()
+    val readOnly=remember(linked,revision){DeviceLinkRepository.member && linked.status?.youAreController!=true}
+    if(readOnly && !Demo.on){
+        SharedSolarScreen()
+        return
+    }
     val scope = rememberCoroutineScope()
     val version by Store.version.collectAsState()
     val site = remember(version) { WeatherRepository.site() }
@@ -132,6 +141,20 @@ fun ForecastScreen() {
 
 @Composable
 fun ForecastSummary(onOpen: () -> Unit) {
+    val linked by DeviceLinkRepository.state.collectAsState()
+    val revision by Store.version.collectAsState()
+    val readOnly=remember(linked,revision){DeviceLinkRepository.member && linked.status?.youAreController!=true}
+    if(readOnly && !Demo.on){
+        val shared=sharedSolarNow()
+        val next=shared?.days?.firstOrNull()
+        Section("Solar outlook")
+        GCard(Modifier.fillMaxWidth(),onClick=onOpen){
+            Text("Tomorrow",color=C.dim,fontSize=T.cap)
+            Text(next?.referenceKwh?.let{energy(it)} ?: "Awaiting master forecast",color=C.solar,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
+            Text("Master's uncalibrated reference · advisory",color=C.dim,fontSize=T.cap)
+        }
+        return
+    }
     val state by WeatherRepository.state.collectAsState()
     val v by Store.version.collectAsState()
     val site=remember(v){WeatherRepository.site()}
@@ -144,5 +167,43 @@ fun ForecastSummary(onOpen: () -> Unit) {
         Text("Tomorrow",color=C.dim,fontSize=T.cap)
         Text(if(p==null) "Open solar forecast" else energy(p.harvestKwh ?: p.referenceKwh),color=C.solar,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
         Text(if(p==null) "Confirm your site or refresh" else (if(p.harvestKwh==null) "Reference estimate · learning" else "Expected harvest") + " · " + temp(p.weather.maxC) + if(WeatherPolicy.fresh(state.fetchedAt,now)) "" else " · cached",color=C.dim,fontSize=T.cap)
+    }
+}
+
+
+/** Viewer presentation only; the quality thread owns final card refinement. */
+@Composable private fun sharedSolarNow():SharedSolarOutlook?{
+    val received by SharedSolarRepository.state.collectAsState()
+    val link by DeviceLinkRepository.state.collectAsState()
+    var tick by remember{mutableLongStateOf(0)}
+    LaunchedEffect(Unit){while(true){tick++;delay(15_000)}}
+    return remember(received,link,tick){SharedSolarRepository.current(received)}
+}
+@Composable private fun SharedSolarScreen(){
+    val outlook=sharedSolarNow()
+    Screen("Forecast","Shared by your master phone"){
+        Text("Reference yield · weather-based planning, not measured or learned harvest.",color=C.dim,fontSize=T.cap)
+        if(outlook==null){
+            GCard(Modifier.fillMaxWidth()){
+                Text("Awaiting a current master forecast",color=C.warn,fontWeight=FontWeight.SemiBold)
+                Text("No weather requests or site setup are needed on this phone.",color=C.dim,fontSize=T.cap)
+            }
+        }else{
+            val stamp=java.time.Instant.ofEpochMilli(outlook.weatherAt).atZone(MeterAccounting.zone)
+                .format(DateTimeFormatter.ofPattern("d MMM HH:mm",Locale.ENGLISH))
+            Text("Weather updated $stamp",color=C.dim,fontSize=T.cap)
+            outlook.days.forEachIndexed{i,d->
+                GCard(Modifier.fillMaxWidth().padding(bottom=8.dp)){
+                    Text((if(i==0)"Tomorrow · " else "")+d.date.format(dateFmt),color=C.text,fontWeight=FontWeight.SemiBold)
+                    Text(WeatherPolicy.condition(d.code),color=C.dim)
+                    Text(energy(d.referenceKwh),color=C.solar,fontSize=25.sp,fontWeight=FontWeight.Bold)
+                    RowItem("Outdoor temperature","${temp(d.minC)} / ${temp(d.maxC)}")
+                    RowItem("Rain",d.rainMm?.let{"${it.f1()} mm"} ?: "Unknown")
+                    RowItem("Wind",d.windKmh?.let{"${it.f0()} km/h"} ?: "Unknown")
+                    RowItem("Sunshine",d.sunshineHours?.let{"${it.f1()} h"} ?: "Unknown")
+                }
+            }
+            Text("Check actual output and reserve before using appliances. This outlook cannot control equipment.",color=C.dim,fontSize=T.cap)
+        }
     }
 }

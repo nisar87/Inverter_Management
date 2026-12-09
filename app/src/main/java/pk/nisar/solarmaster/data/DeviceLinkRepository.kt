@@ -540,7 +540,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() })
+        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
     }
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */

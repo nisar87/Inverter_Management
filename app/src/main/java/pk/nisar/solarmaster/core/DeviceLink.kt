@@ -167,6 +167,17 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
 
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
     /** Bounded private minute history, independent of the shared event cursor. */
+    fun solarOutlook():LinkResult<SharedSolarRead> =
+        call("GET","/api/device/product/solar",null){SharedSolarCodec.read(it)}
+    fun publishSolarOutlook(generation:Long,issuedAt:Long,outlook:SharedSolarOutlook?):LinkResult<Boolean>{
+        val body=runCatching{
+            require(generation>0 && issuedAt>0 && (outlook==null || outlook.issuedAt==issuedAt))
+            JSONObject().put("generation",generation).put("issuedAt",issuedAt)
+                .put("outlook",outlook?.let(SharedSolarCodec::encode) ?:JSONObject.NULL)
+        }.getOrNull() ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/product/solar",body){(it.get("ok")==true).takeIf{ok->ok}}
+    }
+
     fun minuteHistory(streamId:String?,after:Long=0,limit:Int=SharedMinuteCodec.MAX_PAGE):LinkResult<SharedMinutePage>{
         if(after<0 || limit !in 1..SharedMinuteCodec.MAX_PAGE ||
             (streamId==null && after!=0L) || (streamId!=null && !SharedMinuteCodec.streamValid(streamId)))
