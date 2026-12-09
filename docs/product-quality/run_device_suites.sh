@@ -45,13 +45,14 @@ run_suite home HomeDashboardUiTest 4 7
 run_suite evidence ProductEvidenceUiTest 5 6
 run_suite adaptive quality.AdaptiveQualityUiTest 4 6
 run_suite finance quality.BillFinanceUiTest 3 4
+run_suite extended quality.EvidenceAndPhotoUiTest 5 5
 # Full regression still runs if a focused suite fails. No positive-count loophole.
 adb shell am force-stop "$pkg" || true
 full=PASS
 if ! adb shell am instrument -w "$runner" > full-instrumentation.txt 2>&1; then full=FAIL; fi
 cat full-instrumentation.txt
-if ! grep -Eq '^OK \(41 tests\)' full-instrumentation.txt || grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' full-instrumentation.txt; then full=FAIL; fi
-printf 'full\t41\t-\t-\t%s\n' "$full" >> suite-results.tsv
+if ! grep -Eq '^OK \(46 tests\)' full-instrumentation.txt || grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' full-instrumentation.txt; then full=FAIL; fi
+printf 'full\t46\t-\t-\t%s\n' "$full" >> suite-results.tsv
 if [[ "$full" != PASS ]]; then failed=1; fi
 cat suite-results.tsv
 exit "$failed"

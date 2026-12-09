@@ -15,14 +15,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import pk.nisar.solarmaster.core.BillPhotoCrop
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.roundToInt
 
 @Composable
 internal fun BillPhotoReview(bitmap:Bitmap,crop:BillPhotoCrop,onCrop:(BillPhotoCrop)->Unit,
                             usePhoto:()->Unit,retake:()->Unit,cancel:()->Unit,enabled:Boolean) {
     var editing by remember{mutableStateOf(false)}
+    val preview=remember(bitmap){bitmap.asImageBitmap()}
     Text("Check that all corners and small meter digits are visible.",color=C.dim,fontSize=T.cap)
     Box(Modifier.fillMaxWidth().height(230.dp)) {
-        Image(bitmap.asImageBitmap(),contentDescription="Captured electricity bill preview",
+        Image(preview,contentDescription="Captured electricity bill preview",
             modifier=Modifier.matchParentSize(),contentScale=ContentScale.Fit)
         Canvas(Modifier.matchParentSize()) {
             val scale=minOf(size.width/bitmap.width,size.height/bitmap.height)
@@ -38,11 +43,19 @@ internal fun BillPhotoReview(bitmap:Bitmap,crop:BillPhotoCrop,onCrop:(BillPhotoC
             drawRect(Color(0xFF15975D),Offset(l,t),Size(r-l,b-t),style=Stroke(2.dp.toPx()))
         }
     }
-    TextButton(onClick={editing=!editing},enabled=enabled){Text(if(editing)"Hide crop controls" else "Crop edges (optional)")}
+    TextButton(onClick={editing=!editing},enabled=enabled,
+        modifier=Modifier.heightIn(min=48.dp).semantics { stateDescription=if(editing)"Expanded" else "Collapsed" }){
+        Text(if(editing)"Hide crop controls" else "Crop edges (optional)")
+    }
     if(editing) {
         @Composable fun Edge(label:String,value:Float,update:(Float)->Unit) {
-            Text(label,color=C.dim,fontSize=T.cap)
-            Slider(value,onValueChange=update,valueRange=0f..0.20f,enabled=enabled)
+            val percentage=(value*100).roundToInt()
+            RowItem(label,"$percentage% trimmed")
+            Slider(value,onValueChange=update,valueRange=0f..0.20f,enabled=enabled,
+                modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).semantics {
+                    contentDescription="$label crop edge"
+                    stateDescription="$percentage percent trimmed"
+                })
         }
         Edge("Left",crop.left){onCrop(crop.copy(left=it))}
         Edge("Top",crop.top){onCrop(crop.copy(top=it))}

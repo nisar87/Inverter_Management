@@ -8,6 +8,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.ui.quality.EvidenceDisclosure
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -16,7 +19,8 @@ import java.util.Locale
 internal fun BatteryCycleCard(review:BatteryCycleReview?) {
     var details by remember{mutableStateOf(false)}
     GCard(Modifier.fillMaxWidth().padding(bottom=10.dp)){
-        Text("Battery energy recovery",color=C.text,fontWeight=FontWeight.SemiBold)
+        Text("Battery energy recovery",color=C.text,fontSize=T.title,fontWeight=FontWeight.SemiBold,
+            modifier=Modifier.semantics { heading() })
         if(review==null){
             Text("Learning from independently verified full-charge references. No additional calibration routine is required.",color=C.dim,fontSize=T.cap)
             return@GCard
@@ -25,12 +29,16 @@ internal fun BatteryCycleCard(review:BatteryCycleReview?) {
         if(ratio!=null){
             Text("${(ratio*100).f0()}%",color=C.batt,fontSize=25.sp,fontWeight=FontWeight.Bold)
             Text("Typical apparent DC energy recovery · ${review.cycles.size} comparable cycles",color=C.dim,fontSize=T.cap)
+            val low=review.minimumRatio
+            val high=review.maximumRatio
+            if(low!=null && high!=null) Text("Recorded recovery range: ${(low*100).f0()}–${(high*100).f0()}%",
+                color=C.text,fontSize=T.cap)
         }else if(review.inconsistentCycles>0){
             Text("Measurements need review",color=C.warn,fontWeight=FontWeight.SemiBold)
             Text("Some cycles recorded more discharge energy than charge energy. No efficiency aggregate is established.",color=C.dim,fontSize=T.cap)
         }else Text("${review.cycles.size} / 3 comparable cycles recorded",color=C.dim,fontSize=T.cap)
         Text("Observed inverter-side DC energy, not measured battery health, capacity or AC efficiency.",color=C.dim,fontSize=T.cap)
-        TextButton(onClick={details=!details}){Text(if(details)"Hide cycle evidence" else "Cycle evidence")}
+        EvidenceDisclosure(details,"Cycle evidence","Hide cycle evidence"){details=!details}
         if(details){
             RowItem("Full-charge references",review.references.toString(),"Last 14 days of matching configuration")
             RowItem("Excluded cycles",review.excluded.values.sum().toString())
@@ -42,7 +50,7 @@ internal fun BatteryCycleCard(review:BatteryCycleReview?) {
                     CycleExclusion.LOW_THROUGHPUT->"Insufficient energy throughput"
                 }+" · $n",color=C.dim,fontSize=T.cap)
             }
-            val fmt=DateTimeFormatter.ofPattern("d MMM HH:mm",Locale.ENGLISH)
+            val fmt=remember { DateTimeFormatter.ofPattern("d MMM HH:mm",Locale.ENGLISH) }
             fun time(m:Long)=Instant.ofEpochSecond(m*60).atZone(MeterAccounting.zone).format(fmt)
             review.cycles.asReversed().forEach{c->
                 HorizontalDivider(Modifier.padding(vertical=5.dp))

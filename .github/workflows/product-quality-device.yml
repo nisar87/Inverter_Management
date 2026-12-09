@@ -48,6 +48,7 @@ jobs:
             evidence-instrumentation.txt
             adaptive-instrumentation.txt
             finance-instrumentation.txt
+            extended-instrumentation.txt
             product-review/
 
   # A deliberate measurement run only; normal pushes retain full regression CI.
