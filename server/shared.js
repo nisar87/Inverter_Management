@@ -19,6 +19,7 @@ const AUTH_MS = 60_000;                         // an authorization that is not 
 const EXEC_MS = 5 * 60_000;                     // an execution with no result becomes uncertain, never "done"
 const PAGE = 200;
 const OP_TAIL_MAX = 60_000;                     // operation ids remembered past compaction
+const monoNow = () => Number(process.hrtime.bigint() / 1_000_000n);
 const GRANT_MS = 10_000;                        // an execution grant is good for seconds, then the phone must not touch the breaker
 const SAME_OBSERVATION_MS = 30 * 60_000;        // an unchanged counter is stored again after this long, so freshness stays provable
 const ms = (v) => Number.isSafeInteger(v) && v >= 1_000_000_000_000 && v <= 4_000_000_000_000;
@@ -120,8 +121,12 @@ class SharedLog {
    *          generation?: () => number, compactAt?: number}} o
    * `generation` returns the authority's current controller generation; authorizations bound to an older one are void.
    */
-  constructor({ file = null, now = Date.now, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
+  constructor({ file = null, now = Date.now, mono, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
     Object.assign(this, { file, now, isController, generation, intentGen, compactAt });
+    this.mono = mono || (now === Date.now ? monoNow : now);
+    // Never reconstructed from the journal: a reboot cannot authorize an old write.
+    // Grid requests are exclusive; at most one live dispatch permission is needed.
+    this.dispatchGrant = null;
     this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
@@ -295,12 +300,50 @@ class SharedLog {
       return { ok: false, reason: 'expected_rev_required' };
     }
     if (expectedRev !== null && expectedRev !== (this.colRev[col] || 0)) return { ok: false, reason: 'conflict', currentRev: this.colRev[col] || 0 };
+    const issueMono = type === 'request.execute' ? this.mono() : null;
     const out = this._write(type, deviceId, opId, payload, fp, gen, ig);
     if (out.ok && this.events.length >= this.compactAt) this.compact();
     // The one and only authority to move the breaker: issued with the first accepted execute, bound to this request, this controller
     // generation and this instruction, valid for seconds. A repeat of the same call never receives it again.
-    if (out.ok && type === 'request.execute') out.grant = { id: `${payload.requestId}-g${out.rev}`, requestId: payload.requestId, controllerGeneration: gen, intentGen: ig, validMs: GRANT_MS };
+    if (out.ok && type === 'request.execute') {
+      const elapsed = this.mono() - issueMono;
+      if (Number.isSafeInteger(elapsed) && elapsed >= 0 && elapsed < GRANT_MS) {
+        out.grant = { id: `${payload.requestId}-g${out.rev}`, requestId: payload.requestId, controllerGeneration: gen, intentGen: ig, validMs: GRANT_MS - elapsed };
+        this.dispatchGrant = { ...out.grant, deviceId, issuedAt: issueMono };
+      } else this.dispatchGrant = null;
+    }
     return out;
+  }
+
+  /** Last server-side fence for a fake/commissioned actuator's actual dispatch.
+   * Consumed once, only on current identity, exact request/target and both
+   * generations. Restart/expiry never re-create it. This is deliberately NOT
+   * a claim of atomicity with the physical device: another authority change
+   * can still occur after this response. A hardware fence remains mandatory.
+   */
+  consumeDispatch(deviceId, p) {
+    const g = this._guard(); if (g) return { allowed: false, reason: g.reason };
+    if (!only(p, ['requestId', 'grantId', 'generation', 'intentGen', 'value']) ||
+        !ID.test(p.requestId || '') || !ID.test(p.grantId || '') ||
+        !Number.isSafeInteger(p.generation) || !Number.isSafeInteger(p.intentGen) ||
+        !['ON', 'OFF'].includes(p.value))
+      return { allowed: false, reason: 'invalid' };
+    if (!this.isController(deviceId, p.generation) || p.generation !== this.generation())
+      return { allowed: false, reason: 'not_controller' };
+    const d = this.dispatchGrant, r = this.requests.get(p.requestId);
+    if (!d || d.id !== p.grantId || d.requestId !== p.requestId || d.deviceId !== deviceId ||
+        d.controllerGeneration !== p.generation || d.intentGen !== p.intentGen ||
+        !r || r.state !== 'EXECUTING' || r.kind !== 'grid' || r.target !== 'grid' ||
+        r.grantId !== d.id || r.value !== p.value || r.gen !== p.generation || r.ig !== p.intentGen)
+      return { allowed: false, reason: 'not_live' };
+    if (this.intentGen() !== p.intentGen) { this.dispatchGrant = null; return { allowed: false, reason: 'instruction_changed' }; }
+    const age = this.mono() - d.issuedAt;
+    if (!Number.isSafeInteger(age) || age < 0 || age >= GRANT_MS) {
+      this.dispatchGrant = null; return { allowed: false, reason: 'grant_expired' };
+    }
+    // Consume BEFORE sending the response; lost response is never a retry permit.
+    this.dispatchGrant = null;
+    return { allowed: true };
   }
 
   _requestStep(type, p, deviceId, generation) {

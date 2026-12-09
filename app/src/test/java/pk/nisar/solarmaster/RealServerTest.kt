@@ -370,6 +370,55 @@ class RealServerTest {
         assertNotEquals(rq, rq2)
     }
 
+    @Test fun remoteInstructionChangeAfterReadBeforeDispatchRefusesTheFakeWrite(){
+        val (master,second,gen)=twoPhones()
+        val rq=GridRequests.submit(second.link,true).value!!
+        var changed=false
+        val breaker=FakeBreaker(closed=false,onRead={
+            if(!changed){
+                changed=true
+                val current=second.link.status().value!!
+                assertTrue(second.link.submitIntent("KEEP_OFF",current.intentGen,"late-intent-01").ok)
+            }
+        })
+        val out=RequestExecutor(master.link,breaker,{gen},{null}).process()
+        assertTrue(changed);assertEquals(0,breaker.sends);assertEquals(1,breaker.fenceRefused)
+        assertNotEquals("CONFIRMED",out.single().result)
+        assertTrue(second.link.sharedState(0).value!!.events.none{
+            it.type=="grid.switch" && it.payload.optString("requestId")==rq && it.payload.optString("result")=="CONFIRMED"
+        })
+    }
+
+    @Test fun realRemoteTransferAfterReadBeforeDispatchRefusesTheFakeWrite(){
+        val (master,second,gen)=twoPhones()
+        GridRequests.submit(second.link,true)
+        var moved=false
+        val breaker=FakeBreaker(closed=false,onRead={
+            if(!moved){
+                moved=true
+                val nonce=master.link.beginTransfer(second.id).value!!
+                assertTrue(second.link.acceptTransfer(nonce).ok)
+            }
+        })
+        // Deliberately keep the old local generation cached throughout.
+        val out=RequestExecutor(master.link,breaker,{gen},{null}).process()
+        assertTrue(moved);assertEquals(0,breaker.sends);assertEquals(1,breaker.fenceRefused)
+        assertNotEquals("CONFIRMED",out.single().result)
+        assertTrue(second.link.sharedState(0).value!!.requests.any{it.state=="UNCONFIRMED"})
+    }
+
+    @Test fun lastServerFenceIsSingleUseAndAViewerCannotConsumeIt(){
+        val (master,second,gen)=twoPhones()
+        val rq=GridRequests.submit(second.link,true).value!!
+        assertTrue(master.link.sharedEvent("request.authorize",JSONObject().put("requestId",rq),"auth-$rq",gen).ok)
+        val j=master.link.sharedEventRaw("request.execute",JSONObject().put("requestId",rq),"exec-$rq",gen).value!!.getJSONObject("grant")
+        val g=ExecutionGrant(j.getString("id"),rq,gen,j.getLong("intentGen"),j.getLong("validMs"))
+        assertFalse(second.link.consumeDispatch(g,"ON").ok)
+        assertFalse(master.link.consumeDispatch(g,"OFF").ok)
+        assertTrue(master.link.consumeDispatch(g,"ON").ok)
+        assertFalse(master.link.consumeDispatch(g,"ON").ok)
+    }
+
     @Test fun theActuatorWritesNothingWhenItsOwnFenceCheckFails() {
         val b = FakeBreaker(closed = false)
         assertFalse(b.switchTo(true, DispatchFence { false }))

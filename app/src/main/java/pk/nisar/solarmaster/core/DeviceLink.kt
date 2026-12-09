@@ -144,6 +144,14 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST", "/api/device/shared/event", b, parseAlways = true) { j -> if (j.optBoolean("ok", false)) j else null }
     }
 
+    /** Single-use last server dispatch fence. No retry when the reply is lost. */
+    fun consumeDispatch(grant:ExecutionGrant,value:String):LinkResult<Boolean> =
+        call("POST","/api/device/shared/dispatch",JSONObject().put("requestId",grant.requestId)
+            .put("grantId",grant.id).put("generation",grant.controllerGeneration)
+            .put("intentGen",grant.intentGen).put("value",value)){
+            it.getBoolean("allowed").takeIf{ok->ok}
+        }
+
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
     fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =
         call("GET", "/api/device/shared/state?since=$since" + (types?.let { "&types=" + it.joinToString(",") } ?: ""), null) { SharedParse.page(it) }

@@ -13,3 +13,9 @@ Pinned parent 700408ed5b37afd972ba0f88c0d5981317c74138. Dedicated branch chatgpt
 
 ## Next
 Verify exact CI and fix real failures. Add real HTTP lease route regression, monotonic cooldown persistence/expiry and bounded Tuya deadline/late-publication tests, then tackle remote execution grants and durable meter selection/strict telemetry.
+
+## Package A2 — conservative execute lifetime and single-use last server fence (ARCH-03)
+
+- Execution age on the phone starts before the execute request. Exact request, generation, target and bounded grant duration checked; malformed/late grant is never used. Server creates an additional in-memory monotonic dispatch permission with the original execute time, lost at process restart. A new authenticated dispatch endpoint checks current healthy authority, intent generation, executing request, exact target and grant, then consumes permission before answering; repeated or lost answers never authorize another send.
+- Final simulated actuator fence checks the server after readback; local process serializes recovery versus new execution. Unknown outcomes after attempted dispatch or previously used ledger are retained as unconfirmed rather than asserted as not sent. Production NoActuator remains unchanged. A remote operation after the final server response can still race a hardware write, so this is NOT a complete physical fence or release approval; hardware-side enforcement or isolated commissioning remains required.
+- Four new Node cases and three real-Node JVM cases, including actual remote intent change and transfer after readback with deliberately stale local generation. The original simulated fence and duplicate tests remain. Package A1 server suite passed run 48216876632; Android compilation and instrumentation pending when this checkpoint was made. Fixed explicit sync lambda labels to discard a changed identity before the next network exchange. CI pending for A2.

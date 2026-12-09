@@ -252,16 +252,16 @@ object DeviceLinkRepository {
      * Called from the heartbeat loop and the Phones screen. IO only; never throws. Any failure withdraws the approval
      * at once. A result that arrives after unlink, re-enrolment or an address change is discarded.
      */
-    fun sync(mono: Long = monoClock()) = synchronized(syncLock) {
+    fun sync(mono: Long = monoClock()) = synchronized(syncLock) sync@{
         val id = identity()
-        if (id == null) { synchronized(applyLock) { state.value = LinkState() }; return@synchronized }
+        if (id == null) { synchronized(applyLock) { state.value = LinkState() }; return@sync }
         val startEpoch = epoch.get()
         val l = link(id)
         val prev = state.value
         // Withdraw permission before a new exchange; an unreachable server or
         // delayed response cannot leave the previous lease active.
         synchronized(applyLock) {
-            if(epoch.get()!=startEpoch || identity()!=id)return@synchronized
+            if(epoch.get()!=startEpoch || identity()!=id)return@sync
             if(Store.s("install_member","").isEmpty())remember(id.origin)
             state.value=state.value.copy(work=null,approval=null)
         }
@@ -294,7 +294,7 @@ object DeviceLinkRepository {
             }
         }
         synchronized(applyLock) {
-            if (epoch.get() != startEpoch || identity() != id) return@synchronized
+            if (epoch.get() != startEpoch || identity() != id) return@sync
             val currentWork=work?.takeIf{it.valid(monoClock(),id.origin,id.credential,confirmed)}
             // Credential response is applied only after the captured identity and
             // permission are rechecked. Separate credential ownership is a later

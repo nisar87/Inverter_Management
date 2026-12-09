@@ -104,6 +104,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         if (req.method === 'POST') {
           let b; try { b = JSON.parse(await readBody(req, 16384)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          if (req.url === '/api/device/shared/dispatch') {
+            const r = shared.consumeDispatch(me, b);
+            return send(res, r.allowed ? 200 : r.reason === 'invalid' ? 400 : 409, r);
+          }
           const r = req.url === '/api/device/shared/event'
             ? shared.write({ deviceId: me, generation: b.generation, opId: b.opId, type: b.type, expectedRev: b.expectedRev === undefined ? null : b.expectedRev, payload: b.payload })
             : req.url === '/api/device/shared/telemetry' ? shared.putTelemetry(me, b.generation, b.snapshot) : null;
