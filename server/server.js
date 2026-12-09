@@ -8,13 +8,14 @@ const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
+const { Pairing } = require('./pairing');
 const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
 const { SharedLog } = require('./shared');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, publicUrl = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -23,7 +24,8 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
-  const readBody = (req) => new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > 4096) req.destroy(); }); req.on('end', () => ok(b)); });
+  const readBody = (req, limit = 4096) => new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > limit) req.destroy(); }); req.on('end', () => ok(b)); });
+  const linkFor = (r) => (r.ok && publicUrl ? { ...r, link: `solarmaster://pair?s=${encodeURIComponent(publicUrl)}&c=${r.code}` } : r);
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 
   const handle = async (req, res) => {
@@ -35,6 +37,13 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
       const r = sessions.login(ip, pass, passcodeHash);
       if (r.locked) return send(res, 429, { error: 'Too many wrong tries. Wait and try again.' });
       return r.ok ? send(res, 200, { token: r.token }) : send(res, 401, { error: 'Wrong passcode' });
+    }
+    if (req.method === 'POST' && req.url === '/api/pair/redeem') {
+      // The only unauthenticated device route: a single-use, short-lived code in exchange for this phone's own credential.
+      if (!pairing) return send(res, 404, { error: 'Pairing is not configured' });
+      let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+      const r = pairing.redeem({ code: b.code, deviceId: b.deviceId, name: b.name });
+      return send(res, r.ok ? 200 : r.reason === 'rate_limited' ? 429 : r.reason === 'invalid_code' ? 403 : 409, r.ok ? { ...r, server: publicUrl } : { ok: false, reason: r.reason });
     }
     if (req.url.startsWith('/api/device/')) {
       // A phone proves who it is with the credential issued at enrollment. Any device id in the body is ignored.
@@ -57,7 +66,19 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
         return send(res, 404, { error: 'Not found' });
       }
       // Phones read the vendor status the host already collects, so a viewer needs no inverter key and adds no vendor traffic.
-      if (req.method === 'GET' && req.url === '/api/device/vendor/status') return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
+      if (req.method === 'GET' && req.url === '/api/device/vendor/status') {
+        // While the master phone is collecting, its reading is the one source; the host does not also ask the vendor.
+        if (shared && shared.masterIsCollecting()) return send(res, 200, { status: shared.telemetry.status || null, source: 'master', atMs: shared.telemetry.atMs, error: null, pausedUntil: null });
+        return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil });
+      }
+      if (req.method === 'POST' && req.url === '/api/device/pair/create') {
+        if (!pairing) return send(res, 404, { error: 'Pairing is not configured' });
+        if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 409, { ok: false, reason: 'not_controller' });
+        let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+        const r = pairing.create({ createdBy: me, name: b.name });
+        return send(res, r.ok ? 200 : 409, linkFor(r));
+      }
+      if (req.method === 'GET' && req.url === '/api/device/phones') return send(res, 200, { devices: authority.listDevices(), you: me });
       if (req.url.startsWith('/api/device/shared/')) {
         if (!shared) return send(res, 404, { error: 'Shared state is not configured' });
         if (req.method === 'GET' && req.url.startsWith('/api/device/shared/state')) {
@@ -65,7 +86,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
           const r = shared.read(since); return send(res, r.ok ? 200 : 409, r);
         }
         if (req.method === 'POST') {
-          let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+          let b; try { b = JSON.parse(await readBody(req, 16384)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
           const r = req.url === '/api/device/shared/event'
             ? shared.write({ deviceId: me, generation: b.generation, opId: b.opId, type: b.type, expectedRev: b.expectedRev === undefined ? null : b.expectedRev, payload: b.payload })
@@ -103,12 +124,15 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
       // Owner-only (passcode session): enrollment, credential rotation, revocation and takeover. Never device-callable.
       if (!authority) return send(res, 404, { error: 'Authority is not configured' });
       if (req.method === 'GET' && req.url === '/api/authority/status') return send(res, 200, authority.status());
+      if (req.method === 'GET' && req.url === '/api/authority/devices') return send(res, 200, { devices: authority.listDevices() });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         const routes = {
           '/api/authority/enroll': () => authority.enroll(b.deviceId, b.name),
           '/api/authority/rotate': () => authority.rotate(b.deviceId),
           '/api/authority/revoke': () => authority.revoke(b.deviceId),
+          '/api/authority/pair': () => (pairing ? linkFor(pairing.create({ createdBy: 'owner', replace: b.replace === undefined ? null : b.replace, name: b.name })) : { ok: false, reason: 'pairing_unconfigured' }),
+          '/api/authority/pair/cancel': () => (pairing ? pairing.cancelAll() : { ok: true }),
           '/api/authority/takeover': () => authority.takeover(b.to, { acknowledged: b.acknowledged }),
         };
         if (routes[req.url]) { const r = routes[req.url](); return send(res, r.ok ? 200 : 409, r); }
@@ -140,12 +164,15 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared })
   const server = http.createServer((req, res) => {
     handle(req, res).catch(() => { if (!res.headersSent) send(res, 503, { error: 'Temporarily unavailable' }); else res.end(); });
   });
-  return { server, poller, sessions };
+  /** One collector at a time: the host asks the vendor only while no master phone has reported recently. */
+  const tickVendor = () => (!apiKey || (shared && shared.masterIsCollecting()) ? undefined : poller.tick());
+  return { server, poller, sessions, tickVendor };
 }
 
 if (require.main === module) {
   const apiKey = process.env.SOLAR_API_KEY, hash = process.env.PASSCODE_HASH;
-  if (!apiKey || !hash) { console.error('Set SOLAR_API_KEY and PASSCODE_HASH.'); process.exit(1); }
+  // SOLAR_API_KEY is optional: without it the host never contacts the vendor and phones rely on the master phone's telemetry.
+  if (!hash) { console.error('Set PASSCODE_HASH.'); process.exit(1); }
   const e = process.env;
   let ai;
   if (e.AI_ENABLED === '1') {
@@ -165,9 +192,10 @@ if (require.main === module) {
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
-  const { server, poller } = create({ apiKey, passcodeHash: hash, ai, authority, shared });
-  setInterval(() => poller.tick(), 15_000); // tick() itself keeps to one request a minute
-  poller.tick();
+  const pairing = new Pairing({ authority });
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, publicUrl: e.PUBLIC_URL || null });
+  setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
+  tickVendor();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));
 }
 

@@ -172,6 +172,13 @@ class Authority {
   /** Fresh only if recent AND sent under the current generation, so a transfer or cancellation forces a new heartbeat. */
   _fresh() { const a = this._age(); return a != null && a >= 0 && a <= HEARTBEAT_FRESH_MS && this.heartbeatState.gen === this.generation; }
 
+  isEnrolled(id) { return this._active(id); }
+
+  /** Every enrolled phone for the management screen. Never includes credentials or their hashes. */
+  listDevices() {
+    return [...this.devices].map(([id, d]) => ({ id, name: d.name, enrolledAt: d.enrolledAt, revoked: d.revoked, controller: id === this.controllerId }));
+  }
+
   status() {
     return {
       controllerId: this.controllerId, generation: this.generation,
