@@ -249,7 +249,7 @@ private fun AssetDetailsDialog(form:AssetForm,today:LocalDate,busy:Boolean,dismi
         }
     },confirmButton={TextButton(enabled=confirmed && !busy,onClick={
         val result=runCatching{
-            val p=if(price.isBlank())null else BillInput.hundredths(price) ?: error("Enter a valid purchase price.")
+            val p=if(price.isBlank())null else BillInput.hundredths(price) ?: kotlin.error("Enter a valid purchase price.")
             EquipmentDetails(label.trim(),purchase.trim().takeIf{it.isNotBlank()},installed.trim().takeIf{it.isNotBlank()},
                 warranty.trim().takeIf{it.isNotBlank()},p).validate(today)
         }
@@ -290,8 +290,8 @@ private fun EquipmentRecordDialog(form:RecordForm,today:LocalDate,busy:Boolean,d
         }
     },confirmButton={TextButton(enabled=confirmed && !busy,onClick={
         val result=runCatching{
-            val d=EquipmentBookPolicy.actualDate(date.trim(),today) ?: error("Enter the actual date.")
-            val amount=if(cost.isBlank())null else BillInput.hundredths(cost) ?: error("Enter a valid cost.")
+            val d=EquipmentBookPolicy.actualDate(date.trim(),today) ?: kotlin.error("Enter the actual date.")
+            val amount=if(cost.isBlank())null else BillInput.hundredths(cost) ?: kotlin.error("Enter a valid cost.")
             EquipmentRecord("draft",form.asset.assetId,kind,d.toString(),note.trim(),amount,form.issue?.id)
                 .validate(form.asset.details,today)
             if(form.issue!=null)require(d>=EquipmentBookPolicy.date(form.issue.date)){"Resolution predates the issue."}

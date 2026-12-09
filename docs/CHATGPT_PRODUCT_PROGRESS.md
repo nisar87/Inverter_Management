@@ -96,3 +96,8 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Maintenance now opens a dedicated service book. Owner enters known equipment name, purchase/installation dates, purchase cost and recorded warranty end. Missing details remain unrecorded. The screen displays recorded warranties within 30 days, active equipment and unresolved issues, and expandable old and current service history.
 - Explicit actual-event confirmation for registration, inspection, service, repair, issue resolution and replacement. Retired records remain visible separately, including issues unresolved at retirement. No automatic profile changes or health-anchor resets; owner must review the actual installation profile after replacement.
 - No new API, background worker or paid service. Local records require standalone mode until shared registry integration; the master-produced battery-care snapshot likewise requires shared publication. Latest unit/build/lint and visual device acceptance pending.
+
+### Device database upgrade QA
+
+- Previous camera and meter-identification head 8f4330b passed full CI (48200931599); OCR emulator passed at 207fe15 (48200565716).
+- Corrected the existing real Android v4 upgrade test to include v9→10 and v10→11. Added a v10 fixture verifying preserved meter identity, unique active equipment, atomic retirement/replacement and unresolved issues surviving close/reopen. The branch-scoped device workflow now runs both OCR and upgrade test classes. Latest device and APK CI pending.

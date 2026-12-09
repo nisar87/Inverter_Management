@@ -1,4 +1,4 @@
-name: Product bill scanner device verification
+name: Product OCR and database device verification
 on:
   push:
     branches: ['chatgpt/product-features']
@@ -9,6 +9,10 @@ on:
       - 'app/src/main/java/pk/nisar/solarmaster/data/BillScanner.kt'
       - 'app/src/main/java/pk/nisar/solarmaster/ui/BillHistoryScreen.kt'
       - 'app/src/androidTest/java/pk/nisar/solarmaster/BillScannerDeviceTest.kt'
+      - 'app/src/androidTest/java/pk/nisar/solarmaster/UpgradeTest.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/data/db/HistoryDb.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/data/db/EquipmentBookRepository.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/core/BillIdentity.kt'
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,8 +50,13 @@ jobs:
             adb shell am instrument -w -e class pk.nisar.solarmaster.BillScannerDeviceTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > bill-instrumentation.txt
             cat bill-instrumentation.txt
             grep -Eq '^OK \(2 tests\)' bill-instrumentation.txt
+            adb shell am instrument -w -e class pk.nisar.solarmaster.UpgradeTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > upgrade-instrumentation.txt
+            cat upgrade-instrumentation.txt
+            grep -Eq '^OK \(2 tests\)' upgrade-instrumentation.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: synthetic-bill-ocr-verification
-          path: bill-instrumentation.txt
+          name: synthetic-product-device-verification
+          path: |
+            bill-instrumentation.txt
+            upgrade-instrumentation.txt
