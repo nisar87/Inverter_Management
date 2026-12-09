@@ -28,8 +28,10 @@ object BillRepository {
 
     fun history(meter: Int) = db().bills().history(meter)
 
-    fun save(meter: Int, details: BillDetails, expectedId: Long?, imported: Boolean, now: Long=System.currentTimeMillis()): Long {
+    fun save(meter: Int, details: BillDetails, expectedId: Long?, imported: Boolean, now: Long=System.currentTimeMillis(), importProvenance: String?=null): Long {
         require(meter in 0..1)
+        require(importProvenance==null || (imported && importProvenance in setOf("confirmed_text","confirmed_pdf_ocr","confirmed_image_ocr")))
+        val source=importProvenance ?: if(imported) "confirmed_text" else "confirmed_entry"
         details.validate(MeterAccounting.date(now))
         val db = db()
         return db.runInTransaction(Callable {
@@ -38,7 +40,7 @@ object BillRepository {
             if (old?.details==details) return@Callable old.id
             require(old?.id==expectedId) { "A bill already exists or has changed. Open it and review the correction." }
             dao.add(BillRecord(meter=meter,revision=(old?.revision ?: 0)+1,previousId=old?.id,
-                savedAt=now,provenance=if (imported) "confirmed_text" else "confirmed_entry",details=details))
+                savedAt=now,provenance=source,details=details))
         })
     }
 }

@@ -178,7 +178,8 @@ object IescoBillScan {
         // Only the explicit current total or payable-within-due-date amount. Do not use payment,
         // late-payment or past-bill amounts, or sum taxes/subsidies to invent a total.
         for(a in labels("GRAND TOTAL")) add("Bill amount",sameRow(a,"unsigned"))
-        for(a in labels("PAYABLE WITHIN DUE DATE","AMOUNT PAYABLE WITHIN DUE DATE","PAYABLE WITHIN")) {
+        val historyStart=labels("BILL HISTORY").minOfOrNull{it.y} ?: Double.MAX_VALUE
+        for(a in labels("PAYABLE WITHIN DUE DATE","AMOUNT PAYABLE WITHIN DUE DATE","PAYABLE WITHIN").filter{it.y<historyStart}) {
             val paid=labels("AMOUNT PAID").filter{abs(it.y-a.y)<=h*2 && it.x>a.x}.minByOrNull{it.x}
             val hi=paid?.let{(it.x+a.x)/2} ?: a.right+h*10
             val inline=sameRow(a,"unsigned",hi)

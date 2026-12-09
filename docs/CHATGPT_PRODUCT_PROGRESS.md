@@ -43,3 +43,10 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Inspected the owner's two private single-page bill layouts, including paid and unpaid variants. No customer identifiers, source files, addresses, barcodes or private bill data added to Git.
 - Implemented conservative positioned-word extraction for current meter readings, units, reading date, payable amount, printed category, taxes, FPA and subsidies. Repeated bill history, late amounts, tax percentages and unknown fields are not substituted. Conflicts stay blank for review; reading discrepancies warn instead of being corrected.
 - Added six synthetic parser tests. Android document picker and bundled local OCR adapter follow in the next commit. Parser CI pending.
+
+### Package 3 — Android bill importer
+
+- Android document picker accepts one PDF or photo at a time. Bounded 20 MB input, bounded bitmap dimensions/pixels, local PDF rendering, photo EXIF handling, temporary cache cleanup, no broad file permissions or uploaded documents. Bundled ML Kit Latin OCR 16.0.1; the SDK may send diagnostic metrics. See Google's Android text recognition and ML Kit terms documentation.
+- Bill editor presents editable required fields, category, optional reading/charge details and a mandatory confirmation. New scans replace rather than merge drafts. Existing revision/duplicate guards remain. Provenance distinguishes confirmed PDF/photo/text/manual entries; no Room schema change.
+- Demo cannot read or write private bills. The importer is an explicit user action available on authorized mobiles; shared bill persistence will use Claude's synchronization path on integration.
+- Added two real PDF/PNG render-and-OCR instrumentation smoke tests using synthetic fixtures. Existing product-branch workflow skips emulator; parser/unit/build/lint CI and actual emulator checks remain to be verified. No actual customer PDFs or OCR output in Git.
