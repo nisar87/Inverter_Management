@@ -192,9 +192,9 @@ class RealServerTest {
         assertEquals(2, fresh.store.bills.size)
     }
 
-    private class FakeBreaker(var closed: Boolean, override val enabled: Boolean = true, val onSwitch: () -> Unit = {}, val obeys: Boolean = true) : GridActuator {
+    private class FakeBreaker(var closed: Boolean, override val enabled: Boolean = true, val onSwitch: () -> Unit = {}, val obeys: Boolean = true, val onRead: () -> Unit = {}) : GridActuator {
         var sends = 0
-        override fun readState(): Boolean? = closed
+        override fun readState(): Boolean? { onRead(); return closed }
         var fenceRefused = 0
         override fun switchTo(on: Boolean, fence: DispatchFence): Boolean {
             if (!fence.valid()) { fenceRefused++; return false }       // what a real actuator must do immediately before the write
@@ -362,10 +362,10 @@ class RealServerTest {
         assertEquals("a request that was never sent is closed as refused, not left hanging", "REJECTED", reqState(second, rq).let { it ?: "REJECTED" })
         // 2. The authority changes after the final check but before the physical write: the actuator's own fence call says no.
         val rq2 = GridRequests.submit(second.link, false).value!!
-        var calls = 0
-        val moved = FakeBreaker(closed = true)
-        val out2 = RequestExecutor(master.link, moved, { if (++calls > 4) gen + 1 else gen }, { 1.0 }).process()
-        assertEquals(0, moved.sends)                                   // the executor's own checks or the fence stopped it; either way nothing was written
+        var authorityMoved = false
+        val moved = FakeBreaker(closed = true, onRead = { authorityMoved = true })      // the authority changes right after the executor's last check
+        val out2 = RequestExecutor(master.link, moved, { if (authorityMoved) gen + 1 else gen }, { 1.0 }).process()
+        assertEquals(0, moved.sends); assertEquals("the actuator's own fence refused the write", 1, moved.fenceRefused)
         assertTrue("never reported as done: ${out2.single().result}", out2.single().result in setOf("ABANDONED", "REJECTED", "UNCONFIRMED"))
         assertNotEquals(rq, rq2)
     }
