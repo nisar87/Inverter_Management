@@ -6,7 +6,7 @@ Read [PRODUCT_QUALITY_HANDOVER.md](PRODUCT_QUALITY_HANDOVER.md) before writing c
 
 | Package | Requirements | State | Evidence / remaining |
 |---|---|---|---|
-| Q0 baseline and CI | U03/R01 | Not started | Inherited product build 48214372514 and retried UI run 48211925575 passed; verify exact captures, start branch-only QA |
+| Q0 baseline and CI | U03/R01 | In progress | 13 inherited device tests passed; 19 PNGs inspected (17 unique), artifact hash verified. New branch-only reproduction pending. See [baseline review](product-quality/BASELINE_REVIEW.md). |
 | Q1 premium UI and accessibility | U01/U02/U03 | Not started | Existing visual leaves only; actual before/after and interactive tests |
 | Q2 IESCO financial intelligence | M03/M04 | Not started | Verified effective tariff sources, pure finance tests, read-only card |
 | Q3 resource profiling and optimization | U03/R01 | Not started | Measured comparable Android runs; real-phone battery measurements separate |
@@ -23,3 +23,7 @@ Append each package with its SHA, changed files, test names/counts, exact CI URL
 ## Ownership clarification
 
 The owner has ended Claude's participation. Only two ChatGPT threads are active. The lead owns `chatgpt/product-features` and `chatgpt/shared-architecture`; the latter inherits Claude's frozen checkpoint. Quality remains on `chatgpt/product-quality` with exactly the same file allowlist, priorities, and fork point. The lead owns integration, architecture, and audit; the quality thread must not edit them. Initial quality scope run 48215586964 passed.
+
+### Q0 initial evidence
+
+See [baseline review](product-quality/BASELINE_REVIEW.md) for exact inherited SHA, CI IDs, verified artifact digest, visible defects and setup limitation. Added `.github/workflows/product-quality-device.yml` (read-only, branch-scoped). No Android build/device execution for this new commit claimed yet. Next: fix adaptive evidence layout and add compact large-font regression, retaining all 13 assertions/suites.
