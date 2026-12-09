@@ -19,3 +19,7 @@ The deliberate marker [profile] [final-profile] selects two worktrees (frozen ba
 ## Emulator entry-point correction
 
 The first reversed-order attempt, run 48318652366 job 148354857394, compiled both variants and booted API34 emulator but failed before measurement because the action parsed a multiline conditional as separate shell commands. The new run_ci_profile.sh is invoked as one explicit Bash command and selects the same exact arguments, including empty control argument in reversed mode; then summarizes only on successful measurement. Host-only test_ci_profile.py tests both invocation modes, missing/invalid selection and failure propagation using stub siblings. Executed bash -n and 6/6 tests locally; CI preflight repeats them before APK builds. The stubs never call adb. No new real measurements or altered fixture; final actual retry remains required.
+
+## Actual final result
+
+The corrected single-command profiling entry succeeded on job 148417045252 (48335980658). [FINAL_PROFILE.md](FINAL_PROFILE.md) contains independently verified artifact and raw summary. Reversed order exposed order-sensitive startup, not a reproducible speedup. No accepted performance claim beyond exact measured data. Preserve original and second reports for comparison. The later finance-only audit is outside that fixture's exercised code.
