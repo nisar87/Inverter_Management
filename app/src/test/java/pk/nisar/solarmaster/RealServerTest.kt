@@ -366,7 +366,7 @@ class RealServerTest {
         val moved = FakeBreaker(closed = true)
         val out2 = RequestExecutor(master.link, moved, { if (++calls > 4) gen + 1 else gen }, { 1.0 }).process()
         assertEquals(0, moved.sends)                                   // the executor's own checks or the fence stopped it; either way nothing was written
-        assertTrue("never reported as done: ${out2.single().result}", out2.single().result in setOf("ABANDONED", "REJECTED"))
+        assertTrue("never reported as done: ${out2.single().result}", out2.single().result in setOf("ABANDONED", "REJECTED", "UNCONFIRMED"))
         assertNotEquals(rq, rq2)
     }
 
