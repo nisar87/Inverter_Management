@@ -37,7 +37,7 @@ jobs:
             exit 1
           fi
       - name: Server tests
-        run: cd server && node --test test/*.test.js
+        run: cd server && timeout --signal=TERM --kill-after=10s 300s node --test test/*.test.js
       - name: Unit tests
         shell: bash
         run: |

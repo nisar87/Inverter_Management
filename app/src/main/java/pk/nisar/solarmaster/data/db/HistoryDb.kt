@@ -219,10 +219,11 @@ object History {
     fun saveLive(s: pk.nisar.solarmaster.data.Status) {
         val d = db ?: return
         val vendorZone = runCatching { java.time.ZoneId.of(pk.nisar.solarmaster.data.Store.s("vendor_zone", "Asia/Karachi")) }.getOrDefault(zone)
-        val reportMs = pk.nisar.solarmaster.core.VendorObservation.timestampMs(s.lastUpdate, vendorZone) ?: return
-        if (reportMs <= 0 || reportMs > s.fetchedAt || s.fetchedAt - reportMs >= 5 * 60_000L) return
-        val row = TelemetryRow(reportMs / 60_000L, "live_verified_v3", if (s.acKnown) s.acVolt else null, s.acFreq, s.outVolt, s.loadVA, s.observedLoadW, s.loadPct, s.observedBattV,
-            s.observedChargeA, s.observedDischargeA, s.observedSoc, s.pvVolt, s.observedPvW, s.observedTempsC.joinToString(","), s.mode, s.error)
+        val observed=pk.nisar.solarmaster.core.SharedMinuteCodec.fromStatus(s,vendorZone) ?:return
+        val row=TelemetryRow(observed.minute,"live_verified_v3",observed.acV,observed.acHz,observed.outV,
+            observed.loadVA,observed.loadW,observed.loadPct,observed.battV,observed.chargeA,observed.dischargeA,
+            observed.reportedSoc,observed.pvV,observed.pvW,observed.temps?.joinToString(",").orEmpty(),
+            observed.mode.orEmpty(),observed.faultCode.orEmpty())
         // Engine calls this on Dispatchers.IO; save before the simulation consumes the history.
         d.telemetry().insert(listOf(row))
     }

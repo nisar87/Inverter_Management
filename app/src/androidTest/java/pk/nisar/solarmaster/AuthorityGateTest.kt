@@ -19,6 +19,7 @@ import java.io.IOException
 class AuthorityGateTest {
     private class Server : Transport {
         var iAmController = false; var down = false; var heartbeatOk = true; var leaseOk = true; var waitMs=0L
+        var generation=4L
         var onLease:(()->Unit)?=null
         var onCredentials:(()->Unit)?=null
         var credentialReply=HttpReply(404,"{}")
@@ -26,12 +27,12 @@ class AuthorityGateTest {
             if (down) throw IOException("down")
             if (deviceToken != "tok") return HttpReply(401, """{"reason":"bad_token"}""")
             return when (path) {
-                "/api/device/status" -> HttpReply(200, """{"controllerId":"phone-test","generation":4,"state":"active","heartbeatAgeMs":null,"controllerHealthy":true,
+                "/api/device/status" -> HttpReply(200, """{"controllerId":"phone-test","generation":$generation,"state":"active","heartbeatAgeMs":null,"controllerHealthy":true,
                     "intent":{"mode":"AUTO","gen":1,"by":null},"you":"${if (iAmController) "phone-test" else "phone-other"}","youAreController":$iAmController}""")
                 "/api/device/heartbeat" -> HttpReply(if(heartbeatOk)200 else 409, """{"ok":$heartbeatOk}""")
                 "/api/device/work-lease" -> {
                     onLease?.invoke()
-                    if(leaseOk && iAmController)HttpReply(200,"""{"ok":true,"generation":4,"you":"phone-test","validMs":15000,"vendorWaitMs":$waitMs}""")
+                    if(leaseOk && iAmController)HttpReply(200,"""{"ok":true,"generation":$generation,"you":"phone-test","validMs":15000,"vendorWaitMs":$waitMs}""")
                     else HttpReply(409,"""{"ok":false,"reason":"not_controller"}""")
                 }
                 "/api/device/authorize" -> HttpReply(200, """{"allowed":true}""")
@@ -167,6 +168,15 @@ class AuthorityGateTest {
         server.credentialReply=offered();server.onCredentials={server.iAmController=false}
         DeviceLinkRepository.sync(mono);assertEquals("",Store.apiKey);assertEquals("",Store.tuyaId)
         assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    @Test fun changedAuthorityScopeCannotUseOldServerSuppliedKeysWhenRefreshFails(){
+        server.iAmController=true;server.credentialReply=offered()
+        DeviceLinkRepository.sync(mono);assertEquals("synthetic-breaker-id",Store.tuyaId)
+        server.generation=5;server.credentialReply=HttpReply(403,"{}")
+        DeviceLinkRepository.sync(mono)
+        assertEquals("",Store.tuyaId);assertEquals("",Store.tuyaKey)
+        assertEquals("old-key-kept-on-a-secondary",Store.apiKey)
     }
 
     @Test fun manualPartialBreakerEditNeverAdoptsServerSuppliedOtherHalf(){

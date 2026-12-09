@@ -139,6 +139,9 @@ object Store {
                 e.putString("api_key",c.inverterKey).putString(INVERTER_OWNER,"server-v1:"+scope);changed=true
             }
         }
+        if(c.inverterKey==null && managed(s,INVERTER_OWNER)){
+            e.remove("api_key").remove(INVERTER_OWNER);changed=true
+        }
         val id=s.getString("tuya_id","").orEmpty();val key=s.getString("tuya_key","").orEmpty()
         if(((id.isEmpty() && key.isEmpty()) || managed(s,TUYA_OWNER)) && c.tuyaId!=null && c.tuyaKey!=null){
             if(id!=c.tuyaId || key!=c.tuyaKey || !scopeMatches(s,TUYA_OWNER,scope)){
@@ -146,11 +149,31 @@ object Store {
                     .putString(TUYA_OWNER,"server-v1:"+scope);changed=true
             }
         }
+        if(c.tuyaId==null && c.tuyaKey==null && managed(s,TUYA_OWNER)){
+            e.remove("tuya_id").remove("tuya_key").remove(TUYA_OWNER);changed=true
+        }
         if(changed){
             if(!e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())return false
             bump()
         }
         return true
+    }
+
+    /** Never carry a proven server-supplied key into a different controller
+     * scope even when a credential refresh was refused or could not be applied. */
+    @Synchronized internal fun forgetStaleProvisionedCredentials(scope:String){
+        val s=sec ?:return
+        val e=s.edit();var changed=false
+        if(managed(s,INVERTER_OWNER) && !scopeMatches(s,INVERTER_OWNER,scope)){
+            e.remove("api_key").remove(INVERTER_OWNER);changed=true
+        }
+        if(managed(s,TUYA_OWNER) && !scopeMatches(s,TUYA_OWNER,scope)){
+            e.remove("tuya_id").remove("tuya_key").remove(TUYA_OWNER);changed=true
+        }
+        if(changed){
+            check(e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())
+            bump()
+        }
     }
 
     /** Remove only proven server-owned groups on confirmed role loss or a

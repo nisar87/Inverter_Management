@@ -337,6 +337,7 @@ object DeviceLinkRepository {
                 if(c!=null && scope!=null && g!=null &&
                     currentWork.valid(monoClock(),id.origin,id.credential,confirmed))
                     Store.applyVendorCredentials(c,scope,id.token,id.origin,g)
+                Store.forgetStaleProvisionedCredentials(credentialScope(id,currentWork.lease.generation,currentWork.lease.you))
             }
             state.value = prev.copy(linked = true,
                 status = if (st.ok) confirmed else if (st.code == 401) null else prev.status,

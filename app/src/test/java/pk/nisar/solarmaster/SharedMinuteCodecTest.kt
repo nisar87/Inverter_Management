@@ -35,6 +35,22 @@ class SharedMinuteCodecTest {
         assertTrue(runCatching{SharedMinuteCodec.page(JSONObject(j.toString()).put("upTo","1"),id,0,1)}.isFailure)
         assertTrue(runCatching{SharedMinuteCodec.page(JSONObject(j.toString()).put("more",true),id,0,1)}.isFailure)
     }
+    @Test fun rawDiagnosticFallbacksDoNotBecomeHistoricalMeasurements(){
+        val zone=java.time.ZoneId.of("Asia/Karachi")
+        val at=VendorObservation.timestampMs("12:00 9-Dec-26",zone)!!
+        val s=pk.nisar.solarmaster.data.Status(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+            0.0,0.0,0.0,600.0,0.0,0.0,0.0,24.0,0.0,0.0,0.0,0.0,0.0,
+            "","","","12:00 9-Dec-26",0,at+30_000,false,emptyList(),
+            observedBattV=24.0,observedLoadW=600.0,observedPvW=0.0,
+            alertMissing=listOf("AC_Volt","AC_Freq","Output_Volt","Output_Load_VA","Output_Load_P","PV_Volt","Dev_Error","In_Mode"))
+        val row=SharedMinuteCodec.fromStatus(s,zone)!!
+        assertEquals(0.0,row.pvW!!,0.0);assertEquals(600.0,row.loadW!!,0.0)
+        assertNull(row.acV);assertNull(row.acHz);assertNull(row.outV);assertNull(row.loadVA)
+        assertNull(row.loadPct);assertNull(row.pvV);assertNull(row.faultCode);assertNull(row.mode)
+        assertNull(SharedMinuteCodec.fromStatus(s.copy(fetchedAt=at-1),zone))
+        assertNull(SharedMinuteCodec.fromStatus(s.copy(updateAgeMin=5),zone))
+    }
+
     @Test fun batchesAndAcknowledgementsRequireExactCounts(){
         val a=SharedMinuteSample(minute,pvW=0.0)
         assertTrue(runCatching{SharedMinuteCodec.batch(id,1,listOf(a,a))}.isFailure)
