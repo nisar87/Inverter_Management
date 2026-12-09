@@ -23,6 +23,8 @@ interface MeterJournalDao {
     @Query("SELECT * FROM meter_journal WHERE id > :after ORDER BY id LIMIT :limit") fun pendingAfter(after: Long, limit: Int): List<MeterJournalRow>
     @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter AND atMs = :at LIMIT 1") fun find(kind: String, meter: Int, at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs = :at ORDER BY id LIMIT 1") fun selectionAt(at: Long): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs = :at ORDER BY id") fun selectionsAt(at:Long):List<MeterJournalRow>
+    @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND periodStart = :portable ORDER BY id") fun selectionsByPortable(portable:String):List<MeterJournalRow>
     @Query("SELECT * FROM meter_journal WHERE id = :id") fun byId(id: Long): MeterJournalRow?
     /** Latest by TIME, not by arrival: a late record from another phone must never become "the latest" because it was inserted last. Ties are settled the same way on every phone. */
     @Query("SELECT * FROM meter_journal WHERE kind = :kind ORDER BY atMs DESC, meter DESC, id DESC LIMIT 1")
@@ -48,7 +50,7 @@ data class MeterSnapshot(
     fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
     fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
         allowance(meter).remaining.takeIf {
-            MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
+            error == null && MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
                 lastCounterAt != null && lastCounterAt >= selectedAt && active != null
         }
 }
@@ -121,24 +123,40 @@ object MeterRepository {
             })
         } catch (e: Exception) { MeterSnapshot(error = "Meter history unavailable; no budget can be confirmed") }
         // Selections that arrived out of order from another phone stay flagged until the owner confirms the physical meter again.
-        val shown = if (Store.b("meter_selection_review", false) && snapshot.error == null) snapshot.copy(error = "Meter selections from two phones disagree. Confirm the physical meter before trusting any budget.") else snapshot
+        val physicalReview=Store.b("meter_selection_review",false)
+        val allocationReview=Store.l("meter_allocation_review_at",0)>0
+        val shown=if(physicalReview || allocationReview)snapshot.copy(
+            active=if(physicalReview)null else snapshot.active,
+            allowances=List(2){MeterAllowance(null,null,null)},outlooks=listOf(null,null),
+            error=if(physicalReview)"Meter selections disagree. Confirm the physical meter and refresh the breaker."
+                else "Meter allocation needs review. Reconcile both meters' calendar and billing baselines before trusting allowances.")
+            else snapshot
         state.value = shown
         return shown
     }
 
     /** -1 denotes changeover in progress or an unknown physical selection. */
     @Synchronized fun select(meter: Int, now: Long = System.currentTimeMillis()) {
-        require(meter in -1..1)
-        Store.quiet("meter_selection_review", false)           // the owner has now confirmed the physical meter
-        val database = db()
-        database.runInTransaction(Runnable {
-            val dao = database.meterJournal()
-            val last = dao.latest("selection")
-            if (last?.meter != meter) {
-                require(last == null || now >= last.atMs) { "Device clock moved backwards" }
-                dao.insert(MeterJournalRow(atMs = now, kind = "selection", meter = meter, value = 0))
+        require(meter in -1..1 && now>0)
+        val review=Store.b("meter_selection_review",false)
+        val token=Store.s("meter_selection_review_token","")
+        val database=db()
+        var recorded=false
+        database.runInTransaction(Runnable{
+            val dao=database.meterJournal()
+            val last=dao.latest("selection")
+            if(last?.meter!=meter || review){
+                require(last==null || now>last.atMs){"Device clock moved backwards or selection has the same timestamp. Review the clock and try again."}
+                // Selection rows previously had an unused periodStart; reserve it
+                // for the portable identity, without changing Room schema.
+                dao.insert(MeterJournalRow(atMs=now,kind="selection",meter=meter,value=0,
+                    periodStart=SelectionIdentity.newId()))
+                recorded=true
             }
         })
+        // Clear physical review only after durable confirmation. Keep allocation
+        // review until both sets of anchors are confirmed. A concurrent conflict wins.
+        if(recorded && review && meter in 0..1)Store.confirmMeterSelectionReview(token,now)
         refresh(now)
     }
 
@@ -154,7 +172,7 @@ object MeterRepository {
             if (source == null) dao.insert(MeterJournalRow(atMs = sampledAt, kind = "source", meter = -1, value = 0, periodStart = fingerprint))
             val last = dao.latest("observation")
             if (last != null && sampledAt <= last.atMs) return@Runnable
-            val selection = dao.before("selection", sampledAt)
+            val selection = if(Store.b("meter_selection_review",false))null else dao.before("selection", sampledAt)
             dao.insert(MeterJournalRow(atMs = sampledAt, kind = "observation", meter = selection?.meter ?: -1,
                 value = raw, generation = selection?.id ?: 0))
         })
@@ -169,6 +187,8 @@ object MeterRepository {
     @Synchronized fun reconcile(meter: Int, billingUsed: Long, billingStart: LocalDate,
                                 calendarUsed: Long?, now: Long = System.currentTimeMillis(), expectedBillId: Long? = null) {
         require(meter in 0..1 && billingUsed in 0..10_000_000)
+        require(!Store.b("meter_selection_review",false)){"Confirm the physical meter first"}
+        val reviewToken=Store.s("meter_selection_review_token","")
         val today = MeterAccounting.date(now)
         val monthStart = today.withDayOfMonth(1)
         require(billingStart in today.minusDays(90)..today) { "Enter the actual bill reading date" }
@@ -199,6 +219,14 @@ object MeterRepository {
                     periodStart = monthStart.toString(), uncertainty = billingUsed))
             }
         })
+        val since=Store.l("meter_allocation_review_at",0)
+        if(since>0 && !Store.b("meter_selection_review",false)){
+            val dao=database.meterJournal()
+            val qualified=(0..1).all{m->listOf("bill","plan").all{k->
+                dao.latestFor(k,m)?.atMs?.let{it>=since && it<=now}==true
+            }}
+            if(qualified)Store.finishMeterAllocationReview(reviewToken)
+        }
         refresh(now)
     }
 }

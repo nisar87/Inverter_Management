@@ -120,6 +120,26 @@ class RoomSyncIntegrationTest {
         assertEquals(0, m.latestFor("selection", 0)!!.meter)
     }
 
+    @Test fun portableSelectionsResolveWithoutGuessingAndConflictsBlockBudget(){
+        val m=db.meterJournal()
+        Store.quiet("meter_selection_review",false);Store.quiet("meter_allocation_review_at",0L)
+        val room=RoomSyncStore("emu-master-0001","selectionIdentity")
+        val at=1_790_000_000_000L
+        val a=SelectionIdentity.newId();val b=SelectionIdentity.newId()
+        try{
+            assertEquals(Applied.INSERTED,room.applyMeter(PortableMeterRow(0,"selection",at,0,0,a,0,"phone-other",a)))
+            assertEquals(Applied.INSERTED,room.applyMeter(PortableMeterRow(0,"observation",at+1000,1000,at,"",0,"phone-other",a)))
+            assertEquals(m.selectionsByPortable(a).single().id,m.latest("observation")!!.generation)
+            assertEquals(Applied.CONFLICT,room.applyMeter(PortableMeterRow(1,"selection",at,0,0,b,0,"phone-other",b)))
+            assertTrue(Store.b("meter_selection_review",false))
+            assertEquals(Applied.CONFLICT,room.applyMeter(PortableMeterRow(0,"observation",at+2000,1010,at,"",0,"phone-other")))
+            assertEquals(2,m.selectionsAt(at).size)
+            val blocked=MeterSnapshot(active=0,allowances=listOf(MeterAllowance(WindowUsage(0,0,true),WindowUsage(0,0,true),null)),
+                lastCounterAt=at+1000,selectedAt=at,error="review")
+            assertNull(blocked.current(0,at+1000))
+        }finally{Store.quiet("meter_selection_review",false);Store.quiet("meter_allocation_review_at",0L)}
+    }
+
     @Test fun twoPhonesRecordingDifferentValuesForTheSameFactAreFlaggedNotMerged() {
         val (master, second, gen) = masterAndSecond()
         db.maintenance().insert(MaintenanceRow(task = "WATER", atMs = 1_790_000_000_500L, kind = "inspection", dueDate = "2027-01-01", intervalDays = 30, lastChecked = "2026-12-09", outcome = "ok", reason = "", note = "mine", profile = "flooded"))

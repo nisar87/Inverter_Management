@@ -134,6 +134,23 @@ object Store {
     fun quiet(k: String, v: Int) { p.edit().putInt(k, v).apply() }
     fun quiet(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply() }
     fun quiet(k: String, v: String) { p.edit().putString(k, v).apply() }
+    /** Durable conservative review flags. Separate physical reconfirmation from
+     * historical allocation reconciliation. New conflicts invalidate older confirmations. */
+    @Synchronized fun markMeterSelectionConflict(now:Long=System.currentTimeMillis()){
+        val e=p.edit().putBoolean("meter_selection_review",true)
+            .putString("meter_selection_review_token",java.util.UUID.randomUUID().toString())
+            .putLong("meter_allocation_review_at",maxOf(1L,now,l("meter_allocation_review_at",0)))
+        check(e.commit()){"Meter review could not be persisted"}
+    }
+    @Synchronized fun confirmMeterSelectionReview(token:String,now:Long){
+        if(s("meter_selection_review_token","")!=token)return
+        check(p.edit().putBoolean("meter_selection_review",false)
+            .putLong("meter_allocation_review_at",maxOf(1L,now,l("meter_allocation_review_at",0))).commit())
+    }
+    @Synchronized fun finishMeterAllocationReview(token:String){
+        if(s("meter_selection_review_token","")!=token || b("meter_selection_review",false))return
+        check(p.edit().putLong("meter_allocation_review_at",0).commit())
+    }
 
     /**
      * One synchronous, atomic write: the received shared settings, the "last seen" markers and the sync cursor. Used so the cursor can

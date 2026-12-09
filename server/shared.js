@@ -95,11 +95,15 @@ const TYPES = {
   'meter.row': {
     col: (p) => (p.kind === 'selection' ? 'meterSel' : 'meter'),
     who: (p) => (p.kind === 'observation' || p.kind === 'source' ? 'controller' : 'any'),
-    natural: (p) => `${p.kind}|${p.meter}|${p.atMs}|${p.generation}`,
-    check: (p) => only(p, ['meter', 'kind', 'atMs', 'value', 'generation', 'periodStart', 'uncertainty', 'source', 'quality']) &&
+    natural: (p) => p.kind==='selection' && p.selectionId ? `selection|${p.selectionId}` :
+        p.kind==='observation' && p.selectionId ? `observation|${p.atMs}|${p.selectionId}` : `${p.kind}|${p.meter}|${p.atMs}|${p.generation}`,
+    check: (p) => only(p, ['meter', 'kind', 'atMs', 'value', 'generation', 'periodStart', 'uncertainty', 'source', 'quality', 'selectionId']) &&
       nat(p.meter + 1, 2) && ['observation', 'selection', 'source', 'bill', 'plan', 'anchor', 'correction', 'reconcile', 'physical'].includes(p.kind) && ms(p.atMs) && nat(p.value, 1_000_000_000) &&
       nat(p.generation, 4_000_000_000_000) && (p.periodStart === undefined || text(p.periodStart, 80)) && (p.uncertainty === undefined || nat(p.uncertainty, 1_000_000_000)) &&
-      (p.source === undefined || ID.test(p.source)) && (p.quality === undefined || str(p.quality, 24)),
+      (p.source === undefined || ID.test(p.source)) && (p.quality === undefined || str(p.quality, 24)) &&
+      (p.selectionId===undefined || (typeof p.selectionId==='string' && /^sel-[0-9a-f]{32}$/.test(p.selectionId) &&
+        ((p.kind==='selection' && p.generation===0 && p.value===0 && p.periodStart===p.selectionId) ||
+          (p.kind==='observation' && p.generation>0 && p.generation<=p.atMs)))),
   },
   'bill.record': {
     col: 'bill', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
@@ -209,7 +213,7 @@ class SharedLog {
     this.ops.set(e.opId, { fp: e.fp, result: { ok: true, rev: e.rev } });
     const n = spec.natural && spec.natural(p); if (n) this.naturals.set(`${e.type}|${n}`, canon(p));
     const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
-    if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation });
+    if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation, selectionId:p.selectionId });
     if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
     else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') c.state = 'REVIEWED'; } }
     if (e.type === 'request.submit') this.requests.set(p.requestId, { ...p, by: e.by, at: e.at, state: 'OPEN', stateAt: e.at, gen: null, events: [e.rev] });
@@ -288,10 +292,17 @@ class SharedLog {
     const g2 = this._guard(); if (g2) return g2;
     const col = colOf(spec, payload);
     if (type === 'meter.row' && payload.kind === 'observation') {
+      if(payload.selectionId){
+        const found=this.naturals.get('meter.row|selection|'+payload.selectionId);
+        if(!found)return {ok:false,reason:'selection_missing'};
+        const selected=JSON.parse(found);
+        if(selected.atMs!==payload.generation || selected.meter!==payload.meter)
+          return {ok:false,reason:'selection_mismatch'};
+      }
       const floor = this.floors[payload.meter];
       if (floor && payload.atMs < floor) return { ok: false, reason: 'too_old' };
       const last = this.lastObs.get(payload.meter);
-      if (last && last.value === payload.value && last.generation === payload.generation && payload.atMs >= last.atMs && payload.atMs - last.atMs < SAME_OBSERVATION_MS)
+      if (last && last.value === payload.value && last.generation === payload.generation && last.selectionId===payload.selectionId && payload.atMs >= last.atMs && payload.atMs - last.atMs < SAME_OBSERVATION_MS)
         return { ok: true, duplicate: true, unchanged: true, rev: this.rev };
     }
     const n = spec.natural && `${type}|${spec.natural(payload)}`;

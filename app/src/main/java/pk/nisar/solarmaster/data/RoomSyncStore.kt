@@ -50,6 +50,8 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     override fun markRefused(table: String, localId: Long, reason: String) {
         // The row is kept in its table and listed as a conflict; it is only removed from the "still to send" set so it is not retried every round.
         recordConflict(SyncConflict(table, "local#$localId", reason, System.currentTimeMillis()))
+        if(table=="meter" && db().meterJournal().byId(localId)?.kind in setOf("selection","observation"))
+            Store.markMeterSelectionConflict()
         markPushed(table, localId)
     }
 
@@ -74,8 +76,13 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     override fun pendingMeter(limit: Int): List<Pair<Long, PortableMeterRow>> = unsent("meter", limit) { after, n ->
         val dao = db().meterJournal()
         dao.pendingAfter(after, n).map { r ->
-            val gen = if (r.kind == "observation" && r.generation != 0L) dao.byId(r.generation)?.atMs ?: 0L else 0L
-            r.id to PortableMeterRow(r.meter, r.kind, r.atMs, r.value, gen, r.periodStart.take(80), r.uncertainty, deviceId)
+            val selection=if(r.kind=="observation" && r.generation!=0L)dao.byId(r.generation)?.takeIf{it.kind=="selection"}else null
+            val portable=when(r.kind){"selection"->r.periodStart;"observation"->selection?.periodStart;else->null}
+                ?.takeIf(SelectionIdentity::valid)
+            val gen=selection?.atMs ?:0L
+            val meter=if(r.kind=="observation" && (selection==null || selection.meter!=r.meter)) -1 else r.meter
+            r.id to PortableMeterRow(meter,r.kind,r.atMs,r.value,if(meter==r.meter)gen else 0L,
+                r.periodStart.take(80),r.uncertainty,deviceId,portable?.takeIf{meter==r.meter})
         }
     }
 
@@ -87,27 +94,60 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
         db().maintenance().pendingAfter(after, n).map { it.id to PortableMaint(it.task.take(40), it.atMs, it.kind.take(24), it.dueDate.take(10), it.intervalDays, it.lastChecked.take(10), it.outcome.take(40), it.reason.take(300), it.note.take(500), it.profile.take(80)) }
     }
 
-    override fun applyMeter(row: PortableMeterRow): Applied {
-        val d = db(); var result = Applied.EXISTS
-        d.runInTransaction(Runnable {
-            val dao = d.meterJournal()
-            val have = dao.find(row.kind, row.meter, row.atMs)
-            if (have != null) {
-                // The same fact is a no-op; the same key with a DIFFERENT value is a disagreement that a person must settle.
-                if (have.value != row.value || have.periodStart != row.periodStart || have.uncertainty != row.uncertainty) {
-                    recordConflict(SyncConflict("meter", "${row.kind}|${row.meter}|${row.atMs}", "two phones recorded different values", System.currentTimeMillis())); result = Applied.CONFLICT
+    override fun applyMeter(row:PortableMeterRow):Applied{
+        val d=db();var result=Applied.EXISTS
+        d.runInTransaction(Runnable{
+            val dao=d.meterJournal()
+            fun conflict(reason:String){
+                recordConflict(SyncConflict("meter","${row.kind}|${row.selectionId ?: row.atMs}",reason,System.currentTimeMillis()))
+                Store.markMeterSelectionConflict()
+                result=Applied.CONFLICT
+            }
+            if(row.selectionId!=null && (!SelectionIdentity.valid(row.selectionId) ||
+                row.kind !in setOf("selection","observation"))){
+                conflict("Invalid physical selection identity");return@Runnable
+            }
+            if(row.kind=="selection" && row.selectionId!=null && row.periodStart!=row.selectionId){
+                conflict("Selection identity disagrees with stored record");return@Runnable
+            }
+            val local=if(row.kind=="observation" && row.generation!=0L){
+                val candidates=if(row.selectionId!=null)dao.selectionsByPortable(row.selectionId) else dao.selectionsAt(row.generation)
+                val resolved=SelectionIdentity.resolve(candidates.map{
+                    SelectionIdentity.Fact(it.id,it.atMs,it.meter,it.periodStart.takeIf(SelectionIdentity::valid))
+                },row.selectionId,row.generation,row.meter,row.atMs)
+                if(resolved.problem==SelectionIdentity.Problem.MISSING){result=Applied.DEFERRED;return@Runnable}
+                if(resolved.id==null){conflict("Ambiguous or mismatched observation selection");return@Runnable}
+                resolved.id
+            }else{
+                if(row.kind=="observation" && (row.selectionId!=null || row.meter!=-1)){
+                    conflict("Counter observation has no confirmed selection");return@Runnable
+                }
+                0L
+            }
+            val same=if(row.kind=="selection" && row.selectionId!=null)dao.selectionsByPortable(row.selectionId).singleOrNull()
+                else dao.find(row.kind,row.meter,row.atMs)
+            if(same!=null){
+                if(same.value!=row.value || same.periodStart!=row.periodStart || same.uncertainty!=row.uncertainty ||
+                    same.atMs!=row.atMs || same.meter!=row.meter || same.generation!=local){
+                    conflict("Two phones recorded different values or selection references")
                 }
                 return@Runnable
             }
-            val local = if (row.kind == "observation" && row.generation != 0L) (dao.selectionAt(row.generation)?.id ?: run { result = Applied.DEFERRED; return@Runnable }) else 0L
-            if (row.kind == "selection") {
-                // A selection that lands BEFORE a later one this phone already holds is a late historical record. It is kept in time order
-                // (the ledger is read by time, never by arrival), and the disagreement is flagged so the owner re-confirms the physical meter.
-                val newer = dao.selectionsAfter(row.atMs)
-                if (newer.any { it.meter != row.meter }) { recordConflict(SyncConflict("meter", "selection|${row.atMs}", "meter selections arrived out of order; confirm the physical meter", System.currentTimeMillis())); Store.quiet("meter_selection_review", true) }
+            if(row.kind=="selection"){
+                // Arrival order is not physical order. An already allocated
+                // observation after a new selection, or two same-time selections,
+                // requires owner review instead of retroactive reassignment.
+                val newer=dao.selectionsAfter(row.atMs)
+                val tied=dao.selectionsAt(row.atMs)
+                val late=dao.latest("observation")?.atMs?.let{it>=row.atMs}==true
+                if(newer.isNotEmpty() || tied.isNotEmpty() || late){
+                    conflict("Physical selection chronology disagrees; confirm and reconcile both meters")
+                }
             }
-            val id = dao.insert(MeterJournalRow(atMs = row.atMs, kind = row.kind, meter = row.meter, value = row.value, generation = local, periodStart = row.periodStart, uncertainty = row.uncertainty))
-            markApplied("meter", id); result = Applied.INSERTED
+            val id=dao.insert(MeterJournalRow(atMs=row.atMs,kind=row.kind,meter=row.meter,value=row.value,
+                generation=local,periodStart=row.periodStart,uncertainty=row.uncertainty))
+            markApplied("meter",id)
+            if(result!=Applied.CONFLICT)result=Applied.INSERTED
         })
         return result
     }
