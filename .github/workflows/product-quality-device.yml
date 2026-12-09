@@ -58,6 +58,8 @@ jobs:
     if: github.ref == 'refs/heads/chatgpt/product-quality' && contains(github.event.head_commit.message, '[profile]')
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    env:
+      FINAL_PROFILE: ${{ contains(github.event.head_commit.message, '[final-profile]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -74,9 +76,13 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/profile-base" 2412575346a1897a9f9842379de3858af31153f3
-          git worktree add --detach "$RUNNER_TEMP/profile-control" "$(git rev-parse "$GITHUB_SHA^")"
           git worktree add --detach "$RUNNER_TEMP/profile-head" "$GITHUB_SHA"
-          for variant in base control head; do
+          variants=(base head)
+          if [[ "$FINAL_PROFILE" != "true" ]]; then
+            git worktree add --detach "$RUNNER_TEMP/profile-control" "$(git rev-parse "$GITHUB_SHA^")"
+            variants=(base control head)
+          fi
+          for variant in "${variants[@]}"; do
             dest="$RUNNER_TEMP/profile-$variant/app/src/androidTest/java/pk/nisar/solarmaster/quality"
             mkdir -p "$dest"
             cp docs/product-quality/profile/QualityProfileFixtureTest.kt "$dest/"
@@ -93,7 +99,11 @@ jobs:
           target: google_apis
           profile: pixel_6
           script: |
-            bash docs/product-quality/profile/run_profile.sh "$RUNNER_TEMP/profile-base" "$RUNNER_TEMP/profile-head" "$GITHUB_WORKSPACE/quality-profile" "$RUNNER_TEMP/profile-control"
+            if [[ "$FINAL_PROFILE" == "true" ]]; then
+              bash docs/product-quality/profile/run_profile.sh "$RUNNER_TEMP/profile-base" "$RUNNER_TEMP/profile-head" "$GITHUB_WORKSPACE/quality-profile" "" reverse
+            else
+              bash docs/product-quality/profile/run_profile.sh "$RUNNER_TEMP/profile-base" "$RUNNER_TEMP/profile-head" "$GITHUB_WORKSPACE/quality-profile" "$RUNNER_TEMP/profile-control"
+            fi
             python3 docs/product-quality/profile/summarize_profile.py "$GITHUB_WORKSPACE/quality-profile"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

@@ -66,8 +66,18 @@ run_variant() {
   adb shell am force-stop "$package"
 }
 
-run_variant baseline "$baseline"
-if [[ -n "${4:-}" ]]; then
-  run_variant pre_optimization "$4"
+# Record actual execution order, including for failed/partial runs.
+: > "$out/measurement-order.txt"
+ordered_variant() {
+  printf '%s\n' "$1" >> "$out/measurement-order.txt"
+  run_variant "$@"
+}
+if [[ "${5:-}" == "reverse" ]]; then
+  ordered_variant candidate "$candidate"
+  if [[ -n "${4:-}" ]]; then ordered_variant pre_optimization "$4"; fi
+  ordered_variant baseline "$baseline"
+else
+  ordered_variant baseline "$baseline"
+  if [[ -n "${4:-}" ]]; then ordered_variant pre_optimization "$4"; fi
+  ordered_variant candidate "$candidate"
 fi
-run_variant candidate "$candidate"

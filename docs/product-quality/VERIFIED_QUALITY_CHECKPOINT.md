@@ -1,0 +1,91 @@
+# Product quality — verified independent application checkpoint
+
+Date: 9 December 2026. Exact application code SHA: `1bc0f62ac83ff4c36f96fa577627f19966e5bee5`. Branch chatgpt/product-quality, frozen fork `2412575346a1897a9f9842379de3858af31153f3`, 19 commits ahead, zero behind. Scope checks passed. This is a passing independent candidate, not a release, integrated product or electrical commissioning approval.
+
+## Actual CI and artifact evidence
+
+| Exact-head run | Result | Artifact / checks |
+|---|---|---|
+| [Build APK 48223305861](https://github.com/nisar87/Inverter_Management/actions/runs/48223305861) | PASS | Debug/lint/release CI build and unit tests |
+| [Device 48223305798](https://github.com/nisar87/Inverter_Management/actions/runs/48223305798) | PASS | Job 148032014710; actual full instrumentation 50/50 plus focused suites |
+| [Scope 48223306021](https://github.com/nisar87/Inverter_Management/actions/runs/48223306021) | PASS | Frozen-base allowlist |
+
+Downloaded [JVM artifact 16245903839](https://github.com/nisar87/Inverter_Management/actions/runs/48223305861/artifacts/16245903839), 93,158 bytes, SHA256 877ae2dab44469d166507a5c659ec7c7a913957c4fb53f7030da77814c1d43fa verified. Parsed all 66 JUnit XML files: **507 tests, 0 failures, 0 errors, 0 skips**, including DomesticTariffEngineTest 9, MeterBillForecastTest 10, BillFinancialHistoryTest 8, PaletteContrastTest 3. Scope pass not a safety test. Standard CI release build artifact is internal only, not a published release.
+
+Downloaded [device artifact 16247791263](https://github.com/nisar87/Inverter_Management/actions/runs/48223305798/artifacts/16247791263), 5,256,358 bytes, SHA256 3d9797b410d88ba6778dde61425d968f5c01502286d7d516fa89de583d979e28 verified. device-profile.txt confirms exact SHA, API34, 1080x2400, density420. Parsed suite-results.tsv and actual OK counts.
+
+| Suite | Actual passed | Captures |
+|---|---:|---:|
+| Planning | 5/5 | 8/8 |
+| Home | 4/4 | 7/7 |
+| Evidence | 5/5 | 6/6 |
+| Adaptive | 4/4 | 6/6 |
+| Finance | 3/3 | 4/4 |
+| Extended | 5/5 | 5/5 |
+| Historical | 4/4 | 4/4 |
+| Full instrumentation | 50/50 | — |
+
+All 40 PNGs byte-distinct (37 root 1080x2209; 3 card/row crops 628x416, 974x750, 974x1305). Inspected every capture in seven contact sheets. Original captures retained in CI artifact. Actual 2x row test passed; full-width evidence legible, tab labels fully visible, selected styling consistent. Forecast legends stack at compact 2x, use distinct fill/outline, correct axes; no missing-data forecast fabricated. Home actual/partial/stale/demo labels, true-zero vs unknown and inverter-grid distinction visible; physical meter scenario and allowance evidence retained. Maintenance before/after date rows now separate and legible; noncausal qualifier retained. Battery inconsistency and cycle evidence, report complete/partial/unknown, synthetic crop boundary and 10% trim, historical trend complete/partial/zero/unavailable markers, forecast accuracy range and hypothetical replay captured. Financial synthetic actual vs conditional costs, signed/zero/unknown adjustments, dates, assumed class, source and shared-pending state captured; no live owner bill. Large 2x layouts remain vertically long (scrollable by design); no promise of complete accessibility or all protected-host states.
+
+## Scope and integration readiness
+
+Read-only comparison at inspection: product lead 2cc9d579e353d504f1e32e6c2d3629defe1ded04, architecture lead dc3756940d48dd58765fa38e894158b112e2ef44. Their independent deltas (9 and 65 paths from respective bases) do not intersect the 45-path verified quality delta below. This is a file overlap check only; no merge or combined test performed. Lead owns branch reconciliation after approval.
+
+| Change | Path |
+|---|---|
+| added | `.github/workflows/product-quality-device.yml` |
+| added | `.github/workflows/product-quality-scope.yml` |
+| modified | `app/src/androidTest/java/pk/nisar/solarmaster/HomeDashboardUiTest.kt` |
+| modified | `app/src/androidTest/java/pk/nisar/solarmaster/ProductPlanningUiTest.kt` |
+| added | `app/src/androidTest/java/pk/nisar/solarmaster/quality/AdaptiveQualityUiTest.kt` |
+| added | `app/src/androidTest/java/pk/nisar/solarmaster/quality/BillFinanceUiTest.kt` |
+| added | `app/src/androidTest/java/pk/nisar/solarmaster/quality/EvidenceAndPhotoUiTest.kt` |
+| added | `app/src/androidTest/java/pk/nisar/solarmaster/quality/HistoricalEvidenceUiTest.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/core/finance/BillFinancialHistory.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/core/finance/DomesticTariffEngine.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/core/finance/MeterBillForecast.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/BatteryCycleCard.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/BillHistoryScreen.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/BillPhotoReview.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/Components.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/DemandPlanningCard.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/HistoricalPerformanceCards.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/HistoricalReplayCard.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/HomeDashboardCards.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/MaintenanceOutcomeCard.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/PeriodicHealthReportHistory.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/SolarPlanningCard.kt` |
+| modified | `app/src/main/java/pk/nisar/solarmaster/ui/SunsetAuditCard.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/ui/quality/BillFinanceOverview.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/ui/quality/EvidenceDisclosure.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/ui/quality/MeasuredEnergyTrend.kt` |
+| added | `app/src/main/java/pk/nisar/solarmaster/ui/quality/PlanningChartPresentation.kt` |
+| added | `app/src/test/java/pk/nisar/solarmaster/finance/BillFinancialHistoryTest.kt` |
+| added | `app/src/test/java/pk/nisar/solarmaster/finance/DomesticTariffEngineTest.kt` |
+| added | `app/src/test/java/pk/nisar/solarmaster/finance/MeterBillForecastTest.kt` |
+| added | `app/src/test/java/pk/nisar/solarmaster/quality/PaletteContrastTest.kt` |
+| added | `docs/PRODUCT_QUALITY_HANDOVER.md` |
+| added | `docs/PRODUCT_QUALITY_PROGRESS.md` |
+| added | `docs/product-quality/BASELINE_REVIEW.md` |
+| added | `docs/product-quality/CONTRAST_REVIEW.md` |
+| added | `docs/product-quality/IESCO_TARIFF_EVIDENCE.md` |
+| added | `docs/product-quality/INTEGRATION_REQUESTS.md` |
+| added | `docs/product-quality/VERIFIED_UI_REVIEW_3CCBE6C.md` |
+| added | `docs/product-quality/VERIFIED_UI_REVIEW_FB76943.md` |
+| added | `docs/product-quality/profile/FIRST_PROFILE.md` |
+| added | `docs/product-quality/profile/QualityProfileFixtureTest.kt` |
+| added | `docs/product-quality/profile/README.md` |
+| added | `docs/product-quality/profile/run_profile.sh` |
+| added | `docs/product-quality/profile/summarize_profile.py` |
+| added | `docs/product-quality/run_device_suites.sh` |
+
+The handover/scope-check files were lead setup files, unchanged by quality after initial ownership clarification. This verification/profile marker changes only quality-owned docs and CI scripts/workflow, no application or test sources.
+
+## Open gates / decision
+
+- Q1 component-level device and visual acceptance achieved; actual TalkBack, full protected hosts (manual/hold/trip/fault/budget/pending readback/navigation), actual combined role behavior and owner aesthetic review remain.
+- Q2 verified base/energy charges and typed conditional range; live input and authoritative shared snapshot integration blocked until owner-reviewed private proof, actual BillIdentity callback, source/window/rate terms, publication expiry and fencing supplied by lead. No exact all-in payable forecast, utility eligibility claim, or future rate assumption. Unknown levies remain unknown. See [integration requests](INTEGRATION_REQUESTS.md) and [tariff evidence](IESCO_TARIFF_EVIDENCE.md).
+- Q3 two comparative runs, custom layout withdrawn after strict text regression. Final same-fixture baseline versus verified code comparison initiated with reversed order; no result yet. See [first profile](profile/FIRST_PROFILE.md), [second profile](profile/SECOND_PROFILE.md). Real-phone performance/battery, backend queries, all rendering paths remain separate.
+- Q4 freeze this application code as independent candidate, not integrated acceptance. Final profile evidence and lead combined exact-commit tests required. No physical actuation, deployment, release, paid-service use or protected edits.
+
+Do not restart or discard any completed work. No merge to another branch. The lead must own final combined acceptance.
