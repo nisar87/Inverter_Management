@@ -81,10 +81,11 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         val sent = if (resend) actuator.switchTo(on) else true
         val seen = actuator.readState()
         val observed = when (seen) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }
-        send("request.readback", JSONObject().put("observed", observed), "rb-${r.requestId}")
-        val ok = sent && seen == on
-        val result = if (ok) "CONFIRMED" else "UNCONFIRMED"
-        send("request.confirm", JSONObject().put("outcome", result), "cf-${r.requestId}")
+        val recorded = send("request.readback", JSONObject().put("observed", observed), "rb-${r.requestId}").ok
+        // "Confirmed" needs the breaker's own read-back AND the server accepting that record under the current authority. Anything else is uncertain.
+        val wanted = if (sent && seen == on) "CONFIRMED" else "UNCONFIRMED"
+        val accepted = recorded && send("request.confirm", JSONObject().put("outcome", wanted), "cf-${r.requestId}").ok
+        val result = if (accepted) wanted else "UNCONFIRMED"
         // The shared timeline records what the breaker actually did, after its own read-back, and who asked.
         link.sharedEvent("grid.switch", JSONObject().put("atMs", nowMs()).put("source", "MANUAL").put("action", if (on) "ON" else "OFF")
             .put("solarW", solarW()?.let { Math.round(it).toDouble() } ?: JSONObject.NULL).put("reason", "Requested from a phone").put("result", result).put("requestId", r.requestId), "sw-${r.requestId}", gen)

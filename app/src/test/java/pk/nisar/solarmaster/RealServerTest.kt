@@ -211,7 +211,7 @@ class RealServerTest {
         assertTrue(page.requests.none { it.state == "CONFIRMED" })
         assertTrue(page.events.none { it.type == "grid.switch" && it.payload.getString("result") == "CONFIRMED" })
         // The old master can no longer write anything for that request, and the server shows it needs a human review.
-        assertEquals("needs_review", if (page.requests.any { it.state == "UNCONFIRMED" }) "needs_review" else "lost")
+        assertTrue("the server marks it as needing review", page.requests.any { it.state == "UNCONFIRMED" })
         assertEquals("not_controller", master.link.sharedEvent("request.confirm", JSONObject().put("requestId", out.single().requestId).put("outcome", "CONFIRMED"), "late-1", gen).reason)
     }
 }
