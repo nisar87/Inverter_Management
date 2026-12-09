@@ -72,7 +72,7 @@ test('a newly paired secondary phone receives live data, history and preferences
   const master = s.phone(m.token); const gen = s.authority.generation;
   await master.post('/api/device/heartbeat', { generation: gen });
   await master.post('/api/device/shared/telemetry', { generation: gen, snapshot: { atMs: T, pvW: 1850, loadW: 640, battV: 51.2, battA: 3.5, status: { pvPower: 1850, soc: 82, gridV: 0 } } });
-  await master.post('/api/device/shared/event', { opId: op(), type: 'pref.set', payload: { key: 'tariff_mode', value: 'protected' }, generation: gen });
+  await master.post('/api/device/shared/event', { opId: op(), type: 'pref.set', payload: { key: 'warn_levels', value: 'protected' }, generation: gen });
   await master.post('/api/device/shared/event', { opId: op(), type: 'meter.row', payload: { meter: 0, kind: 'observation', atMs: T - 1000, value: 5000, generation: 1, source: 'phone-AAAA-0001' }, generation: gen });
   s.tickVendor(); assert.strictEqual(s.vendorCalls(), 0, 'no vendor request while a master phone is collecting, and none without a key');
   // A second phone pairs later and syncs everything it needs.
@@ -87,7 +87,7 @@ test('a newly paired secondary phone receives live data, history and preferences
   // It can request a manual operation, and can change a shared preference, but cannot execute.
   assert.strictEqual((await second.post('/api/device/shared/event', { opId: op(), type: 'request.submit', payload: { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' }, generation: gen })).code, 200);
   assert.strictEqual((await second.post('/api/device/shared/event', { opId: op(), type: 'request.authorize', payload: { requestId: 'r1' }, generation: gen })).body.reason, 'not_controller');
-  assert.strictEqual((await second.post('/api/device/shared/event', { opId: op(), type: 'pref.set', payload: { key: 'tariff_mode', value: 'standard' }, generation: gen })).code, 200);
+  assert.strictEqual((await second.post('/api/device/shared/event', { opId: op(), type: 'pref.set', payload: { key: 'warn_levels', value: 'standard' }, generation: gen })).code, 200);
   assert.strictEqual((await master.post('/api/device/shared/event', { opId: op(), type: 'request.authorize', payload: { requestId: 'r1' }, generation: gen })).code, 200);
   await s.stop();
 });
@@ -120,5 +120,21 @@ test('collector mode: once a master exists the host never asks the vendor, even 
   await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 1, 'the master went quiet: the host still does NOT poll (one collector per installation)');
   const v = (await master.get('/api/device/vendor/status')).body;
   assert.strictEqual(v.status, null, 'a stale master reading is not served as current'); assert.strictEqual(v.source, 'master'); assert.ok(v.receivedAgeMs > 300_000);
+  await s.stop();
+});
+
+test('ARCH-12: only the healthy master phone can receive the vendor credentials; viewers, revoked and stale phones get nothing', async () => {
+  const s = await boot({ apiKey: 'HOST-KEY' });
+  const a = (await redeem(s, (await s.o('POST', '/api/authority/pair', {})).body.code, 'phone-AAAA-0001')).body;
+  const b = (await redeem(s, (await s.o('POST', '/api/authority/pair', {})).body.code, 'phone-BBBB-0002')).body;
+  const master = s.phone(a.token), second = s.phone(b.token);
+  assert.strictEqual((await master.get('/api/device/vendor/credentials')).code, 403, 'no fresh heartbeat yet');
+  await master.post('/api/device/heartbeat', { generation: s.authority.generation });
+  const got = await master.get('/api/device/vendor/credentials');
+  assert.strictEqual(got.code, 200); assert.strictEqual(got.body.inverterKey, 'HOST-KEY');
+  assert.strictEqual((await second.get('/api/device/vendor/credentials')).code, 403);
+  assert.strictEqual((await s.call('GET', '/api/device/vendor/credentials', undefined, {})).code, 401);
+  s.clock.t += 120_000;
+  assert.strictEqual((await master.get('/api/device/vendor/credentials')).code, 403, 'a master that stopped heartbeating is no longer trusted with the key');
   await s.stop();
 });

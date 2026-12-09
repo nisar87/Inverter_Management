@@ -112,8 +112,11 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
             send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_sent"), "ns-${r.requestId}")
             return Outcome(r.requestId, "ABANDONED")
         }
+        // Already where the owner wants it: nothing is sent and nothing is claimed as a change. (The grant is still used up.)
+        var needed = true
         val sent = synchronized(dispatchLock) {
             if (!fresh() || !ledger.begin(grant.id)) false
+            else if (actuator.readState() == on) { needed = false; true }
             else actuator.switchTo(on, DispatchFence { fresh() })
         }
         if (!sent) {
@@ -121,10 +124,10 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
             send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_sent"), "ns-${r.requestId}")
             return Outcome(r.requestId, "ABANDONED")
         }
-        return finish(r, on, gen, grantId = grant.id, sent = true)
+        return finish(r, on, gen, grantId = grant.id, sent = true, changed = needed)
     }
 
-    private fun finish(r: SharedRequest, on: Boolean, gen: Long, grantId: String?, sent: Boolean?): Outcome {
+    private fun finish(r: SharedRequest, on: Boolean, gen: Long, grantId: String?, sent: Boolean?, changed: Boolean? = null): Outcome {
         fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
         val seen = actuator.readState()
         val observed = when (seen) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }
@@ -136,8 +139,8 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         val result = if (accepted) wanted else "UNCONFIRMED"
         // The shared timeline records what the breaker actually did, after its own read-back, and who asked.
         val sw = JSONObject().put("atMs", nowMs()).put("source", "MANUAL").put("action", if (on) "ON" else "OFF")
-            .put("solarW", solarW()?.let { Math.round(it).toDouble() } ?: JSONObject.NULL).put("reason", "Requested from a phone").put("result", result).put("requestId", r.requestId)
-        grantId?.let { sw.put("grantId", it) }
+            .put("solarW", solarW()?.let { Math.round(it).toDouble() } ?: JSONObject.NULL).put("reason", if (changed == false) "Already in that state" else "Requested from a phone").put("result", result).put("requestId", r.requestId)
+        grantId?.let { sw.put("grantId", it) }; changed?.let { sw.put("changed", it) }
         link.sharedEvent("grid.switch", sw, "sw-${r.requestId}", gen)
         return Outcome(r.requestId, result)
     }

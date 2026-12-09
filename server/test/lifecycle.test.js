@@ -107,7 +107,7 @@ test('extended meter, bill and maintenance rows keep source, generation, quality
   assert.strictEqual(w(s, B, 'meter.row', { meter: 0, kind: 'source', atMs: T - 600, value: 0, generation: 0, periodStart: 'ab'.repeat(32) }).reason, 'not_controller');
   assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'source', atMs: T - 600, value: 0, generation: 0, periodStart: 'ab'.repeat(32) }).ok);
   assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'observation', atMs: T - 400, value: 777, generation: T - 900 }).ok, 'generation is the selection time, portable across phones');
-  const bill = { meter: 0, revision: 1, readingDate: '2026-12-01', savedAt: T, provenance: 'manual', details: { units: 412, amount: 18250.5, taxes: 1200, note: 'ok' } };
+  const bill = { meter: 0, revision: 1, readingDate: '2026-12-01', savedAt: T, provenance: 'manual', details: { readingDate: '2026-12-01', units: 412, amount: 18250, taxes: 1200 } };
   assert.ok(w(s, B, 'bill.record', bill).ok);
   assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { ...bill.details, units: 413 } }).reason, 'fact_conflict');
   assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { nested: { a: 1 } } }).reason, 'invalid');
@@ -123,14 +123,14 @@ test('actual switching history is master-only; preferences and day totals are la
   const sw = { atMs: T, source: 'AUTO', action: 'OFF', solarW: 1850, reason: 'Sufficient solar power', result: 'CONFIRMED' };
   assert.strictEqual(w(s, B, 'grid.switch', sw).reason, 'not_controller');
   assert.ok(w(s, A, 'grid.switch', sw).ok);
-  assert.ok(w(s, B, 'pref.set', { key: 'tariff_mode', value: 'a' }).ok);
+  assert.ok(w(s, B, 'pref.set', { key: 'warn_levels', value: 'a' }).ok);
   const only = s.shared.read(0, ['grid.switch']);
   assert.deepStrictEqual(only.events.map((e) => e.type), ['grid.switch'], 'a type filter returns just that kind');
   assert.strictEqual(only.upTo, only.events[0].rev);
   const rev = s.shared.rev;
-  assert.ok(w(s, A, 'pref.set', { key: 'tariff_mode', value: 'a' }).duplicate);
+  assert.ok(w(s, A, 'pref.set', { key: 'warn_levels', value: 'a' }).duplicate);
   assert.strictEqual(s.shared.rev, rev);
-  assert.ok(w(s, A, 'pref.set', { key: 'tariff_mode', value: 'b' }).ok);
+  assert.ok(w(s, A, 'pref.set', { key: 'warn_levels', value: 'b' }).ok);
   close(s);
 });
 
@@ -249,5 +249,48 @@ test('ARCH-11: telemetry is served with the server-measured age and never from a
   const t = s.shared.read(0).telemetry; assert.strictEqual(t.ageMs, 42_000);
   const nonce = s.authority.beginTransfer(A, B).nonce; s.authority.acceptTransfer(B, nonce);
   assert.strictEqual(s.shared.read(0).telemetry, null, 'the old master\'s reading is not served after authority changes');
+  close(s);
+});
+
+// ---- audit ARCH-09: exact schemas, authority-only measurements, replay across compaction ----
+test('ARCH-09: preferences are an exact typed allowlist; secrets and invented names are refused', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  assert.ok(w(s, B, 'pref.set', { key: 'rate', value: '31.5' }).ok);
+  for (const bad of [{ key: 'api_key', value: 'abc' }, { key: 'device_token', value: 'x' }, { key: 'rate', value: 'abc' }, { key: 'rate', value: '99999999999' }, { key: 'lat', value: '123' },
+    { key: 'ai_auto', value: 'yes' }, { key: 'warn_levels', value: '<script>' }, { key: '__proto__', value: '1' }, { key: 'constructor', value: '1' }])
+    assert.strictEqual(w(s, B, 'pref.set', bad).reason, 'invalid', JSON.stringify(bad));
+  close(s);
+});
+
+test('ARCH-09: daily totals are measurements and only the master may record them', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const d = { date: '2026-12-08', pv: 1, pvBatt: 0, gridBatt: 0, battLoad: 0, gridLoad: 0, outLoad: 0, peakPv: 1, peakLoad: 1 };
+  assert.strictEqual(w(s, B, 'day.row', d).reason, 'not_controller'); assert.ok(w(s, A, 'day.row', d).ok);
+  close(s);
+});
+
+test('ARCH-09: a bill needs a real date, a unit count and an amount; unknown fields and missing values are refused, not zeroed', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const bill = (details, readingDate = '2026-12-01') => ({ meter: 0, revision: 1, readingDate, savedAt: T, provenance: 'manual', details });
+  assert.ok(w(s, B, 'bill.record', bill({ readingDate: '2026-12-01', units: 412, amount: 18250, taxes: null })).ok);
+  for (const [d, date] of [[{ readingDate: '2026-12-02', units: 1, amount: 1 }, '2026-12-02'.replace('02', '03')], [{ readingDate: '2026-12-03', amount: 5 }, '2026-12-03'], [{ readingDate: '2026-12-04', units: -1, amount: 5 }, '2026-12-04'],
+    [{ readingDate: '2026-12-05', units: 1, amount: 5, secret: 'x' }, '2026-12-05'], [{ readingDate: '2026-13-45', units: 1, amount: 5 }, '2026-13-45'], [{ readingDate: '2026-12-06', units: 1.5, amount: 5 }, '2026-12-06']])
+    assert.strictEqual(w(s, B, 'bill.record', bill(d, date)).reason, 'invalid', JSON.stringify(d));
+  close(s);
+});
+
+test('ARCH-09: a delayed retry of a superseded write cannot overwrite newer data after compaction and restart', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')); const clock = { t: T };
+  let s = boot(dir, clock, 6); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const old = 'op-old-0000001', gen = s.authority.generation;
+  assert.ok(s.shared.write({ deviceId: B, generation: gen, opId: old, type: 'pref.set', payload: { key: 'rate', value: '10' } }).ok);
+  assert.ok(w(s, B, 'pref.set', { key: 'rate', value: '20' }).ok);
+  for (let i = 0; i < 8; i++) w(s, B, 'pref.set', { key: 'rate', value: String(21 + i) });
+  assert.ok(s.shared.compactions > 0, 'compaction ran and dropped the superseded write');
+  const pref = (x) => x.shared.read(0).events.filter((e) => e.type === 'pref.set').pop().payload.value;
+  const retry = () => s.shared.write({ deviceId: B, generation: s.authority.generation, opId: old, type: 'pref.set', payload: { key: 'rate', value: '10' } });
+  const r1 = retry(); assert.ok(r1.ok && r1.duplicate, 'the old operation is recognised even though its event was compacted away'); assert.strictEqual(pref(s), '28');
+  close(s); s = boot(dir, clock, 6);
+  const r2 = retry(); assert.ok(r2.ok && r2.duplicate); assert.strictEqual(pref(s), '28', 'still recognised after a restart');
   close(s);
 });

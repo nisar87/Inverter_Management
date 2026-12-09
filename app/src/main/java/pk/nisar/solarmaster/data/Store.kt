@@ -135,6 +135,30 @@ object Store {
     fun quiet(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply() }
     fun quiet(k: String, v: String) { p.edit().putString(k, v).apply() }
 
+    /**
+     * One synchronous, atomic write: the received shared settings, the "last seen" markers and the sync cursor. Used so the cursor can
+     * never move without the data it stands for (a process death keeps either all of it or none).
+     */
+    @Synchronized fun commitShared(cursorKey: String, cursor: Long, prefs: Map<String, Pair<String, Char>>, seenPrefix: String): Boolean {
+        val e = p.edit()
+        e.putLong(cursorKey, maxOf(p.getLong(cursorKey, 0L), cursor))
+        for ((k, tv) in prefs) {
+            val (text, kind) = tv
+            val ok = when (val old = p.all[k]) {
+                is Float -> text.toFloatOrNull()?.let { e.putFloat(k, it) } != null
+                is Int -> text.toIntOrNull()?.let { e.putInt(k, it) } != null
+                is Long -> text.toLongOrNull()?.let { e.putLong(k, it) } != null
+                is Boolean -> text.toBooleanStrictOrNull()?.let { e.putBoolean(k, it) } != null
+                is String -> { e.putString(k, text); true }
+                null -> when (kind) { 'f' -> text.toFloatOrNull()?.let { e.putFloat(k, it) } != null; 'i' -> text.toIntOrNull()?.let { e.putInt(k, it) } != null
+                    'b' -> text.toBooleanStrictOrNull()?.let { e.putBoolean(k, it) } != null; else -> { e.putString(k, text); true } }
+                else -> false
+            }
+            if (ok) e.putString(seenPrefix + k, text)
+        }
+        val done = e.commit(); bump(); return done
+    }
+
     // ---- general config
     val pollSec: Int get() = i("poll_sec", 60).coerceIn(30, 600)
     val liveEnabled: Boolean get() = b("live", true)

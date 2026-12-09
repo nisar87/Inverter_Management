@@ -3,6 +3,7 @@ package pk.nisar.solarmaster.data.db
 import androidx.room.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.WeatherRepository
 import java.time.LocalDate
 import java.util.concurrent.Callable
@@ -23,11 +24,13 @@ interface MeterJournalDao {
     @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter AND atMs = :at LIMIT 1") fun find(kind: String, meter: Int, at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs = :at ORDER BY id LIMIT 1") fun selectionAt(at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE id = :id") fun byId(id: Long): MeterJournalRow?
-    @Query("SELECT * FROM meter_journal WHERE kind = :kind ORDER BY id DESC LIMIT 1")
+    /** Latest by TIME, not by arrival: a late record from another phone must never become "the latest" because it was inserted last. Ties are settled the same way on every phone. */
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind ORDER BY atMs DESC, meter DESC, id DESC LIMIT 1")
     fun latest(kind: String): MeterJournalRow?
-    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter ORDER BY id DESC LIMIT 1")
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter ORDER BY atMs DESC, id DESC LIMIT 1")
     fun latestFor(kind: String, meter: Int): MeterJournalRow?
-    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND atMs <= :at ORDER BY atMs DESC, id DESC LIMIT 1")
+    @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs > :at ORDER BY atMs, meter, id") fun selectionsAfter(at: Long): List<MeterJournalRow>
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND atMs <= :at ORDER BY atMs DESC, meter DESC, id DESC LIMIT 1")
     fun before(kind: String, at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = 'observation' AND atMs > :at ORDER BY atMs, id")
     fun after(at: Long): List<MeterJournalRow>
@@ -117,13 +120,16 @@ object MeterRepository {
                     observations.lastOrNull()?.atMs, selection?.atMs, latestBills=latestBills, outlooks=outlooks)
             })
         } catch (e: Exception) { MeterSnapshot(error = "Meter history unavailable; no budget can be confirmed") }
-        state.value = snapshot
-        return snapshot
+        // Selections that arrived out of order from another phone stay flagged until the owner confirms the physical meter again.
+        val shown = if (Store.b("meter_selection_review", false) && snapshot.error == null) snapshot.copy(error = "Meter selections from two phones disagree. Confirm the physical meter before trusting any budget.") else snapshot
+        state.value = shown
+        return shown
     }
 
     /** -1 denotes changeover in progress or an unknown physical selection. */
     @Synchronized fun select(meter: Int, now: Long = System.currentTimeMillis()) {
         require(meter in -1..1)
+        Store.quiet("meter_selection_review", false)           // the owner has now confirmed the physical meter
         val database = db()
         database.runInTransaction(Runnable {
             val dao = database.meterJournal()

@@ -22,6 +22,8 @@ data class LinkResult<T>(val value: T?, val code: Int, val reason: String?) {
 data class AuthorityState(val controllerId: String?, val generation: Long, val state: String, val heartbeatAgeMs: Long?,
                           val controllerHealthy: Boolean, val intentMode: String, val intentGen: Long, val intentBy: String?,
                           val you: String?, val youAreController: Boolean, val vendorWaitMs: Long = 0)
+/** Held in memory only; stored by the caller in encrypted storage. */
+class VendorCredentials(val inverterKey: String?, val tuyaId: String?, val tuyaKey: String?) { override fun toString() = "VendorCredentials(<hidden>)" }
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
 data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
@@ -92,6 +94,12 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
             if (j.isNull("heartbeatAgeMs")) null else j.getLong("heartbeatAgeMs"), j.optBoolean("controllerHealthy", false),
             intent.getString("mode"), intent.getLong("gen"), intent.text("by"),
             j.text("you"), j.optBoolean("youAreController", false), j.optLong("vendorWaitMs", 0))
+    }
+
+    /** Master only. The vendor credentials the host holds for this installation; null parts mean the host has none. Never log the result. */
+    fun credentials(): LinkResult<VendorCredentials> = call("GET", "/api/device/vendor/credentials", null) { j ->
+        val t = j.optJSONObject("tuya")
+        VendorCredentials(j.text("inverterKey"), t?.optString("id")?.ifEmpty { null }, t?.optString("key")?.ifEmpty { null })
     }
 
     fun heartbeat(generation: Long): LinkResult<Boolean> = call("POST", "/api/device/heartbeat", JSONObject().put("generation", generation)) { it.optBoolean("ok", false).takeIf { ok -> ok } }

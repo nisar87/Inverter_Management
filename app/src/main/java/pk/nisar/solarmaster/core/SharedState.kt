@@ -43,7 +43,9 @@ object SharedParse {
 /** One confirmed (or uncertain) change of the grid breaker, as recorded by the master after its own read-back. */
 data class SwitchEntry(val atMs: Long, val source: String, val action: String, val solarW: Double?, val reason: String, val result: String, val requestId: String?, val intent: String?,
                        /** How long the breaker then stayed in this state, from the next recorded change. Null for the latest one. */
-                       val heldMs: Long? = null)
+                       val heldMs: Long? = null,
+                       /** False when the breaker was already in the requested state: no transition happened, so nothing starts or ends a period. */
+                       val changed: Boolean = true)
 
 /** An inverter-setting change as the master recorded it (the lease, then the result). Same on every phone. */
 data class SharedChange(val commandId: String, val key: String, val from: String, val to: String, val atMs: Long, val by: String, val state: String)
@@ -66,14 +68,16 @@ object SharedProjection {
         val raw = events.filter { it.type == "grid.switch" }.map {
             val p = it.payload
             SwitchEntry(p.getLong("atMs"), p.getString("source"), p.getString("action"), if (p.isNull("solarW")) null else p.getDouble("solarW"),
-                p.getString("reason"), p.getString("result"), p.optText("requestId"), p.optText("intent"))
+                p.getString("reason"), p.getString("result"), p.optText("requestId"), p.optText("intent"), changed = !p.has("changed") || p.optBoolean("changed", true))
         }.distinctBy { it.atMs to it.action }.sortedBy { it.atMs }
-        // A period is measured only between two CONFIRMED changes. An uncertain one never becomes a known duration.
+        // A period is measured only between two CONFIRMED changes that follow each other with nothing uncertain in between, and the second
+        // must be the opposite state. An uncertain change, or a "request" that found the breaker already there, never turns into a known
+        // duration (the breaker may have been in either state while we were not watching).
         val out = ArrayList<SwitchEntry>()
-        for (i in raw.indices) {
-            val e = raw[i]
-            val next = raw.drop(i + 1).firstOrNull { it.result == "CONFIRMED" }
-            out += if (e.result == "CONFIRMED" && next != null) e.copy(heldMs = next.atMs - e.atMs) else e
+        val moves = raw.filter { it.changed }
+        for (e in raw) {
+            val next = if (e.changed && e.result == "CONFIRMED") moves.firstOrNull { it.atMs > e.atMs } else null
+            out += if (next != null && next.result == "CONFIRMED" && next.action != e.action) e.copy(heldMs = next.atMs - e.atMs) else e
         }
         return out.reversed()
     }

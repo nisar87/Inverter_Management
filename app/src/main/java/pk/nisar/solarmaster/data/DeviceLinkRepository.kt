@@ -65,7 +65,8 @@ object DeviceLinkRepository {
     private val syncLock = Any()
     private val applyLock: Any get() = dispatchLock
 
-    private data class Identity(val origin: String, val credential: String)
+    /** Everything one sync run needs, captured once. The credential is carried with the origin, so a new credential can never be sent to an old origin or the reverse. */
+    private data class Identity(val origin: String, val credential: String, val token: String)
 
     fun deviceId(): String {
         val saved = Store.s("device_id", "")
@@ -82,9 +83,11 @@ object DeviceLinkRepository {
         val origin = ServerUrl.normalize(Store.s("server_url", "")) ?: return null
         val token = Store.deviceToken.takeIf { it.isNotEmpty() } ?: return null
         if (Store.s("device_token_origin", "") != origin) return null
-        return Identity(origin, fingerprint(token))
+        return Identity(origin, fingerprint(token), token)
     }
-    private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { Store.deviceToken.ifEmpty { null } })
+    private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { id.token })
+    /** Names this installation for everything the sync remembers (cursor, outbox marks, conflicts). Another server or phone id gives a separate scope. */
+    private fun scopeOf(id: Identity) = java.security.MessageDigest.getInstance("SHA-256").digest((id.origin + "|" + deviceId()).toByteArray()).take(6).joinToString("") { "%02x".format(it) }
     val configured: Boolean get() = identity() != null
     /**
      * Membership is remembered separately from the credential. Losing the token, the keystore, or the origin match, or disconnecting
@@ -260,6 +263,10 @@ object DeviceLinkRepository {
                 val hb = l.heartbeat(s.generation)
                 val a = if (hb.ok) l.authorize(s.generation, s.intentGen) else null
                 if (a != null && a.ok) approval = Approval(id.origin, id.credential, s.generation, s.intentGen, mono, "cycle")
+                if (hb.ok) provision(l)
+            } else if (Store.b("keys_provisioned", false)) {
+                // This phone stopped being the master: the credentials the server handed it go with the role.
+                Store.apiKey = ""; Store.tuyaId = ""; Store.tuyaKey = ""; Store.set("keys_provisioned", false)
             }
         }
         synchronized(dispatchLock) { synchronized(applyLock) {
@@ -271,6 +278,18 @@ object DeviceLinkRepository {
                 error = when { st.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 401 -> "This phone is no longer enrolled."; else -> "The server answered with an error." },
                 notice = prev.notice)
         } }
+    }
+
+    /**
+     * A master that holds no inverter key asks the server for the installation's credentials. The server answers only the healthy master,
+     * over this authenticated link. Keys the owner typed on this phone are never replaced. Nothing is logged or shown.
+     */
+    private fun provision(l: DeviceLink) {
+        if (Store.apiKey.isNotEmpty() && !Store.b("keys_provisioned", false)) return
+        if (Store.apiKey.isNotEmpty() && Store.tuyaId.isNotEmpty()) return
+        val c = l.credentials().value ?: return
+        if (c.inverterKey != null && Store.apiKey.isEmpty()) { Store.apiKey = c.inverterKey; Store.set("keys_provisioned", true) }
+        if (c.tuyaId != null && c.tuyaKey != null && Store.tuyaId.isEmpty()) { Store.tuyaId = c.tuyaId; Store.tuyaKey = c.tuyaKey; Store.set("keys_provisioned", true) }
     }
 
     /** Resolve an earlier uncertain submission by repeating the SAME operation id: the server answers with what it already did. */
@@ -385,16 +404,21 @@ object DeviceLinkRepository {
         try { link(id).sharedEvent("command.finish", JSONObject().put("commandId", commandId).put("outcome", outcome), opId = "finish-$commandId".take(64), generation = state.value.status?.generation) } catch (e: Exception) { }
     }
 
-    private var loop: kotlinx.coroutines.Job? = null
-    /** Heartbeats on their own schedule, independent of inverter polling and database work. */
+    private var loops: List<kotlinx.coroutines.Job> = emptyList()
+    /**
+     * Three independent loops, so slow or large data transfers can never delay the heartbeat that keeps the master's authority alive:
+     * authority (status, heartbeat, approval), shared data (bounded, cancellable, single-flight) and command requests.
+     */
     @Synchronized fun startLoop() {
-        if (loop?.isActive == true) return
-        loop = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+        if (loops.any { it.isActive }) return
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        fun every(ms: Long, body: () -> Unit) = scope.launch {
             while (true) {
-                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) { sync(); syncShared(); runRequests(); SwitchTimeline.refresh() } } catch (e: Exception) { }
-                kotlinx.coroutines.delay(10_000)
+                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) body() } catch (e: Exception) { }
+                kotlinx.coroutines.delay(ms)
             }
         }
+        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() })
     }
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
@@ -421,16 +445,26 @@ object DeviceLinkRepository {
     @Volatile private var lastSharedMono = 0L
 
     /** Meters, bills, maintenance and shared settings, both ways, at most every 30 seconds and only while the server has confirmed this phone. */
+    private val sharedFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     fun syncShared(mono: Long = monoClock()) {
         val id = identity() ?: return
         if (state.value.lastOkMono == null || mono - lastSharedMono in 0..29_999L) return
-        lastSharedMono = mono
-        val startEpoch = epoch.get()
-        val report = try {
-            SharedSyncEngine(link(id), RoomSyncStore(deviceId()), deviceId(), { state.value.status?.generation }, { state.value.role(monoClock()) == DeviceRole.CONTROLLER }).cycle()
-        } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
-        if (epoch.get() == startEpoch) { sharedReport.value = report; if (report.applied > 0) Store.bump() }
+        if (!sharedFlight.compareAndSet(false, true)) return                      // one sync at a time
+        try {
+            lastSharedMono = mono
+            val startEpoch = epoch.get()
+            // Bound to this installation for its whole life: if the phone is unlinked, re-enrolled, given a new credential or pointed at another
+            // server, the run stops before its next change and its result is discarded.
+            val stillMine = { epoch.get() == startEpoch && identity() == id }
+            val report = try {
+                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { state.value.role(monoClock()) == DeviceRole.CONTROLLER }, stillMine).cycle()
+            } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
+            if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0 }
+        } finally { sharedFlight.set(false) }
     }
+
+    /** Disagreements and refused uploads that need a person, for this installation. */
+    fun syncConflicts(): List<SyncConflict> = identity()?.let { try { RoomSyncStore(deviceId(), scopeOf(it)).conflicts() } catch (e: Exception) { emptyList() } } ?: emptyList()
 
     fun refreshAi() {
         val id = identity() ?: return

@@ -1,6 +1,7 @@
 'use strict';
 // Solar Master web server. No dependencies. Configuration only through environment variables:
 //   SOLAR_API_KEY        the vendor key (never written to disk or to any log)
+//   TUYA_DEVICE_ID / TUYA_LOCAL_KEY   optional; given only to the healthy master phone
 //   PASSCODE_HASH        output of: node hash.js <passcode>
 //   PORT                 default 8080
 const http = require('http');
@@ -15,7 +16,7 @@ const { SharedLog } = require('./shared');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, publicUrl = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, publicUrl = null, tuya = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -75,6 +76,14 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? (now || Date.now)() - t.receivedAt : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
         }
         return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil });
+      }
+      // Credential provisioning: the host (which got its secrets from the owner's deployment secrets, never from the APK or repository) hands
+      // the vendor credentials ONLY to the phone that is the healthy master right now, over this authenticated route, never logged.
+      // A phone that is not the master, or whose heartbeat is stale, gets nothing. LAN access to the breaker cannot be provisioned: the master
+      // phone must be on the same network as the breaker.
+      if (req.method === 'GET' && req.url === '/api/device/vendor/credentials') {
+        if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
+        return send(res, 200, { ok: true, generation: authority.generation, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
       }
       if (req.method === 'POST' && req.url === '/api/device/pair/create') {
         if (!pairing) return send(res, 404, { error: 'Pairing is not configured' });
@@ -200,7 +209,8 @@ if (require.main === module) {
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   const pairing = new Pairing({ authority });
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, publicUrl: e.PUBLIC_URL || null });
+  const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, publicUrl: e.PUBLIC_URL || null, tuya });
   setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));

@@ -7,27 +7,63 @@ import pk.nisar.solarmaster.data.db.*
  * The phone's Room tables as a [SyncStore]. Rows are append-only with increasing ids, so "sent" is a high-water id per table plus the
  * ids this phone inserted from the server (which must not be sent back). The meter selection a reading belongs to is exchanged by its
  * time, because local ids mean nothing on another phone.
+ *
+ * Everything this class remembers about the exchange (cursor, high-water marks, conflicts, sent values) lives under [scope], derived from
+ * the server origin and this phone's device id, so switching to another server or installation never reuses another installation's
+ * progress. A run that started for one scope keeps writing only to that scope.
  */
-class RoomSyncStore(private val deviceId: String) : SyncStore {
+class RoomSyncStore(private val deviceId: String, private val scope: String = "x") : SyncStore {
     private fun db() = History.meterDatabase() ?: error("History is not ready")
+    private val ns = "sync_${scope}_"
+    init { migrateLegacy() }
 
-    override var cursor: Long
-        get() = Store.l("shared_cursor", 0L)
-        set(v) = Store.quiet("shared_cursor", v)
+    /** The first build kept this state under global names. The first scope to open adopts it once (an explicit, one-time migration). */
+    private fun migrateLegacy() {
+        if (Store.s("sync_legacy_done", "").isNotEmpty()) return
+        Store.quiet("sync_legacy_done", scope)
+        val old = Store.l("shared_cursor", 0L)
+        if (old > 0) Store.quiet(ns + "cursor", old)
+        for (t in listOf("meter", "bill", "maint")) {
+            Store.l("sync_pushed_$t", 0L).takeIf { it > 0 }?.let { Store.quiet(ns + "pushed_$t", it) }
+            Store.s("sync_applied_$t", "").takeIf { it.isNotEmpty() }?.let { Store.quiet(ns + "applied_$t", it) }
+        }
+        Store.s("day_sent", "").takeIf { it.isNotEmpty() }?.let { Store.quiet(ns + "day_sent", it) }
+    }
+
+    override val cursor: Long get() = Store.l(ns + "cursor", 0L)
     override val installNonce: String get() = Store.s("sync_nonce", "").ifEmpty { java.util.UUID.randomUUID().toString().replace("-", "").also { Store.quiet("sync_nonce", it) } }
 
-    private fun high(t: String) = Store.l("sync_pushed_$t", 0L)
-    private fun appliedIds(t: String): Set<Long> = Store.s("sync_applied_$t", "").split(',').mapNotNull { it.toLongOrNull() }.toSet()
-    private fun markApplied(t: String, id: Long) { Store.quiet("sync_applied_$t", (appliedIds(t) + id).toList().sorted().takeLast(2000).joinToString(",")) }
+    private fun high(t: String) = Store.l(ns + "pushed_$t", 0L)
+    private fun appliedIds(t: String): Set<Long> = Store.s(ns + "applied_$t", "").split(',').mapNotNull { it.toLongOrNull() }.toSet()
+    private fun markApplied(t: String, id: Long) { Store.quiet(ns + "applied_$t", (appliedIds(t) + id).toList().sorted().takeLast(2000).joinToString(",")) }
 
     override fun markPushed(table: String, localId: Long) {
         // Only advance the high-water mark across ids that are sent or came from the server, never past an unsent local row.
         val applied = appliedIds(table); var h = high(table)
         if (localId > h) {
             val gaps = (h + 1 until localId).any { it !in applied }
-            if (!gaps) { h = localId; while ((h + 1) in applied) h++ ; Store.quiet("sync_pushed_$table", h); Store.quiet("sync_applied_$table", applied.filter { it > h }.joinToString(",")) }
+            if (!gaps) { h = localId; while ((h + 1) in applied) h++ ; Store.quiet(ns + "pushed_$table", h); Store.quiet(ns + "applied_$table", applied.filter { it > h }.joinToString(",")) }
             else markApplied(table, localId)                                   // out-of-order success is remembered as "done"
         }
+    }
+
+    override fun markRefused(table: String, localId: Long, reason: String) {
+        // The row is kept in its table and listed as a conflict; it is only removed from the "still to send" set so it is not retried every round.
+        recordConflict(SyncConflict(table, "local#$localId", reason, System.currentTimeMillis()))
+        markPushed(table, localId)
+    }
+
+    override fun conflicts(): List<SyncConflict> = Store.s(ns + "conflicts", "").split('\n').mapNotNull { l ->
+        l.split('\t').takeIf { it.size == 4 }?.let { SyncConflict(it[0], it[1], it[2], it[3].toLongOrNull() ?: 0) } }
+    override fun recordConflict(c: SyncConflict) {
+        val all = (conflicts().filterNot { it.table == c.table && it.key == c.key } + c).takeLast(100)
+        Store.quiet(ns + "conflicts", all.joinToString("\n") { listOf(it.table, it.key, it.reason.replace(Regex("[\\t\\n]"), " ").take(120), it.atMs).joinToString("\t") })
+    }
+
+    private fun failures(): Map<Long, Int> = Store.s(ns + "failures", "").split(',').mapNotNull { it.split(':').takeIf { p -> p.size == 2 }?.let { p -> (p[0].toLongOrNull() ?: return@let null) to (p[1].toIntOrNull() ?: 0) } }.toMap()
+    override fun noteFailure(rev: Long): Int {
+        val m = failures().toMutableMap(); val n = (m[rev] ?: 0) + 1; m[rev] = n
+        Store.quiet(ns + "failures", m.entries.sortedBy { it.key }.takeLast(50).joinToString(",") { "${it.key}:${it.value}" }); return n
     }
 
     private fun <T> unsent(table: String, limit: Int, load: (Long, Int) -> List<Pair<Long, T>>): List<Pair<Long, T>> {
@@ -55,8 +91,21 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
         val d = db(); var result = Applied.EXISTS
         d.runInTransaction(Runnable {
             val dao = d.meterJournal()
-            if (dao.find(row.kind, row.meter, row.atMs) != null) return@Runnable
+            val have = dao.find(row.kind, row.meter, row.atMs)
+            if (have != null) {
+                // The same fact is a no-op; the same key with a DIFFERENT value is a disagreement that a person must settle.
+                if (have.value != row.value || have.periodStart != row.periodStart || have.uncertainty != row.uncertainty) {
+                    recordConflict(SyncConflict("meter", "${row.kind}|${row.meter}|${row.atMs}", "two phones recorded different values", System.currentTimeMillis())); result = Applied.CONFLICT
+                }
+                return@Runnable
+            }
             val local = if (row.kind == "observation" && row.generation != 0L) (dao.selectionAt(row.generation)?.id ?: run { result = Applied.DEFERRED; return@Runnable }) else 0L
+            if (row.kind == "selection") {
+                // A selection that lands BEFORE a later one this phone already holds is a late historical record. It is kept in time order
+                // (the ledger is read by time, never by arrival), and the disagreement is flagged so the owner re-confirms the physical meter.
+                val newer = dao.selectionsAfter(row.atMs)
+                if (newer.any { it.meter != row.meter }) { recordConflict(SyncConflict("meter", "selection|${row.atMs}", "meter selections arrived out of order; confirm the physical meter", System.currentTimeMillis())); Store.quiet("meter_selection_review", true) }
+            }
             val id = dao.insert(MeterJournalRow(atMs = row.atMs, kind = row.kind, meter = row.meter, value = row.value, generation = local, periodStart = row.periodStart, uncertainty = row.uncertainty))
             markApplied("meter", id); result = Applied.INSERTED
         })
@@ -68,7 +117,12 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
         d.runInTransaction(Runnable {
             val dao = d.bills()
             val same = dao.exact(bill.meter, bill.readingDate, bill.revision)
-            if (same != null) { if (detailsOf(same.details) != bill.details && !equalLoose(detailsOf(same.details), bill.details)) result = Applied.CONFLICT; return@Runnable }
+            if (same != null) {
+                if (detailsOf(same.details) != bill.details && !equalLoose(detailsOf(same.details), bill.details)) {
+                    recordConflict(SyncConflict("bill", "${bill.meter}|${bill.readingDate}|r${bill.revision}", "two phones saved different bill values", System.currentTimeMillis())); result = Applied.CONFLICT
+                }
+                return@Runnable
+            }
             val previous = dao.exact(bill.meter, bill.readingDate, bill.revision - 1)?.id
             val id = dao.add(BillRecord(meter = bill.meter, revision = bill.revision, previousId = previous, savedAt = bill.savedAt, provenance = bill.provenance, details = detailsFrom(bill.details)))
             markApplied("bill", id); result = Applied.INSERTED
@@ -80,7 +134,13 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
         val d = db(); var result = Applied.EXISTS
         d.runInTransaction(Runnable {
             val dao = d.maintenance()
-            if (dao.exact(row.task, row.atMs, row.kind) != null) return@Runnable
+            val have = dao.exact(row.task, row.atMs, row.kind)
+            if (have != null) {
+                if (have.dueDate != row.dueDate || have.intervalDays != row.intervalDays || have.lastChecked != row.lastChecked || have.outcome != row.outcome || have.reason != row.reason || have.note != row.note || have.profile != row.profile) {
+                    recordConflict(SyncConflict("maintenance", "${row.task}|${row.atMs}|${row.kind}", "two phones recorded different details", System.currentTimeMillis())); result = Applied.CONFLICT
+                }
+                return@Runnable
+            }
             val id = dao.insert(MaintenanceRow(task = row.task, atMs = row.atMs, kind = row.kind, dueDate = row.dueDate, intervalDays = row.intervalDays, lastChecked = row.lastChecked,
                 outcome = row.outcome, reason = row.reason, note = row.note, profile = row.profile))
             markApplied("maint", id); result = Applied.INSERTED
@@ -90,14 +150,16 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
 
     private val kinds = mapOf("rate" to 'f', "capacity_w" to 'f', "panel_w" to 'f', "lat" to 'f', "lon" to 'f', "reading_day" to 'i', "switch_a" to 'i', "switch_b" to 'i', "pump_month" to 'f', "warn_levels" to 's', "reminder_times" to 's', "ai_auto" to 'b')
     override fun prefs(): Map<String, String> = kinds.keys.mapNotNull { k -> Store.rawPref(k)?.let { k to it } }.toMap()
-    override fun lastSeenPrefs(): Map<String, String> = kinds.keys.mapNotNull { k -> Store.s("seen_pref_$k", "").takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
-    override fun setPrefs(applied: Map<String, String>) {
-        for ((k, v) in applied) { val kind = kinds[k] ?: continue; Store.setRawPref(k, v, kind); Store.quiet("seen_pref_$k", v) }
+    override fun lastSeenPrefs(): Map<String, String> = kinds.keys.mapNotNull { k -> Store.s(ns + "seen_$k", "").takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
+    override fun markPrefsSent(sent: Map<String, String>) { for ((k, v) in sent) if (k in kinds) Store.quiet(ns + "seen_$k", v) }
+    override fun commitPage(prefs: Map<String, String>, cursor: Long) {
+        // One synchronous write holds the received settings, what was last seen, and the cursor together.
+        Store.commitShared(ns + "cursor", cursor, prefs.filterKeys { it in kinds }.mapValues { (k, v) -> v to kinds.getValue(k) }, ns + "seen_")
     }
 
     // Daily totals: sent again whenever they change (the current day keeps growing), received only by phones with no inverter key.
     private fun dayHash(d: DayUsage) = listOf(d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }.hashCode().toString(16)
-    private fun sentDays(): Map<String, String> = Store.s("day_sent", "").split(';').mapNotNull { it.split('=').takeIf { p -> p.size == 2 }?.let { p -> p[0] to p[1] } }.toMap()
+    private fun sentDays(): Map<String, String> = Store.s(ns + "day_sent", "").split(';').mapNotNull { it.split('=').takeIf { p -> p.size == 2 }?.let { p -> p[0] to p[1] } }.toMap()
     override fun pendingDays(limit: Int): List<PortableDay> {
         val sent = sentDays()
         return Store.days.values.filter { sent[it.date] != dayHash(it) }.take(limit).map { PortableDay(it.date, it.pv, it.pvBatt, it.gridBatt, it.battLoad, it.gridLoad, it.outLoad, it.peakPv, it.peakLoad) }
@@ -105,7 +167,7 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
     override fun markDayPushed(d: PortableDay) {
         val h = dayHash(DayUsage(d.date, d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad))
         val m = sentDays().toMutableMap(); m[d.date] = h
-        Store.quiet("day_sent", m.entries.sortedBy { it.key }.takeLast(420).joinToString(";") { "${it.key}=${it.value}" })
+        Store.quiet(ns + "day_sent", m.entries.sortedBy { it.key }.takeLast(420).joinToString(";") { "${it.key}=${it.value}" })
     }
     override fun applyDay(d: PortableDay): Applied {
         if (Store.apiKey.isNotEmpty()) return Applied.EXISTS                 // a phone with its own inverter data keeps it
@@ -118,8 +180,9 @@ class RoomSyncStore(private val deviceId: String) : SyncStore {
         fun detailsOf(d: BillDetails): Map<String, Any?> = linkedMapOf("readingDate" to d.readingDate, "units" to d.units, "amount" to d.amount, "previous" to d.previous, "current" to d.current,
             "classification" to d.classification, "fpa" to d.fpa, "taxes" to d.taxes, "fees" to d.fees, "subsidy" to d.subsidy)
         private fun num(v: Any?): Long? = (v as? Number)?.toLong()
-        fun detailsFrom(m: Map<String, Any?>) = BillDetails(m["readingDate"] as String, num(m["units"]) ?: 0, num(m["amount"]) ?: 0, num(m["previous"]), num(m["current"]),
-            (m["classification"] as? String) ?: "Unknown", num(m["fpa"]), num(m["taxes"]), num(m["fees"]), num(m["subsidy"]))
+        /** Units, amount and the date are required: a bill with a missing figure is refused, never stored as zero. */
+        fun detailsFrom(m: Map<String, Any?>) = BillDetails(m["readingDate"] as? String ?: error("bill without a date"), num(m["units"]) ?: error("bill without units"), num(m["amount"]) ?: error("bill without an amount"),
+            num(m["previous"]), num(m["current"]), (m["classification"] as? String) ?: "Unknown", num(m["fpa"]), num(m["taxes"]), num(m["fees"]), num(m["subsidy"]))
         /** JSON hands back Int where the phone holds Long; compare by value. */
         fun equalLoose(a: Map<String, Any?>, b: Map<String, Any?>) = a.keys == b.keys && a.keys.all { k -> val x = a[k]; val y = b[k]; if (x is Number && y is Number) x.toLong() == y.toLong() else x == y }
     }

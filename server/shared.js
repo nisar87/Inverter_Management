@@ -18,6 +18,7 @@ const OPEN_MS = 5 * 60_000;                     // an unclaimed request lapses
 const AUTH_MS = 60_000;                         // an authorization that is not executed lapses
 const EXEC_MS = 5 * 60_000;                     // an execution with no result becomes uncertain, never "done"
 const PAGE = 200;
+const OP_TAIL_MAX = 60_000;                     // operation ids remembered past compaction
 const GRANT_MS = 10_000;                        // an execution grant is good for seconds, then the phone must not touch the breaker
 const SAME_OBSERVATION_MS = 30 * 60_000;        // an unchanged counter is stored again after this long, so freshness stays provable
 const ms = (v) => Number.isSafeInteger(v) && v >= 1_000_000_000_000 && v <= 4_000_000_000_000;
@@ -27,6 +28,18 @@ const str = (v, n) => typeof v === 'string' && v.length >= 1 && v.length <= n &&
 const text = (v, n) => typeof v === 'string' && v.length <= n && !/[\u0000-\u001f]/.test(v);
 const only = (p, keys) => p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).every((k) => keys.includes(k));
 const scalar = (v) => v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 120 && !/[\u0000-\u001f]/.test(v));
+const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z'));
+/** Shared installation settings: an exact list, each with its own type and range. Anything else (a key, a token, a made-up name) is refused. */
+const num = (lo, hi) => (v) => /^-?\d{1,9}(\.\d{1,6})?$/.test(v) && Number(v) >= lo && Number(v) <= hi;
+const CSV = (v) => /^[0-9A-Za-z:;,._ -]{0,160}$/.test(v);
+const PREFS = {
+  rate: num(0, 10_000), capacity_w: num(100, 100_000), panel_w: num(100, 100_000), lat: num(-90, 90), lon: num(-180, 180),
+  reading_day: num(1, 31), switch_a: num(0, 100_000), switch_b: num(0, 100_000), pump_month: num(0, 100_000),
+  warn_levels: CSV, reminder_times: CSV, ai_auto: (v) => v === 'true' || v === 'false',
+};
+const BILL_FIELDS = { readingDate: isDate, units: (v) => nat(v, 10_000_000), amount: (v) => nat(v, 100_000_000_000), previous: (v) => v === null || nat(v, 10_000_000), current: (v) => v === null || nat(v, 10_000_000),
+  classification: (v) => str(v, 40), fpa: (v) => v === null || nat(v, 100_000_000_000), taxes: (v) => v === null || nat(v, 100_000_000_000), fees: (v) => v === null || nat(v, 100_000_000_000), subsidy: (v) => v === null || nat(v, 100_000_000_000) };
+const billDetails = (d) => d && typeof d === 'object' && !Array.isArray(d) && Object.keys(d).every((k) => k in BILL_FIELDS && BILL_FIELDS[k](d[k])) && 'readingDate' in d && 'units' in d && 'amount' in d;
 /** A bounded flat map of scalars (and short scalar lists): bill details, status snapshots. Never nested objects. */
 const flat = (m, maxKeys, maxBytes) => m && typeof m === 'object' && !Array.isArray(m) && Object.keys(m).length <= maxKeys && JSON.stringify(m).length <= maxBytes &&
   Object.entries(m).every(([k, v]) => KEY.test(k) && (scalar(v) || (Array.isArray(v) && v.length <= 16 && v.every(scalar))));
@@ -62,7 +75,7 @@ const TYPES = {
   'bill.record': {
     col: 'bill', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
     check: (p) => only(p, ['meter', 'revision', 'readingDate', 'savedAt', 'provenance', 'details']) && nat(p.meter, 1) && nat(p.revision, 100_000) && p.revision >= 1 &&
-      str(p.readingDate, 10) && ms(p.savedAt) && str(p.provenance, 40) && flat(p.details, 40, 2000),
+      isDate(p.readingDate) && ms(p.savedAt) && str(p.provenance, 40) && billDetails(p.details) && p.details.readingDate === p.readingDate,
   },
   'maint.row': {
     col: 'maintenance', natural: (p) => `${p.task}|${p.atMs}|${p.kind}`,
@@ -70,15 +83,15 @@ const TYPES = {
       text(p.dueDate, 10) && nat(p.intervalDays, 3650) && text(p.lastChecked, 10) && text(p.outcome, 40) && text(p.reason, 300) && text(p.note, 500) && text(p.profile, 80),
   },
   'day.row': {
-    col: 'day', upsert: (p) => p.date,
+    col: 'day', upsert: (p) => p.date, who: () => 'controller',   // first-hand measurements: only the master may record them
     check: (p) => only(p, ['date', 'pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad']) && /^\d{4}-\d{2}-\d{2}$/.test(p.date) &&
       ['pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad'].every((k) => typeof p[k] === 'number' && Number.isFinite(p[k]) && p[k] >= 0 && p[k] < 1_000_000),
   },
-  'pref.set': { col: 'pref', lww: true, upsert: (p) => p.key, check: (p) => only(p, ['key', 'value']) && /^[a-z][a-z0-9_]{0,39}$/.test(p.key) && text(p.value, 200) },
+  'pref.set': { col: 'pref', lww: true, upsert: (p) => p.key, check: (p) => only(p, ['key', 'value']) && Object.prototype.hasOwnProperty.call(PREFS, p.key) && typeof p.value === 'string' && PREFS[p.key](p.value) },
   // Actual switching only, written by the master after the breaker's own read-back. Simulated decisions have no type here.
   'grid.switch': {
     col: 'timeline', who: () => 'controller', natural: (p) => (p.requestId ? `req|${p.requestId}` : `${p.atMs}|${p.action}`),
-    check: (p) => only(p, ['atMs', 'source', 'action', 'solarW', 'reason', 'result', 'requestId', 'intent', 'grantId']) && ms(p.atMs) && ['AUTO', 'MANUAL'].includes(p.source) &&
+    check: (p) => only(p, ['atMs', 'source', 'action', 'solarW', 'reason', 'result', 'requestId', 'intent', 'grantId', 'changed']) && (p.changed === undefined || typeof p.changed === 'boolean') && ms(p.atMs) && ['AUTO', 'MANUAL'].includes(p.source) &&
       ['ON', 'OFF'].includes(p.action) && (p.solarW === null || (typeof p.solarW === 'number' && Number.isFinite(p.solarW) && p.solarW >= 0 && p.solarW < 100_000)) &&
       str(p.reason, 120) && ['CONFIRMED', 'UNCONFIRMED'].includes(p.result) && (p.requestId === undefined || ID.test(p.requestId)) && (p.grantId === undefined || ID.test(p.grantId)) && (p.intent === undefined || ['AUTO', 'KEEP_ON', 'KEEP_OFF'].includes(p.intent)),
   },
@@ -109,7 +122,7 @@ class SharedLog {
    */
   constructor({ file = null, now = Date.now, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
     Object.assign(this, { file, now, isController, generation, intentGen, compactAt });
-    this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0;
+    this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
     this.telemetry = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
@@ -126,7 +139,9 @@ class SharedLog {
           const e = evs[i];
           if (e.t === 'checkpoint') {
             if (!Number.isSafeInteger(e.rev) || e.rev < last || !e.colRev || typeof e.colRev !== 'object' || !e.floors || typeof e.floors !== 'object') { this.corrupt = 'invalid checkpoint'; break; }
-            this.rev = e.rev; this.colRev = { ...e.colRev }; this.floors = { ...e.floors }; last = e.rev; continue;
+            this.rev = e.rev; this.colRev = { ...e.colRev }; this.floors = { ...e.floors }; last = e.rev;
+            if (Array.isArray(e.opTail)) { this.opTail = e.opTail.filter((x) => Array.isArray(x) && ID.test(x[0] || '') && Number.isSafeInteger(x[1])); for (const [o, r] of this.opTail) if (!this.ops.has(o)) this.ops.set(o, { fp: null, result: { ok: true, rev: r } }); }
+            continue;
           }
           // Before the last checkpoint, retained events only ascend (settled ones were dropped); after it they are consecutive.
           this.compactionLoad = i < lastCp;
@@ -228,7 +243,7 @@ class SharedLog {
     const who = spec.who ? spec.who(payload) : 'any';
     // A repeated request is answered with the original outcome ONLY while the caller still holds the authority it needs: an old
     // acknowledgement must never reach a phone that is no longer the master. A repeat never carries an execution grant.
-    if (seen && seen.fp !== fp) return { ok: false, reason: 'op_conflict' };
+    if (seen && seen.fp !== null && seen.fp !== fp) return { ok: false, reason: 'op_conflict' };
     if (who === 'controller' && !this.isController(deviceId, generation)) return { ok: false, reason: 'not_controller' };
     this._reconcile();
     if (seen) {
@@ -406,7 +421,11 @@ class SharedLog {
     if (keep.length === this.events.length) return false;
     const floors = { ...this.floors };
     lastBefore.forEach((e, m) => { floors[m] = Math.max(floors[m] || 0, e.payload.atMs); });
-    const cp = { t: 'checkpoint', rev: this.rev, colRev: { ...this.colRev }, floors, at: t };
+    // The operation ids of everything dropped stay recognised (bounded), so a delayed retry of a superseded write is answered as a
+    // duplicate and can never overwrite newer data after compaction or a restart.
+    const keptRevs = new Set(keep.map((e) => e.rev));
+    const opTail = this.opTail.concat(this.events.filter((e) => !keptRevs.has(e.rev)).map((e) => [e.opId, e.rev])).slice(-OP_TAIL_MAX);
+    const cp = { t: 'checkpoint', rev: this.rev, colRev: { ...this.colRev }, floors, at: t, opTail };
     if (this.file) {
       const tmp = this.file + '.tmp';
       try {
@@ -422,6 +441,7 @@ class SharedLog {
     const keepRevs = new Set(keep.map((e) => e.rev));
     this.events = keep; this.floors = floors; this.compactions++;
     this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map();
+    this.opTail = opTail; for (const [o, r] of opTail) this.ops.set(o, { fp: null, result: { ok: true, rev: r } });
     const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();
     const rev = this.rev, colRev = { ...this.colRev };
     this.events = [];
