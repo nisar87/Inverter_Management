@@ -11,7 +11,7 @@ import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
-data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null, val demand: DemandDayForecast? = null, val demandComparison: SolarDemandComparison? = null)
+data class WeatherSnapshot(val predictions: List<SolarPrediction> = emptyList(), val hours: List<WeatherHour> = emptyList(), val fetchedAt: Long = 0, val calibration: Calibration? = null, val error: String? = null, val siteKey: String = "", val accuracy: ForecastAccuracySummary? = null, val demand: DemandDayForecast? = null, val demandComparison: SolarDemandComparison? = null, val gridForecast: GridUseForecast? = null)
 
 object WeatherRepository {
     val state = MutableStateFlow(WeatherSnapshot())
@@ -157,7 +157,12 @@ object WeatherRepository {
                 val comparison=if(demand!=null && WeatherPolicy.fresh(fetched,now)) predictions.firstOrNull { it.date==demand.date }
                     ?.let { SolarDayPlanning.plan(it,hourlyRows) }?.let { DailyDemandPlanning.compare(demand,it) } else null
                 if(site()!=s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed")
-                else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison)
+                else {
+                    val grid=runCatching { GridForecastRepository.forecast(s,now,historical,
+                        if(WeatherPolicy.fresh(fetched,now)) predictions.map { it.weather } else emptyList()) }.getOrNull()
+                    if(site()!=s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed")
+                    else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison,grid)
+                }
             }
         } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
     }

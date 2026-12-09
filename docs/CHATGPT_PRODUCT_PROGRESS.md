@@ -147,3 +147,14 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Added four actual Compose instrumentation tests for populated light, dark 320 dp / 1.3x text, stale forecast and insufficient history. Tests render synthetic planning components only, exercise expandable evidence, verify empty/stale state text, and save actual emulator screenshots. This is not a complete Home/Forecast screen visual audit.
 - New branch-scoped read-only UI workflow: debug keys, synthetic data, artifact-only screenshots, no production keys, release, force-push or shared screenshot branch. Actual results and visual inspection pending. Original dev screenshot workflow is untouched.
 - Updated product branch requirements tracker with specific build/device evidence and outstanding gates; Claude's tracker edits must be reconciled at integration, preserving both sides. No shared architecture branch or live hardware changes.
+
+### Product UI device and build verification
+
+- Daily-demand package c1cd4e0 CI 48205167007 passed. Theme/UI checkpoint 3055c61 build 48205458373 and device workflow 48205458470 passed. Device log reports OK (4 tests) and six actual PNG files pulled from the emulator. Visual inspection of these files is still pending; this does not certify the full application.
+
+## Package 9 — Whole-house grid consumption planning (W03/M04)
+
+- Independent pure model qualifies up to 28 completed local dates from the actual Tuya cumulative counter. Same breaker epoch only; meter-selection changes do not alter total downstream grid consumption. Require bounded midnight readings, no duplicate/reset/invalid contributing sample, no gap exceeding two hours, at most 1 kWh combined midnight uncertainty and seven qualified days with one in the past three dates. A cumulative increment is not a pump estimate; grid-only loads are already included. No fabricated zero or inverter-subtraction proxy.
+- Six-day historical percentile baseline; optional temperature/radiation analog model requires at least 12 earlier matched days and five later exact-boundary holdout days. Both candidates evaluated on the same holdout; adopt weather only if MAE improves at least 15% and 0.10 kWh. No extrapolation outside observed feature ranges; three nearby analogs, expanded range, and historical fallback when stale or unsupported. Retrospective test not prospective accuracy.
+- Added forecast summary with expandable six-day evidence. No allocation to a particular meter, inferred bill cost, guaranteed savings or command inputs. Existing meter allowance, selection and tariff workflows unchanged. Local journal identity is a single recorded fingerprint, not full synchronized installation provenance.
+- Ten new unit regression tests; CI pending. No new network calls, background worker, vendor API, schema or Claude-owned file changes. Shared master report, prospective grid forecast scoring and real measurement acceptance remain open.

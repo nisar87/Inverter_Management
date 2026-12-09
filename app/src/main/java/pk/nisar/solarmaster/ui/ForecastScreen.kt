@@ -85,7 +85,10 @@ fun ForecastScreen() {
                 val comparison = state.demandComparison?.takeIf {
                     it.date==today.plusDays(1) && WeatherPolicy.fresh(state.fetchedAt,now)
                 }
-                if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) DemandPlanningCard(demand,comparison)
+                if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
+                    DemandPlanningCard(demand,comparison)
+                    GridForecastCard(state.gridForecast,today,WeatherPolicy.fresh(state.fetchedAt,now))
+                }
 
                 WeatherPolicy.dates(today).forEach { day ->
                     val p=state.predictions.firstOrNull { it.date==day }
