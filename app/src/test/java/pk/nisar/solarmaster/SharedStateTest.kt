@@ -39,8 +39,28 @@ class SharedStateTest {
         assertFalse(StatusJson.fromJson(j, at, at + 30_000).stale)
         val later = StatusJson.fromJson(j, at, at + 10 * 60_000)
         assertTrue(later.stale); assertEquals(11L, later.updateAgeMin)
-        assertEquals(1L, StatusJson.fromJson(j, at, at - 5_000).updateAgeMin)                       // a phone clock behind the master never makes it fresher
+        assertEquals(-1L, StatusJson.fromJson(j, at, at - 5_000).updateAgeMin)                       // a phone clock behind the master never makes it fresher
         assertEquals(-1L, StatusJson.fromJson(StatusJson.toJson(status(age = -1)), at, at).updateAgeMin)
+    }
+
+    @Test fun missingMalformedAndOutOfRangeFieldsNeverBecomeZero(){
+        val j=StatusJson.toJson(status())
+        val at=1_700_000_000_000L
+        val bad=listOf(JSONObject(j.toString()).apply{remove("acVolt")},
+            JSONObject(j.toString()).put("pvWatt","0"),JSONObject(j.toString()).put("battVolt",-1),
+            JSONObject(j.toString()).apply{remove("acKnown")},JSONObject(j.toString()).put("acKnown","true"),
+            JSONObject(j.toString()).put("oSoc",101),JSONObject(j.toString()).apply{remove("missing")})
+        bad.forEach{assertTrue(runCatching{StatusJson.fromJson(it,at,at)}.isFailure)}
+    }
+
+    @Test fun optionalEvidenceAndDiagnosticMetadataRemainSeparate(){
+        val s=status().copy(alertMissing=listOf("Inv_Fan"),observedPvW=null)
+        val back=StatusJson.fromJson(StatusJson.toJson(s),s.fetchedAt,s.fetchedAt)
+        assertNull(back.observedPvW);assertEquals(listOf("pvAmp"),back.missing)
+        assertEquals(listOf("Inv_Fan"),back.alertMissing)
+        val snap=StatusJson.snapshot(s,s.fetchedAt)
+        assertFalse(snap.has("pvW"));assertFalse(snap.has("loadW"));assertFalse(snap.has("battA"))
+        assertFalse(StatusJson.legacyDisplayEligible(back))
     }
 
     private class Fake(val reply: HttpReply? = null, val fail: Boolean = false) : Transport {

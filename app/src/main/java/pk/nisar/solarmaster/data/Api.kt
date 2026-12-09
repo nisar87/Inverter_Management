@@ -137,24 +137,46 @@ object SolarApi {
         val measuredDischarge = observation.chargeAmps(d.str("Batt_Discharge_A"))
         val measuredSoc = observation.percent(d.str("Batt_Status"))
         val measuredPv = observation.watts(d.str("PV_Watt"))
+        val rawFields=linkedMapOf(
+            "AC_Volt" to observation.voltageReading(d.str("AC_Volt")),
+            "AC_Freq" to observation.frequencyReading(d.str("AC_Freq")),
+            "AC_Watt" to observation.watts(d.str("AC_Watt")),
+            "AC_Amp" to observation.chargeAmps(d.str("AC_Amp")),
+            "Output_Volt" to observation.voltageReading(d.str("Output_Volt")),
+            "Output_Freq" to observation.frequencyReading(d.str("Output_Freq")),
+            "PV_Volt" to observation.voltageReading(d.str("PV_Volt")),
+            "PV_Amp" to observation.chargeAmps(d.str("PV_Amp")),
+            "PV_Efi" to observation.percent(d.str("PV_Efi")),
+            "Inv_Fan" to observation.percent(d.str("Inv_Fan")),
+            "Output_Load_VA" to observation.apparentWatts(d.str("Output_Load_VA")),
+            "Output_Load_P" to observation.percent(d.str("Output_Load_P")),
+            "Output_Load_A" to observation.chargeAmps(d.str("Output_Load_A")),
+            "Batt_Charge_W" to observation.watts(d.str("Batt_Charge_W")),
+            "Batt_Discharge_W" to observation.watts(d.str("Batt_Discharge_W")))
+        val unknown=rawFields.filterValues{it==null}.keys.toList()+listOfNotNull(
+            "Inv_Temp".takeIf{temps.isEmpty()},
+            "Dev_Error".takeIf{!d.has("Dev_Error") || d.isNull("Dev_Error")},
+            "In_Mode".takeIf{d.str("In_Mode","Inv_Mode").isBlank()},
+            "Batt_Charg_Mode".takeIf{d.str("Batt_Charg_Mode").isBlank()})
+        fun raw(k:String)=rawFields[k] ?:0.0 // compatibility only; unknown fields are explicitly marked
         return Status(
-            acVolt = num(d.str("AC_Volt")), acFreq = num(d.str("AC_Freq")),
-            acWatt = num(d.str("AC_Watt")), acAmp = num(d.str("AC_Amp")),
-            outVolt = num(d.str("Output_Volt")), outFreq = num(d.str("Output_Freq")),
-            pvVolt = num(d.str("PV_Volt")), pvWatt = num(d.str("PV_Watt")),
-            pvAmp = num(d.str("PV_Amp")), pvEff = num(d.str("PV_Efi")),
+            acVolt = raw("AC_Volt"), acFreq = raw("AC_Freq"),
+            acWatt = raw("AC_Watt"), acAmp = raw("AC_Amp"),
+            outVolt = raw("Output_Volt"), outFreq = raw("Output_Freq"),
+            pvVolt = raw("PV_Volt"), pvWatt = measuredPv ?: 0.0,
+            pvAmp = raw("PV_Amp"), pvEff = raw("PV_Efi"),
             temp1 = temps.getOrElse(0) { 0.0 }, temp2 = temps.getOrElse(1) { temps.getOrElse(0) { 0.0 } },
-            fan = num(d.str("Inv_Fan")),
-            loadW = num(d.str("Output_Load_W")), loadVA = num(d.str("Output_Load_VA")),
-            loadPct = num(d.str("Output_Load_P")), loadA = num(d.str("Output_Load_A")),
-            battVolt = num(d.str("Batt_Volt")), battPct = num(d.str("Batt_Status")),
-            chgA = num(d.str("Batt_Charge_A")), chgW = num(d.str("Batt_Charge_W")),
-            disA = num(d.str("Batt_Discharge_A")), disW = num(d.str("Batt_Discharge_W")),
+            fan = raw("Inv_Fan"),
+            loadW = measuredLoad, loadVA = raw("Output_Load_VA"),
+            loadPct = raw("Output_Load_P"), loadA = raw("Output_Load_A"),
+            battVolt = measuredV, battPct = measuredSoc ?: 0.0,
+            chgA = observedChargeA ?: 0.0, chgW = raw("Batt_Charge_W"),
+            disA = measuredDischarge ?: 0.0, disW = raw("Batt_Discharge_W"),
             mode = d.str("In_Mode", "Inv_Mode"), error = d.str("Dev_Error"),
             chargeMode = d.str("Batt_Charg_Mode"),
             lastUpdate = upd.removePrefix("Update:").trim(), updateAgeMin = ageMinutes(upd),
             fetchedAt = System.currentTimeMillis(),
-            acKnown = d.str("AC_Volt").isNotBlank(),
+            acKnown = rawFields["AC_Volt"] != null,
             missing = listOfNotNull(
                 "PV_Watt".takeIf { measuredPv == null },
                 "Batt_Status".takeIf { measuredSoc == null },
@@ -162,7 +184,7 @@ object SolarApi {
                 "Batt_Discharge_A".takeIf { measuredDischarge == null }),
             observedChargeA = observedChargeA, observedDischargeA = measuredDischarge,
             observedBattV = measuredV, observedSoc = measuredSoc, observedPvW = measuredPv,
-            observedLoadW = measuredLoad, observedTempsC = temps, observedAcW = observation.watts(d.str("AC_Watt"))
+            observedLoadW = measuredLoad, observedTempsC = temps, observedAcW = rawFields["AC_Watt"], alertMissing = unknown
         )
     }
 
