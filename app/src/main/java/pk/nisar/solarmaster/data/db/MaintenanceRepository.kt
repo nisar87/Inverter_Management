@@ -20,6 +20,9 @@ data class MaintenanceRow(
 @Dao
 interface MaintenanceDao {
     @Insert fun insert(row: MaintenanceRow): Long
+    /** Shared-sync queries (read only; no schema change). */
+    @Query("SELECT * FROM maintenance_event WHERE id > :after ORDER BY id LIMIT :limit") fun pendingAfter(after: Long, limit: Int): List<MaintenanceRow>
+    @Query("SELECT * FROM maintenance_event WHERE task = :task AND atMs = :at AND kind = :kind LIMIT 1") fun exact(task: String, at: Long, kind: String): MaintenanceRow?
     @Query("SELECT * FROM maintenance_event WHERE task = :task ORDER BY id DESC LIMIT 1")
     fun latest(task: String): MaintenanceRow?
     @Query("SELECT * FROM maintenance_event WHERE kind = 'inspection' ORDER BY id DESC LIMIT :limit")

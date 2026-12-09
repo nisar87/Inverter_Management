@@ -71,6 +71,13 @@ test('extended meter, bill and maintenance rows keep source, generation, quality
   assert.ok(w(s, A, 'meter.row', row).ok);
   assert.ok(w(s, B, 'meter.row', { ...row, kind: 'physical', atMs: T - 500, value: 0, generation: 3 }).ok, 'a physical meter change may come from any phone');
   assert.strictEqual(w(s, B, 'meter.row', { ...row, kind: 'correction', unexpected: 1 }).reason, 'invalid');
+  // The phone's own journal kinds: selection (meter -1 while a changeover is open), a breaker source fingerprint, a bill and a plan row.
+  assert.ok(w(s, B, 'meter.row', { meter: -1, kind: 'selection', atMs: T - 900, value: 0, generation: 0 }).ok);
+  assert.ok(w(s, B, 'meter.row', { meter: 1, kind: 'bill', atMs: T - 800, value: 41200, generation: 0, periodStart: '2026-11-28' }).ok);
+  assert.ok(w(s, B, 'meter.row', { meter: 1, kind: 'plan', atMs: T - 700, value: 0, generation: 0, periodStart: '2026-12-01', uncertainty: 41200 }).ok);
+  assert.strictEqual(w(s, B, 'meter.row', { meter: 0, kind: 'source', atMs: T - 600, value: 0, generation: 0, periodStart: 'ab'.repeat(32) }).reason, 'not_controller');
+  assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'source', atMs: T - 600, value: 0, generation: 0, periodStart: 'ab'.repeat(32) }).ok);
+  assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'observation', atMs: T - 400, value: 777, generation: T - 900 }).ok, 'generation is the selection time, portable across phones');
   const bill = { meter: 0, revision: 1, readingDate: '2026-12-01', savedAt: T, provenance: 'manual', details: { units: 412, amount: 18250.5, taxes: 1200, note: 'ok' } };
   assert.ok(w(s, B, 'bill.record', bill).ok);
   assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { ...bill.details, units: 413 } }).reason, 'fact_conflict');

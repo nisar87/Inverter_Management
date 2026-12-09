@@ -62,6 +62,21 @@ object Store {
 
     fun bump() { version.value = version.value + 1 }
 
+    /** A plain-text view of one stored setting, whatever its type, for the shared preferences. Null when it was never set. */
+    fun rawPref(k: String): String? = p.all[k]?.toString()
+    /** Writes a text value back in the type the setting already has, or [kind] ('f', 'i', 's') when it was never set. Bad text changes nothing. */
+    fun setRawPref(k: String, text: String, kind: Char) {
+        when (val old = p.all[k]) {
+            is Float -> text.toFloatOrNull()?.let { set(k, it) }
+            is Int -> text.toIntOrNull()?.let { set(k, it) }
+            is Long -> text.toLongOrNull()?.let { set(k, it) }
+            is Boolean -> text.toBooleanStrictOrNull()?.let { set(k, it) }
+            is String -> set(k, text)
+            null -> when (kind) { 'f' -> text.toFloatOrNull()?.let { set(k, it) }; 'i' -> text.toIntOrNull()?.let { set(k, it) }; else -> set(k, text) }
+            else -> {}
+        }
+    }
+
     // ---- secrets
     var apiKey: String
         get() = sec?.getString("api_key", "") ?: ""

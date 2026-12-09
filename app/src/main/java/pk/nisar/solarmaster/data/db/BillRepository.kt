@@ -12,6 +12,9 @@ data class BillRecord(@PrimaryKey(autoGenerate=true) val id: Long=0, val meter: 
 @Dao
 interface BillDao {
     @Insert fun add(row: BillRecord): Long
+    /** Shared-sync queries (read only; no schema change). */
+    @Query("SELECT * FROM confirmed_bill WHERE id > :after ORDER BY id LIMIT :limit") fun pendingAfter(after: Long, limit: Int): List<BillRecord>
+    @Query("SELECT * FROM confirmed_bill WHERE meter=:meter AND readingDate=:date AND revision=:rev LIMIT 1") fun exact(meter: Int, date: String, rev: Int): BillRecord?
 
     @Query("SELECT * FROM confirmed_bill WHERE meter=:meter AND readingDate=:date ORDER BY revision DESC LIMIT 1")
     fun latest(meter: Int, date: String): BillRecord?

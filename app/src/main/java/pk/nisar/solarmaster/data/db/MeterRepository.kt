@@ -18,6 +18,11 @@ data class MeterJournalRow(
 @Dao
 interface MeterJournalDao {
     @Insert fun insert(row: MeterJournalRow): Long
+    /** Shared-sync queries (read only; no schema change). */
+    @Query("SELECT * FROM meter_journal WHERE id > :after ORDER BY id LIMIT :limit") fun pendingAfter(after: Long, limit: Int): List<MeterJournalRow>
+    @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter AND atMs = :at LIMIT 1") fun find(kind: String, meter: Int, at: Long): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs = :at ORDER BY id LIMIT 1") fun selectionAt(at: Long): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE id = :id") fun byId(id: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = :kind ORDER BY id DESC LIMIT 1")
     fun latest(kind: String): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter ORDER BY id DESC LIMIT 1")

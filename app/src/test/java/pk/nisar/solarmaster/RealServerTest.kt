@@ -1,0 +1,158 @@
+package pk.nisar.solarmaster
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Assume
+import org.junit.Before
+import org.junit.Test
+import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.data.Status
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Plain HTTP to the local test server. Test only: phones use https and OkHttp; the protocol above the transport is identical. */
+private class LocalHttp(val base: String) : Transport {
+    override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {
+        val c = URL(base + path).openConnection() as HttpURLConnection
+        c.requestMethod = method; c.connectTimeout = 5000; c.readTimeout = 10000
+        deviceToken?.let { c.setRequestProperty("X-Device-Token", it) }
+        if (method != "GET") { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write((jsonBody ?: "{}").toByteArray()) } }
+        val code = c.responseCode
+        val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+        return HttpReply(code, text)
+    }
+}
+
+/** A phone's local storage, in memory: append-only rows with local ids, the way the Room tables behave. */
+class MemStore(override val installNonce: String = java.util.UUID.randomUUID().toString().replace("-", "")) : SyncStore {
+    override var cursor = 0L
+    val meter = ArrayList<PortableMeterRow>(); val bills = ArrayList<PortableBill>(); val maint = ArrayList<PortableMaint>()
+    private val pushed = HashMap<String, MutableSet<Int>>()
+    private val applied = HashMap<String, MutableSet<Int>>()
+    val prefMap = HashMap<String, String>(); val seen = HashMap<String, String>()
+    private fun pend(t: String, n: Int) = (0 until n).filter { it !in (pushed[t] ?: emptySet<Int>()) && it !in (applied[t] ?: emptySet<Int>()) }
+    override fun pendingMeter(limit: Int) = pend("meter", meter.size).take(limit).map { it.toLong() to meter[it] }
+    override fun pendingBills(limit: Int) = pend("bill", bills.size).take(limit).map { it.toLong() to bills[it] }
+    override fun pendingMaint(limit: Int) = pend("maint", maint.size).take(limit).map { it.toLong() to maint[it] }
+    override fun markPushed(table: String, localId: Long) { pushed.getOrPut(table) { HashSet() }.add(localId.toInt()) }
+    override fun applyMeter(row: PortableMeterRow): Applied {
+        if (meter.any { it.kind == row.kind && it.meter == row.meter && it.atMs == row.atMs && it.generation == row.generation }) return Applied.EXISTS
+        if (row.kind == "observation" && row.generation != 0L && meter.none { it.kind == "selection" && it.atMs == row.generation }) return Applied.DEFERRED
+        meter += row; applied.getOrPut("meter") { HashSet() }.add(meter.size - 1); return Applied.INSERTED
+    }
+    override fun applyBill(bill: PortableBill): Applied {
+        val same = bills.firstOrNull { it.meter == bill.meter && it.readingDate == bill.readingDate && it.revision == bill.revision }
+        if (same != null) return if (same.details == bill.details) Applied.EXISTS else Applied.CONFLICT
+        bills += bill; applied.getOrPut("bill") { HashSet() }.add(bills.size - 1); return Applied.INSERTED
+    }
+    override fun applyMaint(row: PortableMaint): Applied {
+        if (maint.any { it.task == row.task && it.atMs == row.atMs && it.kind == row.kind }) return Applied.EXISTS
+        maint += row; applied.getOrPut("maint") { HashSet() }.add(maint.size - 1); return Applied.INSERTED
+    }
+    override fun prefs(): Map<String, String> = prefMap.toMap()
+    override fun lastSeenPrefs(): Map<String, String> = seen.toMap()
+    override fun setPrefs(applied: Map<String, String>) { prefMap.putAll(applied); seen.putAll(applied) }
+}
+
+class RealServerTest {
+    private var proc: Process? = null
+    private lateinit var base: String
+    private lateinit var passcode: String
+
+    @Before fun start() {
+        val node = listOf("node", "nodejs").firstOrNull { runCatching { ProcessBuilder(it, "--version").start().waitFor() == 0 }.getOrDefault(false) }
+        if (node == null) { if (System.getenv("CI") != null) fail("Node is required in CI to test against the real server"); Assume.assumeTrue("node not installed", false) }
+        val harness = listOf("../server/test/harness.js", "server/test/harness.js").map { File(it) }.firstOrNull { it.exists() }
+        if (harness == null) { if (System.getenv("CI") != null) fail("server harness missing"); Assume.assumeTrue("harness missing", false) }
+        proc = ProcessBuilder(node, harness!!.path).redirectErrorStream(false).start()
+        val line = BufferedReader(InputStreamReader(proc!!.inputStream)).readLine() ?: fail("server did not start").let { "" }
+        val j = JSONObject(line); base = "http://127.0.0.1:${j.getInt("port")}"; passcode = j.getString("passcode")
+    }
+    @After fun stop() { proc?.let { runCatching { it.outputStream.close() }; it.destroy() } }
+
+    private fun t() = LocalHttp(base)
+    private fun owner(path: String, body: JSONObject): JSONObject {
+        val login = JSONObject(t().call("POST", "/api/login", null, JSONObject().put("passcode", passcode).toString()).body)
+        val c = URL(base + path).openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true; c.setRequestProperty("Authorization", "Bearer " + login.getString("token")); c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        return JSONObject(c.inputStream.bufferedReader().readText())
+    }
+    private class Phone(val id: String, val token: String, val link: DeviceLink, val store: MemStore)
+    private fun pairPhone(id: String, name: String, code: String, gen: () -> Long?): Phone {
+        val r = DeviceLink.redeem(t(), code, id, name); assertTrue("pairing failed: ${r.reason}", r.ok)
+        val token = r.value!!.token
+        val link = DeviceLink(t(), { token })
+        return Phone(r.value!!.deviceId, token, link, MemStore())
+    }
+    private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen)
+    private fun code() = owner("/api/authority/pair", JSONObject()).getString("code")
+
+    @Test fun twoPhonesShareOneInstallationAndASecondaryNeedsNoKeys() {
+        val master = pairPhone("phone-master-0001", "Master", code()) { null }
+        val gen = master.link.status().value!!.generation
+        assertTrue(master.link.heartbeat(gen).ok)
+        // The master collects: a selection, a breaker counter, and its live status.
+        master.store.meter += PortableMeterRow(0, "selection", 1_790_000_000_000L, 0, 0, "", 0, master.id)
+        master.store.meter += PortableMeterRow(0, "observation", 1_790_000_100_000L, 123_456, 1_790_000_000_000L, "", 0, master.id)
+        val st = Status(230.0, 50.0, 0.0, 0.0, 230.0, 50.0, 300.0, 1850.0, 6.1, 0.0, 41.0, 39.0, 20.0, 640.0, 700.0, 21.0, 2.8, 51.2, 82.0, 5.0, 250.0, 0.0, 0.0, "Line", "", "Solar", "now", 0, 1_790_000_100_000L)
+        assertTrue(master.link.putTelemetry(gen, StatusJson.snapshot(st, System.currentTimeMillis())).ok)
+        val rep = engine(master) { gen }.cycle(); assertTrue(rep.error, rep.ok); assertEquals(2, rep.pushed)
+
+        // A new phone pairs with one code and has no inverter, Tuya or OpenAI key anywhere.
+        val second = pairPhone("phone-second-0002", "Second", master.link.createPairingCode().value!!.code) { null }
+        val got = engine(second) { null }.cycle(); assertTrue(got.error, got.ok); assertEquals(2, got.applied)
+        assertEquals(listOf("selection", "observation"), second.store.meter.map { it.kind })
+        assertEquals(1_790_000_000_000L, second.store.meter[1].generation)                              // the selection a reading belongs to is preserved
+        val live = second.link.sharedState(9_000_000_000_000_000L).value!!.telemetry!!
+        assertEquals(82.0, StatusJson.fromJson(live.status!!, live.atMs, live.atMs).battPct, 0.0)
+        // A second sync changes nothing and repeats nothing.
+        val again = engine(second) { null }.cycle(); assertEquals(0, again.applied); assertEquals(0, again.pushed)
+        val back = engine(master) { gen }.cycle(); assertEquals(0, back.applied); assertEquals(0, back.pushed)
+    }
+
+    @Test fun simultaneousBillsMaintenanceAndPreferencesConvergeWithoutDoubleCounting() {
+        val master = pairPhone("phone-master-0001", "Master", code()) { null }
+        val gen = master.link.status().value!!.generation; master.link.heartbeat(gen)
+        val second = pairPhone("phone-second-0002", "Second", master.link.createPairingCode().value!!.code) { null }
+        val details = mapOf<String, Any?>("readingDate" to "2026-12-01", "units" to 412, "amount" to 1825050, "previous" to null, "current" to 9000, "classification" to "Protected", "fpa" to null, "taxes" to 1200, "fees" to null, "subsidy" to null)
+        val bill = PortableBill(0, 1, "2026-12-01", 1_790_000_000_000L, "confirmed_entry", details)
+        master.store.bills += bill; second.store.bills += bill                                           // both phones saved the same bill
+        val m = PortableMaint("WATER", 1_790_000_000_500L, "inspection", "2027-01-01", 30, "2026-12-09", "ok", "", "topped up", "flooded")
+        second.store.maint += m
+        master.store.prefMap["rate"] = "31.5"; second.store.prefMap["pump_month"] = "20"
+        engine(master) { gen }.cycle(); engine(second) { null }.cycle(); engine(master) { gen }.cycle(); engine(second) { null }.cycle()
+        assertEquals(1, master.store.bills.size); assertEquals(1, second.store.bills.size)
+        assertEquals(m, master.store.maint.single()); assertEquals(m, second.store.maint.single())
+        assertEquals("31.5", second.store.prefMap["rate"]); assertEquals("20", master.store.prefMap["pump_month"])
+        // A different bill for the same reading date and revision is a conflict, reported, never silently merged.
+        val other = bill.copy(details = details + ("units" to 413))
+        master.store.bills += other
+        val r = engine(master) { gen }.cycle()
+        assertEquals(1, r.skipped); assertTrue(r.conflicts.any { it.startsWith("bill") })
+        assertEquals(1, engine(second) { null }.cycle().let { second.store.bills.size })
+    }
+
+    @Test fun readingsOnlyComeFromTheMasterAndAReinstalledPhoneRecoversEverythingWithoutRepeatingOperationIds() {
+        val master = pairPhone("phone-master-0001", "Master", code()) { null }
+        val gen = master.link.status().value!!.generation; master.link.heartbeat(gen)
+        val second = pairPhone("phone-second-0002", "Second", master.link.createPairingCode().value!!.code) { null }
+        second.store.meter += PortableMeterRow(0, "observation", 1_790_000_100_000L, 5, 0, "", 0, second.id)   // a phone that is not the master cannot record a reading
+        val rep = engine(second) { null }.cycle(); assertEquals(1, rep.skipped)
+        master.store.bills += PortableBill(1, 1, "2026-11-28", 1_790_000_000_000L, "confirmed_entry", mapOf("readingDate" to "2026-11-28", "units" to 300))
+        engine(master) { gen }.cycle()
+        // The second phone is reinstalled: owner issues a recovery code for the same phone, the old credential dies.
+        val rec = owner("/api/authority/pair", JSONObject().put("replace", second.id)).getString("code")
+        val fresh = pairPhone("anything-0000-0000", "Second", rec) { null }
+        assertEquals(second.id, fresh.id)
+        assertEquals(401, second.link.status().code)
+        fresh.store.bills += PortableBill(1, 2, "2026-11-28", 1_790_000_001_000L, "confirmed_entry", mapOf("readingDate" to "2026-11-28", "units" to 301))
+        val r = engine(fresh) { null }.cycle(); assertTrue(r.error, r.ok); assertEquals(1, r.pushed); assertEquals(0, r.skipped)
+        assertEquals(1, r.applied)                                                                       // got the first bill back
+        assertEquals(2, fresh.store.bills.size)
+    }
+}

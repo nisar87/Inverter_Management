@@ -51,11 +51,11 @@ const TYPES = {
   // ---- full-fidelity rows mirroring the phone's own tables (source, generation, quality, billing dates, original values)
   'meter.row': {
     col: (p) => (p.kind === 'selection' ? 'meterSel' : 'meter'),
-    who: (p) => (p.kind === 'observation' ? 'controller' : 'any'),
+    who: (p) => (p.kind === 'observation' || p.kind === 'source' ? 'controller' : 'any'),
     natural: (p) => `${p.kind}|${p.meter}|${p.atMs}|${p.generation}`,
     check: (p) => only(p, ['meter', 'kind', 'atMs', 'value', 'generation', 'periodStart', 'uncertainty', 'source', 'quality']) &&
-      nat(p.meter, 1) && ['observation', 'selection', 'anchor', 'correction', 'reconcile', 'physical'].includes(p.kind) && ms(p.atMs) && nat(p.value, 1_000_000_000) &&
-      nat(p.generation, 1_000_000_000) && (p.periodStart === undefined || text(p.periodStart, 10)) && (p.uncertainty === undefined || nat(p.uncertainty, 1_000_000_000)) &&
+      nat(p.meter + 1, 2) && ['observation', 'selection', 'source', 'bill', 'plan', 'anchor', 'correction', 'reconcile', 'physical'].includes(p.kind) && ms(p.atMs) && nat(p.value, 1_000_000_000) &&
+      nat(p.generation, 4_000_000_000_000) && (p.periodStart === undefined || text(p.periodStart, 80)) && (p.uncertainty === undefined || nat(p.uncertainty, 1_000_000_000)) &&
       (p.source === undefined || ID.test(p.source)) && (p.quality === undefined || str(p.quality, 24)),
   },
   'bill.record': {
@@ -337,7 +337,7 @@ class SharedLog {
     if (this.corrupt || this.fault) return false;
     const t = this.now();
     const anchorAt = {};
-    for (const e of this.events) if (e.type === 'meter.row' && ['anchor', 'reconcile', 'physical'].includes(e.payload.kind)) anchorAt[e.payload.meter] = Math.max(anchorAt[e.payload.meter] || 0, e.payload.atMs);
+    for (const e of this.events) if (e.type === 'meter.row' && ['anchor', 'reconcile', 'physical', 'bill'].includes(e.payload.kind)) anchorAt[e.payload.meter] = Math.max(anchorAt[e.payload.meter] || 0, e.payload.atMs);
     const floorOf = (m) => Math.min(t - 120 * DAY, anchorAt[m] !== undefined ? anchorAt[m] - 40 * DAY : Infinity);
     const keepUpsert = new Map();
     this.upserts.forEach((v, k) => keepUpsert.set(k, v.rev));

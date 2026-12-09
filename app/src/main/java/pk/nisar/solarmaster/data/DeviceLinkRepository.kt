@@ -327,10 +327,25 @@ object DeviceLinkRepository {
         if (loop?.isActive == true) return
         loop = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             while (true) {
-                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) sync() } catch (e: Exception) { }
+                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) { sync(); syncShared() } } catch (e: Exception) { }
                 kotlinx.coroutines.delay(10_000)
             }
         }
+    }
+
+    val sharedReport = MutableStateFlow<SyncReport?>(null)
+    @Volatile private var lastSharedMono = 0L
+
+    /** Meters, bills, maintenance and shared settings, both ways, at most every 30 seconds and only while the server has confirmed this phone. */
+    fun syncShared(mono: Long = monoClock()) {
+        val id = identity() ?: return
+        if (state.value.lastOkMono == null || mono - lastSharedMono in 0..29_999L) return
+        lastSharedMono = mono
+        val startEpoch = epoch.get()
+        val report = try {
+            SharedSyncEngine(link(id), RoomSyncStore(deviceId()), deviceId()) { state.value.status?.generation }.cycle()
+        } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
+        if (epoch.get() == startEpoch) { sharedReport.value = report; if (report.applied > 0) Store.bump() }
     }
 
     fun refreshAi() {
