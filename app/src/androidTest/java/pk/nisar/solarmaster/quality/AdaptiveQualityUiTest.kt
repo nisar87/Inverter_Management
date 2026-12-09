@@ -71,6 +71,12 @@ class AdaptiveQualityUiTest {
         val help = compose.onNodeWithText("Verified measured current paths", useUnmergedTree = true).assertIsDisplayed()
         assertTrue(value.fetchSemanticsNode().boundsInRoot.top >= label.fetchSemanticsNode().boundsInRoot.bottom - 1f)
         assertTrue(help.fetchSemanticsNode().boundsInRoot.top >= value.fetchSemanticsNode().boundsInRoot.bottom - 1f)
+        for (node in listOf(label, value, help)) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
+            assertTrue("Missing actual evidence text layout", layouts.isNotEmpty())
+            assertTrue("Evidence text overflow at 2x", layouts.all { !it.hasVisualOverflow })
+        }
         capture("adaptive-evidence-dark-320-2x")
         compose.onNodeWithText("Review confirmed bill").performScrollTo().assertHasClickAction().performClick()
         compose.runOnIdle { assertEquals(1, clicks.get()) }

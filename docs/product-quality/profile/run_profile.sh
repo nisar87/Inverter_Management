@@ -67,4 +67,7 @@ run_variant() {
 }
 
 run_variant baseline "$baseline"
+if [[ -n "${4:-}" ]]; then
+  run_variant pre_optimization "$4"
+fi
 run_variant candidate "$candidate"

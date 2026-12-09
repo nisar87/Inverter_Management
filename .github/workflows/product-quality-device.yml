@@ -51,7 +51,7 @@ jobs:
             product-review/
 
   # A deliberate measurement run only; normal pushes retain full regression CI.
-  # Both variants run on one disposable emulator using one identical fixture.
+  # Baseline, immediate parent and candidate run on one disposable emulator using one identical fixture.
   comparative-profile:
     if: github.ref == 'refs/heads/chatgpt/product-quality' && contains(github.event.head_commit.message, '[profile]')
     runs-on: ubuntu-latest
@@ -72,8 +72,9 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/profile-base" 2412575346a1897a9f9842379de3858af31153f3
+          git worktree add --detach "$RUNNER_TEMP/profile-control" "$(git rev-parse "$GITHUB_SHA^")"
           git worktree add --detach "$RUNNER_TEMP/profile-head" "$GITHUB_SHA"
-          for variant in base head; do
+          for variant in base control head; do
             dest="$RUNNER_TEMP/profile-$variant/app/src/androidTest/java/pk/nisar/solarmaster/quality"
             mkdir -p "$dest"
             cp docs/product-quality/profile/QualityProfileFixtureTest.kt "$dest/"
@@ -90,7 +91,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           script: |
-            bash docs/product-quality/profile/run_profile.sh "$RUNNER_TEMP/profile-base" "$RUNNER_TEMP/profile-head" "$GITHUB_WORKSPACE/quality-profile"
+            bash docs/product-quality/profile/run_profile.sh "$RUNNER_TEMP/profile-base" "$RUNNER_TEMP/profile-head" "$GITHUB_WORKSPACE/quality-profile" "$RUNNER_TEMP/profile-control"
             python3 docs/product-quality/profile/summarize_profile.py "$GITHUB_WORKSPACE/quality-profile"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

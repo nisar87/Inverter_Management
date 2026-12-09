@@ -7,7 +7,7 @@ import sys
 
 root = Path(sys.argv[1])
 lines = ["# Android quality profile", "",
-         "Debug builds, same emulator, baseline then candidate; instrumented active/idle workload.",
+         "Debug builds, same emulator, baseline then optional immediate-parent control then candidate; instrumented active/idle workload.",
          "Process CPU is one-core-equivalent, includes test overhead; emulator data are not phone battery measurements.",
          "Launch state is the state reported by am start, not an assumed cold/warm classification.", ""]
 
@@ -16,7 +16,8 @@ def stats(values):
         return "unavailable"
     return f"{statistics.median(values):.1f} [{min(values):.1f}, {max(values):.1f}] (n={len(values)})"
 
-for name in ("baseline", "candidate"):
+variants = ["baseline"] + (["pre_optimization"] if (root / "pre_optimization").exists() else []) + ["candidate"]
+for name in variants:
     path = root / name
     commit = (path / "commit.txt").read_text().strip()
     lines.extend([f"## {name}: {commit}", "", "| Measure | Median [min, max] |", "|---|---|"])
