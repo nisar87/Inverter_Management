@@ -9,7 +9,7 @@ import java.time.YearMonth
 data class BatterySnapshot(val anchor: BatteryAnchor? = null, val reserve: ReserveEstimate? = null,
     val backup: BackupEstimate? = null, val days: List<BatteryExposure> = emptyList(),
     val recoveries: List<VoltageRecovery> = emptyList(), val profileKey: String = "",
-    val error: String? = null, val loaded: Boolean = false)
+    val error: String? = null, val loaded: Boolean = false, val nightPlan: NightPlan? = null)
 
 object BatteryRepository {
     val state = MutableStateFlow(BatterySnapshot())
@@ -75,8 +75,11 @@ object BatteryRepository {
             BatterySnapshot(a,r,backup,BatteryIntelligence.exposure(lastHistory,p.warnLowV),
                 BatteryIntelligence.recoveries(lastHistory,p.capAh,p.bankV).takeLast(30).reversed(),key,loaded=true)
         } catch(e:Exception) { BatterySnapshot(anchor=a,profileKey=key,error="Battery history unavailable") }
-        state.value=snapshot
-        return snapshot
+        val withPlan = if (snapshot.loaded && !pk.nisar.solarmaster.ui.Demo.on) {
+            snapshot.copy(nightPlan = runCatching { NightPlanningRepository.refresh(p, snapshot.reserve, now) }.getOrNull())
+        } else snapshot
+        state.value=withPlan
+        return withPlan
     }
 
     /** Simulation only: the estimate with its bounds, or null when unknown, stale, changed-profile or too uncertain. */

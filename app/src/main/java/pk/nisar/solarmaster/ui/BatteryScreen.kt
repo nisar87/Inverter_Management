@@ -16,6 +16,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.BatteryRepository
+import pk.nisar.solarmaster.data.NightPlan
+import pk.nisar.solarmaster.data.NightPlanStatus
+import pk.nisar.solarmaster.data.NightPlanningRepository
 import pk.nisar.solarmaster.data.Status
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.service.Engine
@@ -106,6 +109,8 @@ fun BatteryScreen() {
             else Text("Requires a current charge estimate and five consecutive minutes of reasonably stable discharge.",color=C.dim,fontSize=T.cap)
             Text("Actual backup depends on load, temperature, battery condition and inverter cut-off. Not a promised outage duration.",color=C.dim,fontSize=T.cap)
         }
+        val night = state.nightPlan?.takeIf { relevant && NightPlanningRepository.isCurrent(it, p, now) }
+        if (!Demo.on) NightPlanCard(night, p.reservePct, r != null)
         Section("Observed battery stress")
         val days=if(relevant) state.days else emptyList()
         val recent=days.takeLast(7)
@@ -171,5 +176,57 @@ fun BatterySummary(onOpen: ()->Unit) {
     GCard(Modifier.fillMaxWidth(),onClick=onOpen) {
         Text(r?.let { "${it.percent.f0()}% estimated charge" } ?: "Review battery health",color=if(r==null) C.text else C.batt,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
         Text(r?.let { "Scenario range ${it.lowPct.f0()}–${it.highPct.f0()}% · advisory" } ?: "Charge reference, backup and stress history",color=C.dim,fontSize=T.cap)
+    }
+}
+
+
+/** Simple headline first. Scenario assumptions and data quality are available on demand. */
+@Composable
+private fun NightPlanCard(plan: NightPlan?, reservePct: Double, currentChargeFresh: Boolean) {
+    var details by remember { mutableStateOf(false) }
+    GCard(Modifier.fillMaxWidth().padding(bottom=10.dp)) {
+        Text("Nighttime energy plan",color=C.text,fontWeight=FontWeight.SemiBold)
+        val d=plan?.demand
+        val a=plan?.assessment
+        if (plan?.status != NightPlanStatus.READY || d == null || a == null) {
+            val reason=when (plan?.status) {
+                NightPlanStatus.SITE_REQUIRED -> "Confirm the installation location to learn the local night."
+                NightPlanStatus.INSUFFICIENT_HISTORY -> "Learning: at least seven well-covered nights are needed."
+                NightPlanStatus.UNSUPPORTED_PROFILE -> "Confirm the flooded battery and inverter specifications."
+                else -> "Awaiting current historical analysis."
+            }
+            Text(reason,color=C.dim,fontSize=T.cap)
+        } else {
+            val result=when {
+                a.outcome == BackupFeasibility.FULL_BANK_SHORTFALL -> "Grid backup likely needed"
+                !currentChargeFresh || a.outcome == BackupFeasibility.CHARGE_UNKNOWN -> "Current charge not established"
+                a.outcome == BackupFeasibility.CURRENT_CHARGE_SHORTFALL -> "Current charge may not cover the night"
+                a.outcome == BackupFeasibility.POSSIBLY_COVERED -> "Demand within planning scenarios"
+                else -> "Backup remains uncertain"
+            }
+            Text(result,color=if (a.outcome==BackupFeasibility.POSSIBLY_COVERED && currentChargeFresh) C.text else C.warn,
+                fontSize=20.sp,fontWeight=FontWeight.SemiBold)
+            RowItem("Expected inverter demand","${d.typicalKwh.f1()} kWh","${stamp(d.fromMinute)} to ${stamp(d.toMinute)}")
+            RowItem("Demand scenario","${d.lowKwh.f1()}–${d.highKwh.f1()} kWh")
+            RowItem("Full battery to reserve","${a.fullBankLowKwh.f1()}–${a.fullBankHighKwh.f1()} kWh",
+                "Preserving ${reservePct.f0()}% owner-selected reserve")
+            val lo=a.currentLowKwh
+            val hi=a.currentHighKwh
+            if (currentChargeFresh && lo != null && hi != null) {
+                RowItem("At present charge","${lo.f1()}–${hi.f1()} kWh","Not a prediction of charge at sunset")
+            }
+            Text("Learned from ${d.nights} nights · advisory only",color=C.dim,fontSize=T.cap)
+            TextButton(onClick={details=!details}) { Text(if(details) "Hide planning details" else "Planning details") }
+            if(details) {
+                RowItem("Typical nighttime load",plan.typicalNightW?.let { "${it.f0()} W" } ?: "Unknown")
+                RowItem("Lowest accepted coverage",plan.lowestCoveragePct?.let { "${it.f1()}%" } ?: "Unknown")
+                RowItem("Sparse-slot fallback","${d.fallbackMinutes} min")
+                Text("The range uses historical half-hour demand and capacity/loss scenarios (65–100% nominal capacity, 80–95% AC efficiency). These are not measured battery capacity, a promise of runtime, or manufacturer limits.",
+                    color=C.dim,fontSize=T.cap)
+                if(a.typicalRequiredPct>100.0) Text("Typical demand would need more than a full charge at the selected reserve. Do not lower safety limits to meet it.",color=C.warn,fontSize=T.cap)
+                Text("Stored inverter-output history is not yet installation-bound. External loads are excluded. The plan does not authorize switching or change charging settings.",
+                    color=C.dim,fontSize=T.cap)
+            }
+        }
     }
 }
