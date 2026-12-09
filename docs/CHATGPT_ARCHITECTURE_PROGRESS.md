@@ -63,3 +63,9 @@ Verify exact CI and fix real failures. Add real HTTP lease route regression, mon
 
 - Exact 451d92f emulator run 48219615641 passed 29 main instrumentation tests + five individually isolated real Room/Node cases (34 total). Earlier 9ff0256 run had one credential race regression; the subsequent exact-head emulator run is green. 
 - Expanded Node run exited 124 after 300 seconds, 129 tests passed, one actual failure in pairing and a cancelled file. The obsolete synthetic fixture used pvPower/soc/gridV, now correctly rejected by the strict telemetry schema. Its failed assertion skipped server teardown. Updated fixture to current typed fields, asserts publish succeeded, and uses test-context teardown even on assertion failure. All five new history Node cases individually passed in the timed-out run. Full rerun is necessary; no claim of overall pass yet.
+
+## Package A6c — separate Room history inbox/outbox
+
+- Added dedicated Room v1 database shared_minutes.db, independent of legacy history schema and parallel product migrations. Scope key plus persistent server stream; inbox keeps receipt/provenance/revision with unique minute constraint. Atomic page + cursor, reject changed stream or identity; no merge into unscoped legacy telemetry.
+- Durable first-observation queue records the captured generation, credential scope and local source generation. Exact acknowledgement removes only matching rows in one transaction. Lost response stays pending, old writer rows held for explicit review. Conflicting/full/too-old/invalid uploads block further writes without deleting evidence. Bounded 400k total inbox, 20k total outbox; no automatic data loss. Local capacity recovery/retention and review UI remain open.
+- Bounded one-page / one-batch sync engine, no vendor or paid calls. Application loop and fresh capture wiring + real Room tests follow in next commit; this storage package is not yet an active data sync.
