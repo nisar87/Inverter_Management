@@ -63,6 +63,12 @@ class ForecastAccuracyTest {
         assertTrue(s.lowestCoveragePct<100)
     }
 
+    @Test fun clockRollbackPreservesEarlierIssuanceHistory() {
+        val r=record()
+        val rollback=ForecastAccuracy.record(r,listOf(prediction(date.plusDays(1),20.0)),at-60_000,at-60_000)
+        assertEquals(r,rollback)
+    }
+
     @Test fun duplicateActualsCannotIncreaseScoreCount() {
         val a=actual(date.plusDays(1),8.0,1440,0)
         assertTrue(ForecastAccuracy.score(record(),listOf(a,a),date.plusDays(2),4800.0).scores.isEmpty())

@@ -29,3 +29,10 @@ No host deployment, paid API call, physical actuation, main-branch merge or rele
 - Ten new unit-test methods for interval accounting and forecast audit. CI pending. No private measurement records added to repository.
 
 Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt and the new product-specific files contain these changes; shared architecture must integrate authoritative publication/read-only rendering and avoid duplicate refreshes. Existing weather/telemetry collection and physical automation remain unchanged.
+
+### Package 1 verification and package 2 hardening
+
+- Battery/nighttime package CI run 48194752437 completed successfully (Node baseline, Android unit tests, debug build/lint, signed release APK compilation; emulator skipped by existing branch filter, no published release).
+- Added guarded master/standalone eligibility to new analysis, no fallback when server configuration remains but its credentials are absent, and explicit awaiting-master night-plan status. The master-sync integration must replace this temporary gate and publish snapshots.
+- Preserve the forecast ledger after clock rollback; malformed stored ledgers are not silently overwritten. Clear ledger on site change/consent withdrawal. Added a regression test for clock rollback.
+- Package 2 CI and this hardening commit still need verification; no hardware, hosting, API spend or release action.

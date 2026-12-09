@@ -3,7 +3,7 @@ package pk.nisar.solarmaster.data
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.History
 
-enum class NightPlanStatus { SITE_REQUIRED, UNSUPPORTED_PROFILE, INSUFFICIENT_HISTORY, UNAVAILABLE, READY }
+enum class NightPlanStatus { SITE_REQUIRED, UNSUPPORTED_PROFILE, INSUFFICIENT_HISTORY, UNAVAILABLE, MASTER_REQUIRED, READY }
 
 /** A local advisory snapshot; no command fields, network operations or private source identifiers. */
 data class NightPlan(val status: NightPlanStatus, val generatedMinute: Long,
@@ -28,7 +28,8 @@ object NightPlanningRepository {
     /** UI freshness/identity guard only. No database work. */
     fun isCurrent(plan: NightPlan, profile: SystemProfile, now: Long): Boolean =
         now / 60_000L - plan.generatedMinute in 0..3 &&
-            plan.configuration == key(profile, WeatherRepository.site())
+            plan.configuration == key(profile, WeatherRepository.site()) &&
+            (plan.status == NightPlanStatus.MASTER_REQUIRED || ProductAnalysis.allowed())
 
     @Synchronized fun refresh(p: SystemProfile, charge: ReserveEstimate?,
                               now: Long = System.currentTimeMillis()): NightPlan {
@@ -36,6 +37,7 @@ object NightPlanningRepository {
         val site = WeatherRepository.site()
         val k = key(p, site)
         fun unavailable(status: NightPlanStatus) = NightPlan(status, minute, configuration = k)
+        if (!ProductAnalysis.allowed()) { cache = null; return unavailable(NightPlanStatus.MASTER_REQUIRED) }
         if (site == null) { cache = null; return unavailable(NightPlanStatus.SITE_REQUIRED) }
         if (!p.isFlooded || p.ratedW !in 1.0..65_000.0 || p.bankWh !in 1.0..1_000_000.0 ||
             p.reservePct !in 0.0..90.0) {
@@ -43,13 +45,16 @@ object NightPlanningRepository {
             return unavailable(NightPlanStatus.UNSUPPORTED_PROFILE)
         }
         val today = MeterAccounting.date(now)
+        val trainingStart = runCatching { java.time.LocalDate.parse(Store.s("weather_training_from","")) }
+            .getOrDefault(today.minusDays(NightDemand.LOOKBACK_NIGHTS.toLong()))
         return try {
             val prior = cache
             val learned = if (prior != null && prior.key == k && prior.date == today && now - prior.at in 0 until CACHE_MS) {
                 prior.profile
             } else {
                 val windows = (1L..NightDemand.LOOKBACK_NIGHTS.toLong()).mapNotNull {
-                    NightDemand.window(today.minusDays(it), site.latitude, site.longitude)
+                    val day = today.minusDays(it)
+                    if (day < trainingStart) null else NightDemand.window(day, site.latitude, site.longitude)
                 }.filter { it.endMinute <= minute }
                 val start = windows.minOfOrNull { it.startMinute }
                 val end = windows.maxOfOrNull { it.endMinute }
@@ -66,7 +71,7 @@ object NightPlanningRepository {
                 ?: return unavailable(NightPlanStatus.UNAVAILABLE)
             val assessment = NightBatteryPlanning.assess(demand, p.bankWh, p.reservePct, charge, minute)
                 ?: return unavailable(NightPlanStatus.UNSUPPORTED_PROFILE)
-            if (k != key(SystemProfile.current(), WeatherRepository.site())) {
+            if (!ProductAnalysis.allowed() || k != key(SystemProfile.current(), WeatherRepository.site())) {
                 cache = null
                 return unavailable(NightPlanStatus.UNAVAILABLE)
             }

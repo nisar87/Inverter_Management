@@ -11,13 +11,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.HistoricalPerformanceRepository
+import pk.nisar.solarmaster.data.DeviceLinkRepository
+import pk.nisar.solarmaster.data.ProductAnalysis
+import pk.nisar.solarmaster.data.Store
 
 @Composable
 internal fun ForecastAccuracyCard(summary: ForecastAccuracySummary?) {
     var details by remember { mutableStateOf(false) }
     GCard(Modifier.fillMaxWidth().padding(top=8.dp,bottom=8.dp)) {
         Text("How accurate are my forecasts?",color=C.text,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-        val tomorrow=summary?.scores?.firstOrNull { it.leadDays==1 && it.kind==ForecastKind.CALIBRATED }
+        if (summary==null) {
+            Text("Awaiting an available forecast-accuracy snapshot.",color=C.dim,fontSize=T.cap)
+            return@GCard
+        }
+        val tomorrow=summary.scores.firstOrNull { it.leadDays==1 && it.kind==ForecastKind.CALIBRATED }
         if(tomorrow==null || tomorrow.count<5) {
             Text("Learning from forecasts saved before the day begins.",color=C.dim,fontSize=T.cap)
             Text("${tomorrow?.count ?: 0} / 5 measured next-day comparisons",color=C.text,fontSize=T.cap)
@@ -55,15 +62,18 @@ internal fun HistoricalPerformanceCard() {
     var loading by remember { mutableStateOf(true) }
     var expanded by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refresh) {
-        loading=true
-        summary=withContext(Dispatchers.IO) { HistoricalPerformanceRepository.refresh() }
+    val link by DeviceLinkRepository.state.collectAsState()
+    val version by Store.version.collectAsState()
+    val eligible=remember(link,version,refresh) { ProductAnalysis.allowed() }
+    LaunchedEffect(refresh,eligible) {
+        loading=eligible
+        summary=if(eligible) withContext(Dispatchers.IO) { HistoricalPerformanceRepository.refresh() } else null
         loading=false
     }
     Section("Measured energy")
     GCard(Modifier.fillMaxWidth().padding(bottom=8.dp)) {
         Text("Last 30 completed days",color=C.text,fontWeight=FontWeight.SemiBold)
-        val s=summary
+        val s=summary.takeIf { eligible }
         if(loading) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
         if(s==null) Text(if(loading) "Analyzing saved minute data…" else "No local analysis available. Linked secondary phones will receive the master's shared results after synchronization integration.",color=C.dim,fontSize=T.cap)
         else {
@@ -87,7 +97,7 @@ internal fun HistoricalPerformanceCard() {
             }
             Text("Only observed adjacent intervals are integrated. Missing periods are not counted as zero. Saved legacy telemetry is not yet installation-bound.",color=C.dim,fontSize=T.cap)
         }
-        OutlinedButton(onClick={refresh++},enabled=!loading) { Text("Refresh measured history") }
+        OutlinedButton(onClick={refresh++},enabled=!loading && eligible) { Text("Refresh measured history") }
     }
 }
 

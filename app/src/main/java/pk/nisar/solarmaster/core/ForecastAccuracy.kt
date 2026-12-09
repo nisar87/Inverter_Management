@@ -32,7 +32,8 @@ object ForecastAccuracy {
 
     fun record(existing: List<IssuedSolarForecast>, predictions: List<SolarPrediction>,
                issuedAtMs: Long, weatherFetchedAtMs: Long): List<IssuedSolarForecast> {
-        if (issuedAtMs <= 0) return existing
+        // Do not erase a previous record or reissue an old target after a wall-clock rollback.
+        if (issuedAtMs <= 0 || existing.any { valid(it) && it.issuedAtMs > issuedAtMs }) return existing
         val today = MeterAccounting.date(issuedAtMs)
         val previous = existing.filter { valid(it) && it.issuedAtMs <= issuedAtMs &&
             it.date in today.minusDays(RETENTION_DAYS)..today.plusDays(6) }
@@ -73,6 +74,7 @@ object ForecastAccuracy {
             val a = byDate[r.date]?.singleOrNull()?.solar ?: return@mapNotNull null
             val observed = a.kwh ?: return@mapNotNull null
             if (!a.nearComplete || a.expectedMinutes != 1440 || a.coveredMinutes !in 1..1440 ||
+                a.largestMissingRun !in 0..(a.expectedMinutes-a.coveredMinutes) ||
                 !observed.isFinite() || observed < 0 || observed > a.coveredMinutes * plausiblePvMaxW / 60_000)
                 return@mapNotNull null
             // Do not fill gaps with a guessed average. Report error as a sensitivity range for unknown energy.

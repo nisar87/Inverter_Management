@@ -192,6 +192,7 @@ private fun NightPlanCard(plan: NightPlan?, reservePct: Double, currentChargeFre
             val reason=when (plan?.status) {
                 NightPlanStatus.SITE_REQUIRED -> "Confirm the installation location to learn the local night."
                 NightPlanStatus.INSUFFICIENT_HISTORY -> "Learning: at least seven well-covered nights are needed."
+                NightPlanStatus.MASTER_REQUIRED -> "Awaiting the master mobile's nighttime analysis."
                 NightPlanStatus.UNSUPPORTED_PROFILE -> "Confirm the flooded battery and inverter specifications."
                 else -> "Awaiting current historical analysis."
             }
