@@ -1,7 +1,7 @@
 name: Build APK
 on:
   push:
-    branches: [main, dev, 'chatgpt/**']
+    branches: [main, dev, 'chatgpt/**', 'claude/**']
   workflow_dispatch:
 permissions:
   contents: write
@@ -88,7 +88,7 @@ jobs:
           files: SolarMaster-*.apk
 
   android-device:
-    if: github.ref == 'refs/heads/chatgpt/commissioning-safety'
+    if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
