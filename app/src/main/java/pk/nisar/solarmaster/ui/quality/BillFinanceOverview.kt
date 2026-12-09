@@ -125,6 +125,7 @@ private fun BillForecastContent(result: MeterBillProjectionResult?) {
                 ProjectionUnavailable.FORECAST_WINDOW_MISMATCH -> "The estimated and confirmed billing windows do not agree."
                 ProjectionUnavailable.INVALID_RANGE -> "The usage scenario range is invalid."
                 ProjectionUnavailable.TARIFF_ASSUMPTIONS_UNKNOWN -> "The applicable residential tariff and classification assumptions are not established."
+                ProjectionUnavailable.TARIFF_VERSION_MISMATCH -> "The confirmed tariff version does not match the supported schedule for this billing period."
                 ProjectionUnavailable.TARIFF_NOT_APPLICABLE_TO_FULL_RANGE -> "The full usage range is not supported by the assumed tariff or billing period."
             }, color = C.dim, fontSize = T.cap)
         }

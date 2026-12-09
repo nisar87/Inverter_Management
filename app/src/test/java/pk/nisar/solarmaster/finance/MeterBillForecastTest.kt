@@ -19,7 +19,7 @@ class MeterBillForecastTest {
         OutlookScope.CALENDAR_AND_BILLING, DataQuality.GOOD)
     private val input = MeterBillProjectionInput(0, 0, now, now - 30_000, now - 60_000, true,
         start, WindowUsage(11_000, 0, true), outlook, now - 10_000, window,
-        ResidentialSupply(true, 150, true), DomesticClass.PROTECTED)
+        ResidentialSupply(true, 150, true), DomesticClass.PROTECTED, IescoTariff2026.VERSION)
 
     private fun value(i: MeterBillProjectionInput = input) =
         (MeterBillForecast.project(i) as MeterBillProjectionResult.Available).value
@@ -97,6 +97,20 @@ class MeterBillForecastTest {
         assertEquals(ProjectionUnavailable.TARIFF_NOT_APPLICABLE_TO_FULL_RANGE, result.reason)
         assertEquals(TariffUnavailableReason.CATEGORY_NOT_APPLICABLE, result.tariffReason)
         assertEquals(665_310L, value(over.copy(assumedClass = DomesticClass.UNPROTECTED)).high.energyChargePaisa)
+    }
+
+    @Test fun explicitlyConfirmedTariffVersionMustMatchTheWholeBillingWindow() {
+        for (version in listOf(null, "", " IESCO-SRO-279-I-2026", "x".repeat(65)))
+            assertEquals(ProjectionUnavailable.TARIFF_ASSUMPTIONS_UNKNOWN,
+                reason(input.copy(confirmedTariffVersion = version)))
+        assertEquals(ProjectionUnavailable.TARIFF_VERSION_MISMATCH,
+            reason(input.copy(confirmedTariffVersion = "IESCO-other-version")))
+        val missingSchedule = MeterBillForecast.project(input, TariffCatalog(emptyList())) as MeterBillProjectionResult.Unavailable
+        assertEquals(ProjectionUnavailable.TARIFF_NOT_APPLICABLE_TO_FULL_RANGE, missingSchedule.reason)
+        assertEquals(TariffUnavailableReason.UNSUPPORTED_PERIOD, missingSchedule.tariffReason)
+        val available = value()
+        assertEquals(listOf(IescoTariff2026.VERSION, IescoTariff2026.VERSION, IescoTariff2026.VERSION),
+            listOf(available.low.version, available.typical.version, available.high.version))
     }
 
     @Test fun unknownLoadProducesEnergyOnlyNotACompleteBaseAmount() {

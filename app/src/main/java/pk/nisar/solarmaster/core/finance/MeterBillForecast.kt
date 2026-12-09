@@ -30,14 +30,17 @@ internal data class MeterBillProjectionInput(
     val outlookGeneratedAt: Long?,
     val window: BillingWindow?,
     val supply: ResidentialSupply?,
-    val assumedClass: DomesticClass?
+    val assumedClass: DomesticClass?,
+    /** Version explicitly confirmed for these billing terms. Never fill from
+     * the app's default catalog when adapting authoritative evidence. */
+    val confirmedTariffVersion: String?
 )
 
 internal enum class ProjectionUnavailable {
     METER_NOT_CONFIRMED_ACTIVE, SOURCE_OR_METER_IDENTITY_UNKNOWN, STALE_COUNTER,
     BILLING_USAGE_INCOMPLETE_OR_UNCERTAIN, FORECAST_UNAVAILABLE_OR_STALE,
     BILLING_WINDOW_UNCONFIRMED, FORECAST_WINDOW_MISMATCH, INVALID_RANGE,
-    TARIFF_ASSUMPTIONS_UNKNOWN, TARIFF_NOT_APPLICABLE_TO_FULL_RANGE
+    TARIFF_ASSUMPTIONS_UNKNOWN, TARIFF_VERSION_MISMATCH, TARIFF_NOT_APPLICABLE_TO_FULL_RANGE
 }
 
 internal data class MeterBillProjection(
@@ -99,6 +102,12 @@ internal object MeterBillForecast {
             return no(ProjectionUnavailable.INVALID_RANGE)
         val supply = input.supply ?: return no(ProjectionUnavailable.TARIFF_ASSUMPTIONS_UNKNOWN)
         val category = input.assumedClass ?: return no(ProjectionUnavailable.TARIFF_ASSUMPTIONS_UNKNOWN)
+        val confirmedVersion = input.confirmedTariffVersion
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,64}")) }
+            ?: return no(ProjectionUnavailable.TARIFF_ASSUMPTIONS_UNKNOWN)
+        val schedule = catalog.forWindow(window) ?: return no(
+            ProjectionUnavailable.TARIFF_NOT_APPLICABLE_TO_FULL_RANGE, TariffUnavailableReason.UNSUPPORTED_PERIOD)
+        if (schedule.version != confirmedVersion) return no(ProjectionUnavailable.TARIFF_VERSION_MISMATCH)
         val scenarios = mutableListOf<BaseChargeScenario>()
         for (units in listOf(billing.lowEnd, billing.typicalEnd, billing.highEnd)) {
             when (val cost = DomesticTariffEngine.scenario(TariffScenario(window, supply, category, units), catalog)) {

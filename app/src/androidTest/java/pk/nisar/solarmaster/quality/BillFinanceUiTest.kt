@@ -41,7 +41,7 @@ class BillFinanceUiTest {
             WindowOutlook(end, 19, 11_000, 16_900, 17_000, 19_900), 100, 300, 500, 14,
             10, 6, 5, emptyList(), OutlookScope.CALENDAR_AND_BILLING, DataQuality.GOOD),
         now - 10_000, BillingWindow(start, end, true), ResidentialSupply(true, 150, true),
-        DomesticClass.PROTECTED))
+        DomesticClass.PROTECTED, IescoTariff2026.VERSION))
 
     private fun render(dark: Boolean, compact: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
         compose.setContent {
