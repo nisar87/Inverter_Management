@@ -178,8 +178,8 @@ class RealServerTest {
         val closed = RequestExecutor(master.link, NoActuator, { gen }, { 1850.0 })
         assertEquals(listOf("REJECTED"), closed.process().map { it.result })
         assertTrue(second.link.sharedState(0).value!!.requests.isEmpty())
-        assertTrue(second.link.sharedState(0).value!!.events.none { it.type == "grid.switch" }, "a refused request is never shown as a switching event")
-        assertTrue(GridRequests.submit(second.link, true).ok, "the next request is allowed once the first was refused")
+        assertTrue("a refused request is never shown as a switching event", second.link.sharedState(0).value!!.events.none { it.type == "grid.switch" })
+        assertTrue("the next request is allowed once the first was refused", GridRequests.submit(second.link, true).ok)
     }
 
     @Test fun anEnabledBreakerGetsTheFullAuthorizeExecuteReadBackConfirmFlowAndTheTimelineShowsTheRealChange() {
