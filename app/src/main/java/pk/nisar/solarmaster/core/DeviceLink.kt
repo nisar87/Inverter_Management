@@ -21,7 +21,7 @@ data class LinkResult<T>(val value: T?, val code: Int, val reason: String?) {
 
 data class AuthorityState(val controllerId: String?, val generation: Long, val state: String, val heartbeatAgeMs: Long?,
                           val controllerHealthy: Boolean, val intentMode: String, val intentGen: Long, val intentBy: String?,
-                          val you: String?, val youAreController: Boolean)
+                          val you: String?, val youAreController: Boolean, val vendorWaitMs: Long = 0)
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
 data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
@@ -91,7 +91,7 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         AuthorityState(j.text("controllerId"), j.getLong("generation"), j.getString("state"),
             if (j.isNull("heartbeatAgeMs")) null else j.getLong("heartbeatAgeMs"), j.optBoolean("controllerHealthy", false),
             intent.getString("mode"), intent.getLong("gen"), intent.text("by"),
-            j.text("you"), j.optBoolean("youAreController", false))
+            j.text("you"), j.optBoolean("youAreController", false), j.optLong("vendorWaitMs", 0))
     }
 
     fun heartbeat(generation: Long): LinkResult<Boolean> = call("POST", "/api/device/heartbeat", JSONObject().put("generation", generation)) { it.optBoolean("ok", false).takeIf { ok -> ok } }

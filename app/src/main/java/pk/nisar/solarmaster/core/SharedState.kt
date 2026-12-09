@@ -7,7 +7,9 @@ import org.json.JSONObject
 data class SharedEvent(val rev: Long, val type: String, val opId: String, val by: String, val at: Long, val gen: Long?, val payload: JSONObject)
 
 /** The master phone's latest reading, in memory on the host. Absent after a host restart: phones then show "no data", never an old number as current. */
-data class SharedTelemetry(val atMs: Long, val receivedAt: Long, val by: String, val generation: Long, val status: JSONObject?, val breaker: JSONObject?)
+data class SharedTelemetry(val atMs: Long, val receivedAt: Long, val by: String, val generation: Long, val status: JSONObject?, val breaker: JSONObject?,
+                           /** Age measured by the SERVER's clock when it answered. The master's own timestamps are never used to judge freshness. */
+                           val ageMs: Long? = null)
 
 /** A manual operation asked for by any phone. Only the master authorizes and executes it. */
 data class SharedRequest(val requestId: String, val kind: String, val target: String, val value: String, val by: String, val at: Long, val state: String, val observed: String?,
@@ -30,7 +32,7 @@ object SharedParse {
                 it.optText("grantId"), if (it.has("gen") && !it.isNull("gen")) it.getLong("gen") else null, if (it.has("ig") && !it.isNull("ig")) it.getLong("ig") else null)
         }
         val t = j.optJSONObject("telemetry")?.let {
-            SharedTelemetry(it.getLong("atMs"), it.optLong("receivedAt", 0), it.optString("by", ""), it.optLong("generation", 0), it.optJSONObject("status"), it.optJSONObject("breaker"))
+            SharedTelemetry(it.getLong("atMs"), it.optLong("receivedAt", 0), it.optString("by", ""), it.optLong("generation", 0), it.optJSONObject("status"), it.optJSONObject("breaker"), if (it.has("ageMs") && !it.isNull("ageMs")) it.getLong("ageMs") else null)
         }
         val floors = HashMap<String, Long>()
         j.optJSONObject("floors")?.let { f -> f.keys().forEach { k -> floors[k] = f.optLong(k) } }

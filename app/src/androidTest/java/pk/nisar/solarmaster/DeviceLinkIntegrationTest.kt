@@ -61,13 +61,13 @@ class DeviceLinkIntegrationTest {
     @Before fun setUp() {
         Store.init(InstrumentationRegistry.getInstrumentation().targetContext)
         Store.set("server_url", "https://solar.example.com"); Store.set("device_token_origin", "https://solar.example.com"); Store.deviceToken = "tok"
-        Store.set("intent_pending", "")
+        Store.set("intent_pending", ""); Store.set("install_member", "")
         DeviceLinkRepository.transportFactory = { server }
         DeviceLinkRepository.monoClock = { mono }
         DeviceLinkRepository.state.value = pk.nisar.solarmaster.data.LinkState()
     }
     @After fun tearDown() {
-        DeviceLinkRepository.unlink(); Store.set("server_url", "")
+        DeviceLinkRepository.unlink(); Store.set("server_url", ""); Store.set("install_member", "")
         DeviceLinkRepository.transportFactory = { pk.nisar.solarmaster.data.OkHttpTransport(it) }
         DeviceLinkRepository.monoClock = { android.os.SystemClock.elapsedRealtime() }
     }

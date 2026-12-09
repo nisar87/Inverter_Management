@@ -23,22 +23,40 @@ object SharedSync {
         lastPushMono = mono
         val b = pk.nisar.solarmaster.service.TuyaMonitor.state.value
         val breaker = StatusJson.breakerJson(b.reading?.closed, b.freshness == TuyaDecode.Freshness.FRESH || b.freshness == TuyaDecode.Freshness.UNCHANGED, b.readAt, b.reading?.watts)
-        return l.putTelemetry(gen, StatusJson.snapshot(s, wallMs, breaker)).ok
+        val snap = StatusJson.snapshot(s, wallMs, breaker)
+        // A vendor pause (HTTP 403) belongs to the installation: the next master must honour it too.
+        val pausedFor = Store.l("paused_until", 0) - wallMs
+        if (pausedFor > 0) snap.put("pausedForMs", pausedFor.coerceAtMost(3_900_000L))
+        return l.putTelemetry(gen, snap).ok
     }
 
-    /** The master's breaker reading as the last pull saw it. Null until one arrives or after it goes stale. */
+    /** The master's breaker reading as the last pull saw it. Null until one arrives, after it goes stale, and after ANY failed pull or change of role. */
     val liveBreaker = kotlinx.coroutines.flow.MutableStateFlow<SharedBreaker?>(null)
 
-    /** Any other phone: the master's latest reading as a [Status], or null when there is none or it is too old to call live. */
+    /**
+     * Any other phone: the master's latest reading as a [Status], or null when there is none, it is too old, it came from a previous
+     * authority, or this pull failed. Age is the SERVER's measurement of when it received the reading (never the master's own clock, which
+     * may be wrong or in the future), advanced by nothing else: a missing age means "not live".
+     */
     fun pullLive(wallMs: Long = System.currentTimeMillis()): Status? {
+        liveBreaker.value = null                                  // a failed pull leaves nothing behind that could be mistaken for current
         if (pk.nisar.solarmaster.ui.Demo.on) return null
         val l = DeviceLinkRepository.linkOrNull() ?: return null
         val page = l.sharedState(NO_EVENTS_SINCE).value ?: return null
-        val t = page.telemetry ?: return null.also { liveBreaker.value = null }
-        liveBreaker.value = t.breaker?.let { SharedBreaker(if (it.has("closed")) it.optBoolean("closed") else null, it.optBoolean("fresh", false) && wallMs - t.atMs <= LIVE_MAX_AGE_MS, it.optLong("readAtMs", 0)) }
+        val t = page.telemetry ?: return null
+        val active = DeviceLinkRepository.state.value.status
+        if (active != null && t.generation != active.generation) return null          // reading from a previous master
+        val age = t.ageMs ?: return null
+        if (age < 0) return null
+        val receivedAt = wallMs - age                              // the reading's time, translated to THIS phone's clock
+        val br = t.breaker
+        liveBreaker.value = br?.let {
+            val readAge = age + (t.atMs - it.optLong("readAtMs", 0)).coerceAtLeast(0)          // both stamps are the master's own clock, so their difference is valid
+            SharedBreaker(if (it.has("closed")) it.optBoolean("closed") else null, it.optBoolean("fresh", false) && readAge <= LIVE_MAX_AGE_MS, wallMs - readAge)
+        }
         val j = t.status ?: return null
-        if (wallMs - t.atMs > LIVE_MAX_AGE_MS) return StatusJson.fromJson(j, t.atMs, wallMs).copy(updateAgeMin = ((wallMs - t.atMs) / 60_000L).coerceAtLeast(5))
-        return StatusJson.fromJson(j, t.atMs, wallMs)
+        val s = StatusJson.fromJson(j, receivedAt, wallMs)
+        return if (age > LIVE_MAX_AGE_MS) s.copy(updateAgeMin = (age / 60_000L).coerceAtLeast(5)) else s
     }
 }
 

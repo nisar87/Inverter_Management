@@ -102,7 +102,16 @@ object DeviceLinkRepository {
      */
     fun mayRunAutonomous(mono: Long = monoClock()): Boolean = Membership.mayAct(member, state.value.role(mono))
     /** Every vendor request (inverter cloud, Tuya LAN, weather) passes here. A phone that is not the freshly confirmed master sends none. */
-    fun vendorAllowed(): Boolean = mayRunAutonomous()
+    fun vendorAllowed(): Boolean {
+        val mono = monoClock()
+        if (!mayRunAutonomous(mono)) return false
+        if (!member) return true
+        // After a change of master (or a server restart) the server asks the new master to wait, so two phones never poll in the same minute,
+        // and a vendor cooldown reported by the previous master still applies.
+        val s = state.value
+        val wait = s.status?.vendorWaitMs ?: 0L
+        return wait <= 0 || s.lastOkMono == null || mono - s.lastOkMono >= wait
+    }
 
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false

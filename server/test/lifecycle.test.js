@@ -241,3 +241,13 @@ test('ARCH-05: the new master waits before polling the vendor, and the vendor co
   assert.ok(s.shared.vendorWaitMs() > 0, 'a transfer starts a new quiet period');
   close(s);
 });
+
+test('ARCH-11: telemetry is served with the server-measured age and never from a previous authority', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  assert.ok(s.shared.putTelemetry(A, s.authority.generation, { atMs: s.clock.t + 10 * 86_400_000, pvW: 1000 }).ok, 'a clock far in the future is accepted as data but is never used to judge age');
+  s.clock.t += 42_000;
+  const t = s.shared.read(0).telemetry; assert.strictEqual(t.ageMs, 42_000);
+  const nonce = s.authority.beginTransfer(A, B).nonce; s.authority.acceptTransfer(B, nonce);
+  assert.strictEqual(s.shared.read(0).telemetry, null, 'the old master\'s reading is not served after authority changes');
+  close(s);
+});

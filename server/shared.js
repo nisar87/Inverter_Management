@@ -348,7 +348,7 @@ class SharedLog {
     return { ok: true, rev: this.rev, upTo, more, colRev: { ...this.colRev }, events,
       openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === NEEDS_REVIEW).map(({ events: ev, ...c }) => c),
       openRequests: [...this.requests.values()].filter((r) => !TERMINAL.has(r.state)).map(({ events: ev, ...r }) => r),
-      floors: { ...this.floors }, telemetry: this.telemetry };
+      floors: { ...this.floors }, telemetry: this.telemetry && this.telemetry.generation === this.generation() ? { ...this.telemetry, ageMs: Math.max(0, this.now() - this.telemetry.receivedAt) } : null };
   }
 
   /** The master's latest reading and the breaker's. In memory only: after a restart phones see "no data", never an old number as current. */
