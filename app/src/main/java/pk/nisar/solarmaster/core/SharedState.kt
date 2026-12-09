@@ -10,7 +10,8 @@ data class SharedEvent(val rev: Long, val type: String, val opId: String, val by
 data class SharedTelemetry(val atMs: Long, val receivedAt: Long, val by: String, val generation: Long, val status: JSONObject?, val breaker: JSONObject?)
 
 /** A manual operation asked for by any phone. Only the master authorizes and executes it. */
-data class SharedRequest(val requestId: String, val kind: String, val target: String, val value: String, val by: String, val at: Long, val state: String, val observed: String?)
+data class SharedRequest(val requestId: String, val kind: String, val target: String, val value: String, val by: String, val at: Long, val state: String, val observed: String?,
+                         val grantId: String? = null, val controllerGeneration: Long? = null, val intentGen: Long? = null)
 
 data class SharedPage(val rev: Long, val upTo: Long, val more: Boolean, val events: List<SharedEvent>, val requests: List<SharedRequest>,
                       val openCommands: Int, val floors: Map<String, Long>, val telemetry: SharedTelemetry?)
@@ -25,7 +26,8 @@ object SharedParse {
                 if (it.has("gen") && !it.isNull("gen")) it.getLong("gen") else null, it.getJSONObject("payload"))
         }
         val requests = objects(j.optJSONArray("openRequests")).map {
-            SharedRequest(it.getString("requestId"), it.getString("kind"), it.getString("target"), it.getString("value"), it.getString("by"), it.getLong("at"), it.getString("state"), it.optText("observed"))
+            SharedRequest(it.getString("requestId"), it.getString("kind"), it.getString("target"), it.getString("value"), it.getString("by"), it.getLong("at"), it.getString("state"), it.optText("observed"),
+                it.optText("grantId"), if (it.has("gen") && !it.isNull("gen")) it.getLong("gen") else null, if (it.has("ig") && !it.isNull("ig")) it.getLong("ig") else null)
         }
         val t = j.optJSONObject("telemetry")?.let {
             SharedTelemetry(it.getLong("atMs"), it.optLong("receivedAt", 0), it.optString("by", ""), it.optLong("generation", 0), it.optJSONObject("status"), it.optJSONObject("breaker"))

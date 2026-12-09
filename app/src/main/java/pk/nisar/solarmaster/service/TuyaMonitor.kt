@@ -34,6 +34,7 @@ object TuyaMonitor {
     val configured: Boolean get() = Store.ready && Store.b("tuya_on", false) && Store.tuyaId.isNotEmpty() && Store.tuyaKey.length == 16 && Store.s("tuya_ip", "").isNotEmpty()
 
     suspend fun poll(ctx: android.content.Context, force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed()) return@withContext   // only the master talks to the breaker
         if (!configured) {
             state.value = BreakerState(null, 0, TuyaDecode.Freshness.UNKNOWN, "Breaker not configured")
             return@withContext
@@ -81,6 +82,7 @@ object TuyaMonitor {
 
     /** Looks for the breaker on this phone's /24 network: only a device that holds the same local key passes the handshake. */
     fun findAgain(): String? {
+        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed()) return null
         val me = try {
             NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
                 .firstOrNull { it is java.net.Inet4Address && it.isSiteLocalAddress }?.hostAddress

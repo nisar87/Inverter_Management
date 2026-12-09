@@ -16,7 +16,7 @@ let n = 0; const op = () => `op-${String(++n).padStart(8, '0')}`;
 
 async function boot({ dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-')), clock = { t: T }, apiKey = null } = {}) {
   const authority = new Authority({ file: path.join(dir, 'authority.jsonl'), now: () => clock.t });
-  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, generation: () => authority.generation,
+  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, generation: () => authority.generation, intentGen: () => authority.intent.gen,
     isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   const pairing = new Pairing({ authority, now: () => clock.t });
   let vendorCalls = 0;
@@ -107,16 +107,18 @@ test('re-enrollment replaces a phone credential; a revoked or replaced credentia
   await s.stop();
 });
 
-test('host and master never both ask the vendor: the host polls only while no master telemetry is fresh, and resumes if the master goes quiet', async () => {
+test('collector mode: once a master exists the host never asks the vendor, even if the master goes quiet', async () => {
   const s = await boot({ apiKey: 'HOST-KEY' });
+  await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 1, 'no master has ever been enrolled: a standalone host may poll');
   const m = (await redeem(s, (await s.o('POST', '/api/authority/pair', {})).body.code, 'phone-AAAA-0001')).body;
   const master = s.phone(m.token); const gen = s.authority.generation;
   await master.post('/api/device/heartbeat', { generation: gen });
-  await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 1, 'no master telemetry yet: the host may poll');
   s.clock.t += 61_000; await master.post('/api/device/heartbeat', { generation: gen });
   await master.post('/api/device/shared/telemetry', { generation: gen, snapshot: { atMs: s.clock.t, pvW: 100 } });
   await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 1, 'master is collecting: the host stands aside');
   s.clock.t += 6 * 60_000; await master.post('/api/device/heartbeat', { generation: gen });
-  await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 2, 'the master went quiet: the host resumes');
+  await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 1, 'the master went quiet: the host still does NOT poll (one collector per installation)');
+  const v = (await master.get('/api/device/vendor/status')).body;
+  assert.strictEqual(v.status, null, 'a stale master reading is not served as current'); assert.strictEqual(v.source, 'master'); assert.ok(v.receivedAgeMs > 300_000);
   await s.stop();
 });

@@ -15,7 +15,7 @@ let n = 0; const op = () => `op-${String(++n).padStart(8, '0')}`;
 
 async function boot(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-')), clock = { t: T }) {
   const authority = new Authority({ file: path.join(dir, 'authority.jsonl') });
-  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, generation: () => authority.generation,
+  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, generation: () => authority.generation, intentGen: () => authority.intent.gen,
     isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   const tokens = fs.existsSync(path.join(dir, 'tokens.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'tokens.json'), 'utf8')) : null;
   const t = tokens || { a: authority.enroll(A, 'A').token, b: authority.enroll(B, 'B').token };

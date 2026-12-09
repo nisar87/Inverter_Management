@@ -14,7 +14,7 @@ let n = 0; const op = () => `op-${String(++n).padStart(8, '0')}`;
 
 function boot(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), clock = { t: T }, compactAt) {
   const authority = new Authority({ file: path.join(dir, 'authority.jsonl') });
-  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, compactAt, generation: () => authority.generation,
+  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, compactAt, generation: () => authority.generation, intentGen: () => authority.intent.gen,
     isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   return { dir, clock, authority, shared };
 }
@@ -29,8 +29,9 @@ test('a secondary phone can only request; the master authorizes, executes, reads
   assert.strictEqual(w(s, A, 'request.execute', { requestId: 'r1' }).reason, 'not_authorized');
   assert.ok(w(s, A, 'request.authorize', { requestId: 'r1' }).ok);
   assert.strictEqual(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'CONFIRMED' }).reason, 'readback_required');
-  assert.ok(w(s, A, 'request.execute', { requestId: 'r1' }).ok);
-  assert.ok(w(s, A, 'request.readback', { requestId: 'r1', observed: 'ON' }).ok);
+  const ex = w(s, A, 'request.execute', { requestId: 'r1' });
+  assert.ok(ex.ok && ex.grant.id.startsWith('r1-g'), 'the first execute returns the one execution grant');
+  assert.ok(w(s, A, 'request.readback', { requestId: 'r1', observed: 'ON', grantId: ex.grant.id }).ok);
   assert.ok(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'CONFIRMED' }).ok);
   assert.strictEqual(s.shared.read(0).openRequests.length, 0);
   assert.ok(e.token); close(s);
@@ -150,4 +151,93 @@ test('compaction bounds the journal, keeps active-period meter history and open 
   const rev = s.shared.rev; close(s);
   const s2 = boot(dir, { t: T }); assert.strictEqual(s2.shared.corrupt, null); assert.strictEqual(s2.shared.rev, rev);
   assert.ok(s2.shared.floors[0] > 0); close(s2);
+});
+
+// ---- audit ARCH-03 / ARCH-04: execution grants, strict schemas, read-back must equal the request ----
+const grant = (s, id, rid, value = 'ON') => {
+  w(s, B, 'request.submit', { requestId: rid, kind: 'grid', target: 'grid', value });
+  assert.ok(w(s, id, 'request.authorize', { requestId: rid }).ok);
+  return w(s, id, 'request.execute', { requestId: rid });
+};
+
+test('ARCH-03: an execution grant is issued once; a repeated execute is acknowledged without a grant', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  w(s, A, 'request.authorize', { requestId: 'r1' });
+  const o = op(), gen = s.authority.generation;
+  const first = s.shared.write({ deviceId: A, generation: gen, opId: o, type: 'request.execute', payload: { requestId: 'r1' } });
+  assert.ok(first.grant && first.grant.controllerGeneration === gen && first.grant.validMs <= 10_000);
+  const again = s.shared.write({ deviceId: A, generation: gen, opId: o, type: 'request.execute', payload: { requestId: 'r1' } });
+  assert.ok(again.ok && again.duplicate); assert.strictEqual(again.grant, undefined, 'a repeat never carries a grant');
+  assert.strictEqual(w(s, A, 'request.execute', { requestId: 'r1' }).reason, 'not_authorized', 'a second execution of the same request is refused');
+  close(s);
+});
+
+test('ARCH-03: a delayed duplicate acknowledgement after transfer or revocation is refused, not echoed as success', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  w(s, A, 'request.authorize', { requestId: 'r1' });
+  const o = op(), gen = s.authority.generation;
+  assert.ok(s.shared.write({ deviceId: A, generation: gen, opId: o, type: 'request.execute', payload: { requestId: 'r1' } }).ok);
+  const nonce = s.authority.beginTransfer(A, B).nonce; s.authority.acceptTransfer(B, nonce);
+  const late = s.shared.write({ deviceId: A, generation: gen, opId: o, type: 'request.execute', payload: { requestId: 'r1' } });
+  assert.strictEqual(late.ok, false); assert.strictEqual(late.reason, 'not_controller');
+  close(s);
+});
+
+test('ARCH-03: changing the instruction between authorization and execution voids the request', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  assert.ok(w(s, A, 'request.authorize', { requestId: 'r1' }).ok);
+  assert.ok(s.authority.submitIntent({ deviceId: B, mode: 'KEEP_OFF', expectedGen: s.authority.intent.gen, opId: op() }).ok);
+  const r = w(s, A, 'request.execute', { requestId: 'r1' });
+  assert.strictEqual(r.ok, false); assert.ok(['not_authorized', 'instruction_changed'].includes(r.reason));
+  assert.strictEqual(s.shared.read(0).openRequests.length, 0);
+  close(s);
+});
+
+test('ARCH-04: only the grid breaker with ON or OFF can be requested; other kinds, targets and values are refused', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  for (const bad of [{ kind: 'setting', target: 'ac_input_range', value: 'x' }, { kind: 'grid', target: 'pump', value: 'ON' }, { kind: 'grid', target: 'grid', value: 'on' },
+    { kind: 'grid', target: 'grid', value: 'MAYBE' }, { kind: 'grid', target: 'grid', value: 'ON', from: 'OFF' }])
+    assert.strictEqual(w(s, B, 'request.submit', { requestId: 'rx', ...bad }).reason, 'invalid', JSON.stringify(bad));
+  close(s);
+});
+
+test('ARCH-04: confirmation needs the breaker to report exactly the requested state, tied to this execution', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const ex = grant(s, A, 'r1', 'ON');
+  assert.strictEqual(w(s, A, 'request.readback', { requestId: 'r1', observed: 'ON', grantId: 'r1-g999' }).reason, 'wrong_grant');
+  assert.strictEqual(w(s, A, 'request.readback', { requestId: 'r1', observed: 'closed', grantId: ex.grant.id }).reason, 'invalid');
+  assert.ok(w(s, A, 'request.readback', { requestId: 'r1', observed: 'OFF', grantId: ex.grant.id }).ok);
+  assert.strictEqual(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'CONFIRMED' }).reason, 'readback_mismatch', 'asked ON, the breaker says OFF: not done');
+  assert.ok(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'UNCONFIRMED' }).ok);
+  assert.strictEqual(w(s, B, 'request.submit', { requestId: 'r2', kind: 'grid', target: 'grid', value: 'OFF' }).reason, 'unconfirmed_request_needs_review', 'the unconfirmed r1 blocks the next request until it is reviewed');
+  close(s);
+});
+
+test('ARCH-04: a switching record needs a matching request, and manual switching cannot be invented', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const sw = (x) => ({ atMs: T - 100, source: 'MANUAL', action: 'ON', solarW: 100, reason: 'Requested from a phone', result: 'CONFIRMED', ...x });
+  assert.strictEqual(w(s, A, 'grid.switch', sw({})).reason, 'switch_without_request');
+  assert.strictEqual(w(s, A, 'grid.switch', sw({ requestId: 'nope' })).reason, 'switch_without_request');
+  const ex = grant(s, A, 'r1', 'ON');
+  assert.strictEqual(w(s, A, 'grid.switch', sw({ requestId: 'r1' })).reason, 'switch_not_confirmed', 'not confirmed yet');
+  w(s, A, 'request.readback', { requestId: 'r1', observed: 'ON', grantId: ex.grant.id }); w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'CONFIRMED' });
+  assert.strictEqual(w(s, A, 'grid.switch', sw({ requestId: 'r1', action: 'OFF' })).reason, 'switch_without_request', 'the action must be the one asked for');
+  assert.ok(w(s, A, 'grid.switch', sw({ requestId: 'r1', grantId: ex.grant.id })).ok);
+  assert.strictEqual(w(s, A, 'grid.switch', sw({ requestId: 'r1', atMs: T - 50 })).reason, 'fact_conflict', 'one confirmed switch per request, even with another timestamp');
+  close(s);
+});
+
+test('ARCH-05: the new master waits before polling the vendor, and the vendor cooldown follows the installation', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  assert.ok(s.shared.vendorWaitMs() > 0, 'right after a start or a change of master nobody polls');
+  s.clock.t += 25_000; assert.strictEqual(s.shared.vendorWaitMs(), 0);
+  assert.ok(s.shared.putTelemetry(A, s.authority.generation, { atMs: s.clock.t, pausedForMs: 3_600_000 }).ok);
+  assert.ok(s.shared.vendorWaitMs() > 3_000_000, 'a 403 pause reported by one phone binds the next master too');
+  s.clock.t += 3_700_000; s.authority.heartbeat(A, s.authority.generation);
+  const nonce = s.authority.beginTransfer(A, B).nonce; s.authority.acceptTransfer(B, nonce);
+  assert.ok(s.shared.vendorWaitMs() > 0, 'a transfer starts a new quiet period');
+  close(s);
 });

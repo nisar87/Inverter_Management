@@ -104,6 +104,7 @@ object WeatherRepository {
     }
     /** IO thread only. Requests are capped independently of inverter polling, including failed attempts. */
     @Synchronized fun refresh(force: Boolean = false, now: Long = System.currentTimeMillis()): WeatherSnapshot {
+        if (!DeviceLinkRepository.vendorAllowed()) return state.value   // only the master requests forecasts; others keep what they hold
         val s = site() ?: return WeatherSnapshot(error = "Confirm installation location to enable weather").also { state.value = it }
         val today = MeterAccounting.date(now)
         val signature = key(s)

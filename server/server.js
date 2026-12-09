@@ -68,7 +68,12 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       // Phones read the vendor status the host already collects, so a viewer needs no inverter key and adds no vendor traffic.
       if (req.method === 'GET' && req.url === '/api/device/vendor/status') {
         // While the master phone is collecting, its reading is the one source; the host does not also ask the vendor.
-        if (shared && shared.masterIsCollecting()) return send(res, 200, { status: shared.telemetry.status || null, source: 'master', atMs: shared.telemetry.atMs, error: null, pausedUntil: null });
+        // Once an installation has a master, the host never asks the vendor itself ("collector mode"): the reading is the master's, with
+        // its age measured by this server's own clock, or nothing.
+        if (shared && authority && authority.generation > 0) {
+          const t = shared.telemetry, fresh = shared.masterIsCollecting();
+          return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? (now || Date.now)() - t.receivedAt : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
+        }
         return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil });
       }
       if (req.method === 'POST' && req.url === '/api/device/pair/create') {
@@ -97,7 +102,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         }
         return send(res, 404, { error: 'Not found' });
       }
-      if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId });
+      if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0 });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
@@ -167,7 +172,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     handle(req, res).catch(() => { if (!res.headersSent) send(res, 503, { error: 'Temporarily unavailable' }); else res.end(); });
   });
   /** One collector at a time: the host asks the vendor only while no master phone has reported recently. */
-  const tickVendor = () => (!apiKey || (shared && shared.masterIsCollecting()) ? undefined : poller.tick());
+  const tickVendor = () => (!apiKey || (authority && authority.generation > 0) ? undefined : poller.tick());   // collector mode: no host polling once a master exists
   return { server, poller, sessions, tickVendor };
 }
 
@@ -193,7 +198,7 @@ if (require.main === module) {
     ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
-  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
+  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   const pairing = new Pairing({ authority });
   const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, publicUrl: e.PUBLIC_URL || null });
   setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects

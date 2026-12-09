@@ -176,7 +176,11 @@ class RealServerTest {
     private class FakeBreaker(var closed: Boolean, override val enabled: Boolean = true, val onSwitch: () -> Unit = {}, val obeys: Boolean = true) : GridActuator {
         var sends = 0
         override fun readState(): Boolean? = closed
-        override fun switchTo(on: Boolean): Boolean { sends++; onSwitch(); if (obeys) closed = on; return true }
+        var fenceRefused = 0
+        override fun switchTo(on: Boolean, fence: DispatchFence): Boolean {
+            if (!fence.valid()) { fenceRefused++; return false }       // what a real actuator must do immediately before the write
+            sends++; onSwitch(); if (obeys) closed = on; return true
+        }
     }
 
     private fun twoPhones(): Triple<Phone, Phone, Long> {
@@ -273,5 +277,87 @@ class RealServerTest {
         val dup = master.link.sharedEvent("bill.record", SharedSyncEngine.billPayload(bill), "b-" + master.store.installNonce.take(12) + "-0", gen)
         assertTrue(dup.ok)
         assertEquals(1, engine(second) { null }.cycle().let { second.store.bills.size })
+    }
+
+    // ---- audit ARCH-03: the grant is single-use, short-lived, fenced and never replayed ----
+    private fun reqState(p: Phone, id: String) = p.link.sharedState(0).value!!.requests.firstOrNull { it.requestId == id }?.state
+
+    @Test fun aGrantThatWasAlreadyHandedOutIsNeverDispatchedAgainAfterACrashOrARepeatedAcknowledgement() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        val rq = GridRequests.submit(second.link, true).value!!
+        assertTrue(master.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "auth-$rq", gen).ok)
+        // The phone received its grant and died before using it (or the reply was lost): the server will not issue it a second time.
+        assertNotNull(master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen).value!!.optJSONObject("grant"))
+        val out = RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process()
+        assertEquals("nothing is sent after a restart; the breaker is only read", 0, breaker.sends)
+        assertEquals("UNCONFIRMED", out.single().result)
+        // A repeat of the very same execute call is acknowledged but carries no grant.
+        val again = master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen).value!!
+        assertTrue(again.optBoolean("duplicate")); assertNull(again.optJSONObject("grant"))
+    }
+
+    @Test fun twoExecutorsRacingForTheSameRequestSendTheCommandOnce() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        GridRequests.submit(second.link, true)
+        val ledger = MemoryLedger()
+        val results = java.util.Collections.synchronizedList(ArrayList<String>())
+        val ts = (1..2).map { Thread { results += RequestExecutor(master.link, breaker, { gen }, { 1.0 }, ledger = ledger).process().map { it.result }.joinToString() } }
+        ts.forEach { it.start() }; ts.forEach { it.join() }
+        assertEquals(1, breaker.sends)
+    }
+
+    @Test fun anAuthorizationDoesNotSurviveTheOwnerChangingTheInstruction() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        val rq = GridRequests.submit(second.link, true).value!!
+        assertTrue(master.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "auth-$rq", gen).ok)
+        val st = second.link.status().value!!
+        assertTrue(second.link.submitIntent("KEEP_OFF", st.intentGen, "intent-1").ok)           // another phone chooses Keep OFF after the authorization
+        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().isEmpty())
+        assertEquals(0, breaker.sends)
+        assertNull("the voided request is gone from the open list", reqState(second, rq))
+    }
+
+    @Test fun anAuthorizationDoesNotSurviveAChangeOfMasterBetweenAuthorizationAndDispatch() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        val rq = GridRequests.submit(second.link, true).value!!
+        assertTrue(master.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "auth-$rq", gen).ok)
+        val nonce = master.link.beginTransfer(second.id).value!!; assertTrue(second.link.acceptTransfer(nonce).ok)
+        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().isEmpty() || breaker.sends == 0)
+        assertEquals(0, breaker.sends)
+        val late = master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen)
+        assertNull(late.value); assertEquals("not_controller", late.reason)
+    }
+
+    @Test fun anOldGrantIsNotUsedAndTheActuatorItselfRefusesWhenTheFenceHasMoved() {
+        val (master, second, gen) = twoPhones()
+        // 1. The grant is older than its validity window by the time the phone is ready to write.
+        var clock = 0L
+        val slow = FakeBreaker(closed = false)
+        val rq = GridRequests.submit(second.link, true).value!!
+        val out = RequestExecutor(master.link, slow, { gen }, { 1.0 }, mono = { clock.also { clock += 11_000 } }).process()
+        assertEquals("ABANDONED", out.single().result); assertEquals(0, slow.sends)
+        assertEquals("a request that was never sent is closed as refused, not left hanging", "REJECTED", reqState(second, rq).let { it ?: "REJECTED" })
+        // 2. The authority changes after the final check but before the physical write: the actuator's own fence call says no.
+        val rq2 = GridRequests.submit(second.link, false).value!!
+        var calls = 0
+        val moved = FakeBreaker(closed = true)
+        val out2 = RequestExecutor(master.link, moved, { if (++calls > 4) gen + 1 else gen }, { 1.0 }).process()
+        assertEquals(0, moved.sends); assertEquals(1, moved.fenceRefused)
+        assertEquals("ABANDONED", out2.single().result)
+        assertNotEquals(rq, rq2)
+    }
+
+    @Test fun aBreakerThatReportsTheOppositeStateIsNeverConfirmed() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = true, obeys = false)         // asked to open, still reports closed
+        val rq = GridRequests.submit(second.link, false).value!!
+        assertEquals("UNCONFIRMED", RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().single().result)
+        assertEquals(1, breaker.sends)
+        assertEquals("the server refuses CONFIRMED when the read-back differs", "readback_mismatch",
+            master.link.sharedEventRaw("request.confirm", JSONObject().put("requestId", rq).put("outcome", "CONFIRMED"), "force-$rq", gen).reason)
     }
 }

@@ -63,7 +63,7 @@ object DeviceLinkRepository {
     /** Bumped by anything that changes who this phone is talking to or as whom; results of earlier requests are then discarded. */
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     private val syncLock = Any()
-    private val applyLock = Any()
+    private val applyLock: Any get() = dispatchLock
 
     private data class Identity(val origin: String, val credential: String)
 
@@ -86,6 +86,13 @@ object DeviceLinkRepository {
     }
     private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { Store.deviceToken.ifEmpty { null } })
     val configured: Boolean get() = identity() != null
+    /**
+     * Membership is remembered separately from the credential. Losing the token, the keystore, or the origin match, or disconnecting
+     * this phone, leaves it a member without authority. Only [useStandalone] ends membership. (A reinstall wipes everything on the
+     * phone, which the server cannot see: the phone then holds no vendor keys until the owner enrols it again.)
+     */
+    val member: Boolean get() = Store.s("install_member", "").isNotEmpty() || identity() != null
+    private fun remember(origin: String) = Store.set("install_member", origin)
     /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */
     fun linkOrNull(): DeviceLink? = identity()?.let { link(it) }
 
@@ -93,7 +100,9 @@ object DeviceLinkRepository {
      * Autonomous work (learning, forecasting, battery tuning, scheduled AI) belongs to the master. A phone that is linked and not the
      * confirmed master does none of it, and a linked phone that cannot be confirmed does not fall back to doing it alone.
      */
-    fun mayRunAutonomous(mono: Long = monoClock()): Boolean = !configured || state.value.role(mono) == DeviceRole.CONTROLLER
+    fun mayRunAutonomous(mono: Long = monoClock()): Boolean = Membership.mayAct(member, state.value.role(mono))
+    /** Every vendor request (inverter cloud, Tuya LAN, weather) passes here. A phone that is not the freshly confirmed master sends none. */
+    fun vendorAllowed(): Boolean = mayRunAutonomous()
 
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false
@@ -125,7 +134,7 @@ object DeviceLinkRepository {
             synchronized(applyLock) {
                 epoch.incrementAndGet()
                 clearPending()
-                Store.set("server_url", b); Store.set("device_token_origin", b); Store.deviceToken = token
+                Store.set("server_url", b); Store.set("device_token_origin", b); remember(b); Store.deviceToken = token
                 state.value = LinkState()
             }
             null
@@ -157,7 +166,7 @@ object DeviceLinkRepository {
         synchronized(applyLock) {
             epoch.incrementAndGet(); clearPending()
             Store.set("device_id", v.deviceId)
-            Store.set("server_url", origin); Store.set("device_token_origin", origin); Store.deviceToken = v.token
+            Store.set("server_url", origin); Store.set("device_token_origin", origin); remember(origin); Store.deviceToken = v.token
             state.value = LinkState()
         }
         incomingPairing.value = null
@@ -189,12 +198,26 @@ object DeviceLinkRepository {
         } catch (e: IOException) { OwnerResult(false, "The server could not be reached.") } catch (e: Exception) { OwnerResult(false, "The server gave an unexpected answer.") }
     }
 
+    /** Disconnects from the server. The phone stays a member WITHOUT authority: it does not start acting alone. */
     fun unlink() {
         synchronized(applyLock) {
+            if (Store.s("install_member", "").isEmpty()) identity()?.let { remember(it.origin) }
             epoch.incrementAndGet(); clearPending()
             Store.deviceToken = ""; Store.set("device_token_origin", "")
             state.value = LinkState()
         }
+    }
+
+    /**
+     * The only way back to standalone use. Refused while this phone is the confirmed master (authority must stop first: hand it over or
+     * have the owner revoke it), and while a stored authority could still be live.
+     */
+    fun useStandalone(mono: Long = monoClock()): String? = synchronized(applyLock) {
+        if (state.value.role(mono) == DeviceRole.CONTROLLER) return "This phone is the master right now. Hand the master role to another phone first, or have the owner revoke it."
+        epoch.incrementAndGet(); clearPending()
+        Store.deviceToken = ""; Store.set("device_token_origin", ""); Store.set("install_member", "")
+        state.value = LinkState()
+        null
     }
 
     // ---- uncertain intent submissions, persisted so a restart cannot lose or double them ----
@@ -230,7 +253,7 @@ object DeviceLinkRepository {
                 if (a != null && a.ok) approval = Approval(id.origin, id.credential, s.generation, s.intentGen, mono, "cycle")
             }
         }
-        synchronized(applyLock) {
+        synchronized(dispatchLock) { synchronized(applyLock) {
             if (epoch.get() != startEpoch || identity() != id) return@synchronized      // the world changed while the request was in flight
             state.value = prev.copy(linked = true,
                 status = if (st.ok) st.value else if (st.code == 401) null else prev.status,
@@ -238,7 +261,7 @@ object DeviceLinkRepository {
                 approval = approval, pending = pending,
                 error = when { st.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 401 -> "This phone is no longer enrolled."; else -> "The server answered with an error." },
                 notice = prev.notice)
-        }
+        } }
     }
 
     /** Resolve an earlier uncertain submission by repeating the SAME operation id: the server answers with what it already did. */
@@ -328,7 +351,7 @@ object DeviceLinkRepository {
      * win the server's single command lease; the result is a plain-words refusal or null (go ahead). Unlinked phones are standalone.
      */
     fun beginCommand(commandId: String, key: String, from: String, to: String): String? {
-        val id = identity() ?: return null
+        val id = identity() ?: return if (member) "This phone belongs to an installation but has no valid credential, so it may not change the inverter. Ask the owner for a recovery code." else null
         if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change the inverter."
         sync()
         val s = state.value
@@ -367,12 +390,14 @@ object DeviceLinkRepository {
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
     @Volatile var actuator: GridActuator = NoActuator
+    /** Held while a command is dispatched, and briefly by anything that changes this phone's role, so the two can never interleave. */
+    internal val dispatchLock = Any()
     fun runRequests() {
         val id = identity() ?: return
         val st = state.value
         if (st.role(monoClock()) != DeviceRole.CONTROLLER) return
         val solar = pk.nisar.solarmaster.service.Engine.status.value?.pvWatt
-        try { RequestExecutor(link(id), actuator, { state.value.status?.generation }, { solar }).process() } catch (e: Exception) { }
+        try { RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { state.value.role(monoClock()) == DeviceRole.CONTROLLER } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock).process() } catch (e: Exception) { }
     }
 
     /** Ask for the breaker to be switched. Any authorized phone may ask; only the master can act, and only when switching is enabled. */

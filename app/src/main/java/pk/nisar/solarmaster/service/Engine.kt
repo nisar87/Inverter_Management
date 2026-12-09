@@ -39,15 +39,16 @@ object Engine {
             if (master) try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
             val loadGeneration = Store.loadGeneration()
             val s = when {
-                Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also { try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { } }
-                // A phone without an inverter key shows the master's reading. It makes no vendor request and runs no calculations of its own.
-                pk.nisar.solarmaster.data.DeviceLinkRepository.configured -> pollShared(ctx)
+                master && Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also { try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { } }
+                // A member that is not the confirmed master shows the master's reading, whatever keys it still holds. It makes no vendor
+                // request and runs no calculations of its own.
+                pk.nisar.solarmaster.data.DeviceLinkRepository.member -> if (master) null else pollShared(ctx)
                 else -> null
             }
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             if (master) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
             if (master) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
-            try { SimController.evaluate() } catch (e: Exception) { }
+            if (master) try { SimController.evaluate() } catch (e: Exception) { }
             s
         }
     }
@@ -79,7 +80,7 @@ object Engine {
 
     /** Daily usage (for the meters) and the fault report. Runs at most every 14 minutes unless forced. */
     suspend fun syncUsage(ctx: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
-        if (Store.apiKey.isEmpty()) return@withContext
+        if (Store.apiKey.isEmpty() || !pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed()) return@withContext
         mutex.withLock {
             val now = System.currentTimeMillis()
             var did = false   // at most one kind of sync per round unless forced, so requests do not pile up in one minute

@@ -109,7 +109,7 @@ object Commands {
             }
             // Cross-phone arbitration: with a server link, only the confirmed controller holding the command lease may write.
             val shared = "c" + java.util.UUID.randomUUID().toString().replace("-", "").take(30)
-            val linked = pk.nisar.solarmaster.data.DeviceLinkRepository.configured
+            val linked = pk.nisar.solarmaster.data.DeviceLinkRepository.member
             if (block == null) pk.nisar.solarmaster.data.DeviceLinkRepository.beginCommand(shared, key, from, to)?.let { error(it) }
             val id = dao.reserve(InverterOperation(generation=generation,time=now,source=source.name,setting=key,
                 oldValue=from,requested=to,dataAge=status.updateAgeMin,state=if (block==null) "REQUESTED" else "BLOCKED",note=block.orEmpty()))

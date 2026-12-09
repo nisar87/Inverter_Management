@@ -53,6 +53,11 @@ object DeviceRoles {
             authorizedGeneration != null && authorizedGeneration == generationNow
 }
 
+object Membership {
+    /** A phone that belongs to an installation may act autonomously only as the freshly confirmed master. A phone that never joined is standalone. */
+    fun mayAct(member: Boolean, role: DeviceRole): Boolean = if (member) role == DeviceRole.CONTROLLER else true
+}
+
 object ServerUrl {
     /** https only, origin only (no path, no credentials). Plain http is never accepted: credentials are bound to a TLS origin. */
     fun normalize(text: String): String? {
@@ -110,6 +115,13 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         val b = JSONObject().put("opId", opId).put("type", type).put("payload", payload)
         generation?.let { b.put("generation", it) }; expectedRev?.let { b.put("expectedRev", it) }
         return call("POST", "/api/device/shared/event", b, parseAlways = true) { j -> if (j.optBoolean("ok", false)) j.getLong("rev") else null }
+    }
+
+    /** Like [sharedEvent] but returns the server's whole answer, which carries the execution grant for `request.execute`. */
+    fun sharedEventRaw(type: String, payload: JSONObject, opId: String, generation: Long?): LinkResult<JSONObject> {
+        val b = JSONObject().put("opId", opId).put("type", type).put("payload", payload)
+        generation?.let { b.put("generation", it) }
+        return call("POST", "/api/device/shared/event", b, parseAlways = true) { j -> if (j.optBoolean("ok", false)) j else null }
     }
 
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */

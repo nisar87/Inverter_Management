@@ -11,15 +11,32 @@ interface GridActuator {
     val enabled: Boolean
     /** The breaker's own report: true = closed (grid connected), null = unknown. */
     fun readState(): Boolean?
-    /** Sends the command. True only if it was sent; it says nothing about whether the breaker obeyed. */
-    fun switchTo(on: Boolean): Boolean
+    /**
+     * Sends the command. True only if it was sent; it says nothing about whether the breaker obeyed. An implementation MUST call
+     * [fence].valid() immediately before the physical write and send nothing when it is false: only the actuator can fence hardware.
+     */
+    fun switchTo(on: Boolean, fence: DispatchFence): Boolean
 }
+
+/** Answers, at the instant of asking, whether the single-use grant for this operation is still good. */
+fun interface DispatchFence { fun valid(): Boolean }
 
 object NoActuator : GridActuator {
     override val enabled = false
     override fun readState(): Boolean? = null
-    override fun switchTo(on: Boolean) = false
+    override fun switchTo(on: Boolean, fence: DispatchFence) = false
 }
+
+/** Durable record that a grant has been used. A grant that appears here is never used again, across crashes and restarts. */
+interface ExecutionLedger { fun begin(grantId: String): Boolean }
+
+class MemoryLedger : ExecutionLedger {
+    private val used = HashSet<String>()
+    @Synchronized override fun begin(grantId: String) = used.add(grantId)
+}
+
+/** The server's one-time permission to move the breaker for one request. It names the authority and the instruction it was issued under. */
+data class ExecutionGrant(val id: String, val requestId: String, val controllerGeneration: Long, val intentGen: Long, val validMs: Long)
 
 /** A manual request from any authorized phone. It is a record; only the master can act on it. */
 object GridRequests {
@@ -40,8 +57,15 @@ object GridRequests {
 /**
  * Master only. Each step is its own server record bound to the controller generation, and the server refuses every step after the
  * generation has changed. If anything is uncertain the result is UNCONFIRMED, never "done".
+ *
+ * Moving the breaker needs the server's single-use execution grant. It is used only when ALL of these hold at the instant of the write:
+ * the grant is seconds old (local monotonic clock), the server still names this phone master under the same generation, the owner's
+ * instruction has not changed, the grant has not been used before (durable ledger), and the dispatch lock is held so a role change
+ * cannot run in between. A repeated acknowledgement carries no grant and so can never dispatch.
  */
-class RequestExecutor(private val link: DeviceLink, private val actuator: GridActuator, private val generation: () -> Long?, private val solarW: () -> Double?, private val nowMs: () -> Long = System::currentTimeMillis) {
+class RequestExecutor(private val link: DeviceLink, private val actuator: GridActuator, private val generation: () -> Long?, private val solarW: () -> Double?,
+                      private val nowMs: () -> Long = System::currentTimeMillis, private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
+                      private val ledger: ExecutionLedger = MemoryLedger(), private val dispatchLock: Any = Any()) {
     private companion object { const val FROM_NOW = 9_000_000_000_000_000L }
 
     data class Outcome(val requestId: String, val result: String)
@@ -62,9 +86,10 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
                     if (!send("request.authorize", JSONObject(), "auth-${r.requestId}").ok) continue
                     out += run(r, on, gen)
                 }
+                // An authorization that survived a restart is not executed blindly: the instruction and authority are checked again inside [run].
                 "AUTHORIZED" -> if (actuator.enabled) out += run(r, on, gen)
                 // Crashed after "execute": never send the command again; only read the breaker and say what it shows.
-                "EXECUTING", "READBACK" -> out += finish(r, on, gen, resend = false)
+                "EXECUTING", "READBACK" -> out += finish(r, on, gen, grantId = r.grantId, sent = null)
             }
         }
         return out
@@ -72,23 +97,48 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
 
     private fun run(r: SharedRequest, on: Boolean, gen: Long): Outcome {
         fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
-        if (!send("request.execute", JSONObject(), "exec-${r.requestId}").ok) return Outcome(r.requestId, "ABANDONED")   // authority changed: nothing was sent
-        return finish(r, on, gen, resend = true)
+        val raw = link.sharedEventRaw("request.execute", JSONObject().put("requestId", r.requestId), "exec-${r.requestId}", gen)
+        val j = raw.value ?: return Outcome(r.requestId, "ABANDONED")                      // authority changed, instruction changed, or not authorized: nothing was sent
+        val g = j.optJSONObject("grant")
+        // A repeated acknowledgement (duplicate) carries no grant: whoever receives it must not touch the breaker.
+        if (g == null || j.optBoolean("duplicate", false)) return Outcome(r.requestId, "ABANDONED")
+        val grant = ExecutionGrant(g.getString("id"), g.getString("requestId"), g.getLong("controllerGeneration"), g.getLong("intentGen"), g.getLong("validMs"))
+        val receivedAt = mono()
+        fun fresh() = mono() - receivedAt in 0..grant.validMs && generation() == grant.controllerGeneration
+        // Live check against the server, outside the lock (network), then the final check and the write inside it.
+        val live = link.status().value
+        val authorized = live != null && live.youAreController && live.generation == grant.controllerGeneration && live.intentGen == grant.intentGen
+        if (!authorized || !fresh()) {
+            send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_sent"), "ns-${r.requestId}")
+            return Outcome(r.requestId, "ABANDONED")
+        }
+        val sent = synchronized(dispatchLock) {
+            if (!fresh() || !ledger.begin(grant.id)) false
+            else actuator.switchTo(on, DispatchFence { fresh() })
+        }
+        if (!sent) {
+            // Nothing reached the breaker. If the ledger already had the grant this is a repeat after a crash: leave the record to the server.
+            send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_sent"), "ns-${r.requestId}")
+            return Outcome(r.requestId, "ABANDONED")
+        }
+        return finish(r, on, gen, grantId = grant.id, sent = true)
     }
 
-    private fun finish(r: SharedRequest, on: Boolean, gen: Long, resend: Boolean): Outcome {
+    private fun finish(r: SharedRequest, on: Boolean, gen: Long, grantId: String?, sent: Boolean?): Outcome {
         fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
-        val sent = if (resend) actuator.switchTo(on) else true
         val seen = actuator.readState()
         val observed = when (seen) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }
-        val recorded = send("request.readback", JSONObject().put("observed", observed), "rb-${r.requestId}").ok
-        // "Confirmed" needs the breaker's own read-back AND the server accepting that record under the current authority. Anything else is uncertain.
-        val wanted = if (sent && seen == on) "CONFIRMED" else "UNCONFIRMED"
+        val recorded = grantId != null && send("request.readback", JSONObject().put("observed", observed).put("grantId", grantId), "rb-${r.requestId}").ok
+        // "Confirmed" needs: the command was sent by THIS run, the breaker's own read-back equals what was asked, and the server accepting that
+        // record under the current authority. After a crash (sent == null) the result can only be uncertain, even if the breaker now matches.
+        val wanted = if (sent == true && seen == on) "CONFIRMED" else "UNCONFIRMED"
         val accepted = recorded && send("request.confirm", JSONObject().put("outcome", wanted), "cf-${r.requestId}").ok
         val result = if (accepted) wanted else "UNCONFIRMED"
         // The shared timeline records what the breaker actually did, after its own read-back, and who asked.
-        link.sharedEvent("grid.switch", JSONObject().put("atMs", nowMs()).put("source", "MANUAL").put("action", if (on) "ON" else "OFF")
-            .put("solarW", solarW()?.let { Math.round(it).toDouble() } ?: JSONObject.NULL).put("reason", "Requested from a phone").put("result", result).put("requestId", r.requestId), "sw-${r.requestId}", gen)
+        val sw = JSONObject().put("atMs", nowMs()).put("source", "MANUAL").put("action", if (on) "ON" else "OFF")
+            .put("solarW", solarW()?.let { Math.round(it).toDouble() } ?: JSONObject.NULL).put("reason", "Requested from a phone").put("result", result).put("requestId", r.requestId)
+        grantId?.let { sw.put("grantId", it) }
+        link.sharedEvent("grid.switch", sw, "sw-${r.requestId}", gen)
         return Outcome(r.requestId, result)
     }
 }

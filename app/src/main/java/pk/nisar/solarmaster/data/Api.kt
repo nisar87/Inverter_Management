@@ -70,6 +70,7 @@ object SolarApi {
     }
 
     private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {
+        if (!DeviceLinkRepository.vendorAllowed()) throw ApiException(-4, "This phone is not the master, so it does not contact the inverter service.")
         val key = synchronized(Store) {
             if (expectedGeneration != null && Store.loadGeneration() != expectedGeneration)
                 throw ApiException(-3,"Inverter configuration changed")

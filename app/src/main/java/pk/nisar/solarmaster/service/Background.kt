@@ -14,6 +14,8 @@ import pk.nisar.solarmaster.data.Store
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
+        // Membership decides the role: a secondary reads the shared snapshot; the vendor gate lives inside every vendor client.
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
         if (!Engine.serviceRunning) {
             Engine.pollStatus(applicationContext)
             Engine.syncUsage(applicationContext)
@@ -51,7 +53,7 @@ class WeatherWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (!pk.nisar.solarmaster.ui.Demo.on) {
             Store.init(applicationContext)
-            pk.nisar.solarmaster.data.WeatherRepository.refresh()
+            pk.nisar.solarmaster.data.WeatherRepository.refresh()   // gated inside: only the master requests forecasts
         }
         Result.success()
     }

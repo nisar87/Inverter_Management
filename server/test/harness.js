@@ -13,7 +13,7 @@ const { hashPasscode } = require('../auth');
 
 const dir = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'harness-'));
 const authority = new Authority({ file: path.join(dir, 'authority.jsonl') });
-const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), generation: () => authority.generation,
+const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen,
   isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
 const pairing = new Pairing({ authority });
 const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, publicUrl: null });

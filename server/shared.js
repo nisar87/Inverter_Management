@@ -18,6 +18,7 @@ const OPEN_MS = 5 * 60_000;                     // an unclaimed request lapses
 const AUTH_MS = 60_000;                         // an authorization that is not executed lapses
 const EXEC_MS = 5 * 60_000;                     // an execution with no result becomes uncertain, never "done"
 const PAGE = 200;
+const GRANT_MS = 10_000;                        // an execution grant is good for seconds, then the phone must not touch the breaker
 const SAME_OBSERVATION_MS = 30 * 60_000;        // an unchanged counter is stored again after this long, so freshness stays provable
 const ms = (v) => Number.isSafeInteger(v) && v >= 1_000_000_000_000 && v <= 4_000_000_000_000;
 const units = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 10_000_000;            // hundredths of a kWh (legacy types)
@@ -76,19 +77,21 @@ const TYPES = {
   'pref.set': { col: 'pref', lww: true, upsert: (p) => p.key, check: (p) => only(p, ['key', 'value']) && /^[a-z][a-z0-9_]{0,39}$/.test(p.key) && text(p.value, 200) },
   // Actual switching only, written by the master after the breaker's own read-back. Simulated decisions have no type here.
   'grid.switch': {
-    col: 'timeline', who: () => 'controller', natural: (p) => `${p.atMs}|${p.action}`,
-    check: (p) => only(p, ['atMs', 'source', 'action', 'solarW', 'reason', 'result', 'requestId', 'intent']) && ms(p.atMs) && ['AUTO', 'MANUAL'].includes(p.source) &&
+    col: 'timeline', who: () => 'controller', natural: (p) => (p.requestId ? `req|${p.requestId}` : `${p.atMs}|${p.action}`),
+    check: (p) => only(p, ['atMs', 'source', 'action', 'solarW', 'reason', 'result', 'requestId', 'intent', 'grantId']) && ms(p.atMs) && ['AUTO', 'MANUAL'].includes(p.source) &&
       ['ON', 'OFF'].includes(p.action) && (p.solarW === null || (typeof p.solarW === 'number' && Number.isFinite(p.solarW) && p.solarW >= 0 && p.solarW < 100_000)) &&
-      str(p.reason, 120) && ['CONFIRMED', 'UNCONFIRMED'].includes(p.result) && (p.requestId === undefined || ID.test(p.requestId)) && (p.intent === undefined || ['AUTO', 'KEEP_ON', 'KEEP_OFF'].includes(p.intent)),
+      str(p.reason, 120) && ['CONFIRMED', 'UNCONFIRMED'].includes(p.result) && (p.requestId === undefined || ID.test(p.requestId)) && (p.grantId === undefined || ID.test(p.grantId)) && (p.intent === undefined || ['AUTO', 'KEEP_ON', 'KEEP_OFF'].includes(p.intent)),
   },
 
   // ---- command requests: separate submit / authorize / execute / read back / confirm
-  'request.submit': { col: 'request', check: (p) => only(p, ['requestId', 'kind', 'target', 'value', 'from']) && ID.test(p.requestId) && ['grid', 'setting'].includes(p.kind) && str(p.target, 40) && str(p.value, 40) && (p.from === undefined || str(p.from, 40)) },
+  // Only the grid breaker can be requested, and only ON or OFF. Inverter settings are never requested through this log (a phone that
+  // is the master writes them itself under the command lease), so any other kind, target or value is malformed.
+  'request.submit': { col: 'request', check: (p) => only(p, ['requestId', 'kind', 'target', 'value']) && ID.test(p.requestId) && p.kind === 'grid' && p.target === 'grid' && ['ON', 'OFF'].includes(p.value) },
   'request.authorize': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
   'request.execute': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
-  'request.readback': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && str(p.observed, 40) },
+  'request.readback': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed', 'grantId']) && ID.test(p.requestId) && ['ON', 'OFF', 'UNKNOWN'].includes(p.observed) && ID.test(p.grantId || '') },
   'request.confirm': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'outcome', 'reason']) && ID.test(p.requestId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) && (p.reason === undefined || str(p.reason, 80)) },
-  'request.review': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && str(p.observed, 40) },
+  'request.review': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && ['ON', 'OFF', 'UNKNOWN'].includes(p.observed) },
   'request.cancel': { col: 'request', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
   // Written only by the server itself when a request or command lapses, or when its authority ends.
   'sys.lapse': { col: 'request', system: true, check: (p) => only(p, ['requestId', 'state', 'why']) && ID.test(p.requestId) && ['EXPIRED', 'ABANDONED', NEEDS_REVIEW].includes(p.state) && str(p.why, 40) },
@@ -96,6 +99,7 @@ const TYPES = {
 
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
 const colOf = (spec, p) => (typeof spec.col === 'function' ? spec.col(p) : spec.col);
+const col0 = colOf;
 
 class SharedLog {
   /**
@@ -103,8 +107,9 @@ class SharedLog {
    *          generation?: () => number, compactAt?: number}} o
    * `generation` returns the authority's current controller generation; authorizations bound to an older one are void.
    */
-  constructor({ file = null, now = Date.now, isController, generation = () => 0, compactAt = COMPACT_AT }) {
-    Object.assign(this, { file, now, isController, generation, compactAt });
+  constructor({ file = null, now = Date.now, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
+    Object.assign(this, { file, now, isController, generation, intentGen, compactAt });
+    this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0;
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
     this.telemetry = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
@@ -166,8 +171,9 @@ class SharedLog {
         r.events.push(e.rev); r.stateAt = e.at; if (e.type === 'request.confirm' && p.reason) r.reason = p.reason;
         const s = { 'request.authorize': 'AUTHORIZED', 'request.execute': 'EXECUTING', 'request.readback': 'READBACK', 'request.confirm': p.outcome, 'request.review': 'REVIEWED', 'request.cancel': 'CANCELLED', 'sys.lapse': p.state }[e.type];
         if (s) r.state = s;
-        if (e.type === 'request.authorize') r.gen = e.gen;
-        if (e.type === 'request.readback') r.observed = p.observed;
+        if (e.type === 'request.authorize') { r.gen = e.gen; r.ig = e.ig; }
+        if (e.type === 'request.execute') { r.gen = e.gen; r.grantId = `${p.requestId}-g${e.rev}`; }
+        if (e.type === 'request.readback') { r.observed = p.observed; r.readGrant = p.grantId; }
       }
     }
   }
@@ -186,7 +192,7 @@ class SharedLog {
       if (TERMINAL.has(r.state) || r.state === NEEDS_REVIEW) continue;
       let to = null, why = null;
       if (r.state === 'OPEN' && t - r.at > OPEN_MS) { to = 'EXPIRED'; why = 'unclaimed'; }
-      else if (r.state === 'AUTHORIZED' && (r.gen !== gen || t - r.stateAt > AUTH_MS)) { to = r.gen !== gen ? 'ABANDONED' : 'EXPIRED'; why = r.gen !== gen ? 'authority_changed' : 'not_executed'; }
+      else if (r.state === 'AUTHORIZED' && (r.gen !== gen || r.ig !== this.intentGen() || t - r.stateAt > AUTH_MS)) { to = r.gen !== gen || r.ig !== this.intentGen() ? 'ABANDONED' : 'EXPIRED'; why = r.gen !== gen ? 'authority_changed' : r.ig !== this.intentGen() ? 'instruction_changed' : 'not_executed'; }
       else if ((r.state === 'EXECUTING' || r.state === 'READBACK') && (r.gen !== gen || t - r.stateAt > EXEC_MS)) { to = NEEDS_REVIEW; why = r.gen !== gen ? 'authority_changed' : 'no_result'; }
       if (to && !this._system(id, to, why)) return;
     }
@@ -195,8 +201,8 @@ class SharedLog {
     }
   }
 
-  _write(type, by, opId, payload, fp, gen) {
-    const e = { t: 'ev', rev: this.rev + 1, type, opId, by, at: this.now(), payload, fp, ...(gen !== undefined ? { gen } : {}) };
+  _write(type, by, opId, payload, fp, gen, ig) {
+    const e = { t: 'ev', rev: this.rev + 1, type, opId, by, at: this.now(), payload, fp, ...(gen !== undefined ? { gen } : {}), ...(ig !== undefined ? { ig } : {}) };
     const why = this._validate(e); if (why) return { ok: false, reason: 'invalid' };
     if (this.events.length >= MAX_EVENTS) return { ok: false, reason: 'ledger_full' };
     if (this.file) {
@@ -219,10 +225,18 @@ class SharedLog {
     if (expectedRev !== null && !Number.isSafeInteger(expectedRev)) return { ok: false, reason: 'invalid' };
     const fp = `${deviceId}|${type}|${expectedRev}|${canon(payload)}`;
     const seen = this.ops.get(opId);
-    if (seen) return seen.fp === fp ? { ...seen.result, duplicate: true } : { ok: false, reason: 'op_conflict' };
     const who = spec.who ? spec.who(payload) : 'any';
+    // A repeated request is answered with the original outcome ONLY while the caller still holds the authority it needs: an old
+    // acknowledgement must never reach a phone that is no longer the master. A repeat never carries an execution grant.
+    if (seen && seen.fp !== fp) return { ok: false, reason: 'op_conflict' };
     if (who === 'controller' && !this.isController(deviceId, generation)) return { ok: false, reason: 'not_controller' };
     this._reconcile();
+    if (seen) {
+      const r = col0(spec, payload) === 'request' ? this.requests.get(payload.requestId) : null;
+      if (r && ['ABANDONED', 'EXPIRED', 'CANCELLED', NEEDS_REVIEW].includes(r.state) && ['request.authorize', 'request.execute', 'request.readback'].includes(type))
+        return { ok: false, reason: r.state === 'ABANDONED' ? 'authority_changed' : 'not_live', duplicate: true };
+      return { ...seen.result, duplicate: true };
+    }
     const g2 = this._guard(); if (g2) return g2;
     const col = colOf(spec, payload);
     if (type === 'meter.row' && payload.kind === 'observation') {
@@ -236,7 +250,12 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
-    let gen;
+    let gen, ig;
+    if (type === 'grid.switch' && payload.requestId) {
+      const rq = this.requests.get(payload.requestId);
+      if (!rq || rq.kind !== 'grid' || rq.value !== payload.action) return { ok: false, reason: 'switch_without_request' };
+      if (payload.result === 'CONFIRMED' && (rq.state !== 'CONFIRMED' || rq.observed !== rq.value || (payload.grantId !== undefined && payload.grantId !== rq.grantId))) return { ok: false, reason: 'switch_not_confirmed' };
+    } else if (type === 'grid.switch' && payload.source === 'MANUAL') return { ok: false, reason: 'switch_without_request' };
     if (col === 'command') {
       if (type === 'command.begin') {
         gen = generation;
@@ -256,13 +275,16 @@ class SharedLog {
     } else if (col === 'request') {
       const bad = this._requestStep(type, payload, deviceId, generation);
       if (bad && bad.reason) return bad;
-      gen = bad ? bad.gen : undefined;
+      gen = bad ? bad.gen : undefined; ig = bad ? bad.ig : undefined;
     } else if (expectedRev === null && !spec.natural && !spec.upsert && !spec.lww) {
       return { ok: false, reason: 'expected_rev_required' };
     }
     if (expectedRev !== null && expectedRev !== (this.colRev[col] || 0)) return { ok: false, reason: 'conflict', currentRev: this.colRev[col] || 0 };
-    const out = this._write(type, deviceId, opId, payload, fp, gen);
+    const out = this._write(type, deviceId, opId, payload, fp, gen, ig);
     if (out.ok && this.events.length >= this.compactAt) this.compact();
+    // The one and only authority to move the breaker: issued with the first accepted execute, bound to this request, this controller
+    // generation and this instruction, valid for seconds. A repeat of the same call never receives it again.
+    if (out.ok && type === 'request.execute') out.grant = { id: `${payload.requestId}-g${out.rev}`, requestId: payload.requestId, controllerGeneration: gen, intentGen: ig, validMs: GRANT_MS };
     return out;
   }
 
@@ -283,16 +305,24 @@ class SharedLog {
     if (type === 'request.authorize') {
       if (r.state !== 'OPEN') return { ok: false, reason: 'not_open' };
       if (generation !== this.generation()) return { ok: false, reason: 'authority_changed' };
-      return { gen: generation };
+      return { gen: generation, ig: this.intentGen() };
     }
     if (type === 'request.execute') {
       if (r.state !== 'AUTHORIZED') return { ok: false, reason: 'not_authorized' };
       if (!live(r)) return { ok: false, reason: 'authority_changed' };           // a previously authorized operation cannot run after authority changed
+      if (r.ig !== this.intentGen()) return { ok: false, reason: 'instruction_changed' };   // the owner chose something else since the authorization
+      return { gen: generation, ig: r.ig };
+    }
+    if (type === 'request.readback') {
+      if (r.state !== 'EXECUTING') return { ok: false, reason: 'not_executing' };
+      if (!live(r)) return { ok: false, reason: 'authority_changed' };
+      if (p.grantId !== r.grantId) return { ok: false, reason: 'wrong_grant' };       // a read-back belongs to exactly one execution
       return { gen: generation };
     }
-    if (type === 'request.readback') return r.state === 'EXECUTING' ? (live(r) ? { gen: generation } : { ok: false, reason: 'authority_changed' }) : { ok: false, reason: 'not_executing' };
     if (type === 'request.confirm') {
       if (p.outcome === 'CONFIRMED' && r.state !== 'READBACK') return { ok: false, reason: 'readback_required' };
+      // Done means the breaker itself reported the state that was asked for. Anything else can only be uncertain.
+      if (p.outcome === 'CONFIRMED' && r.observed !== r.value) return { ok: false, reason: 'readback_mismatch' };
       // The master may refuse a request it has not authorized (nothing was done), for example while switching is not commissioned.
       if (r.state === 'OPEN' && p.outcome === 'REJECTED') return this.isController(deviceId, generation) && generation === this.generation() ? { gen: generation } : { ok: false, reason: 'authority_changed' };
       if (!['AUTHORIZED', 'EXECUTING', 'READBACK'].includes(r.state)) return { ok: false, reason: 'not_confirmable' };
@@ -324,11 +354,20 @@ class SharedLog {
   /** The master's latest reading and the breaker's. In memory only: after a restart phones see "no data", never an old number as current. */
   putTelemetry(deviceId, generation, snapshot) {
     if (!this.isController(deviceId, generation) || generation !== this.generation()) return { ok: false, reason: 'not_controller' };
-    if (!snapshot || typeof snapshot !== 'object' || !only(snapshot, ['atMs', 'status', 'breaker', 'pvW', 'loadW', 'battV', 'battA']) || !ms(snapshot.atMs)) return { ok: false, reason: 'invalid' };
+    if (!snapshot || typeof snapshot !== 'object' || !only(snapshot, ['atMs', 'status', 'breaker', 'pvW', 'loadW', 'battV', 'battA', 'pausedForMs']) || !ms(snapshot.atMs)) return { ok: false, reason: 'invalid' };
+    if (snapshot.pausedForMs !== undefined && !nat(snapshot.pausedForMs, 3_900_000)) return { ok: false, reason: 'invalid' };
     for (const k of ['pvW', 'loadW', 'battV', 'battA']) if (snapshot[k] !== undefined && !(typeof snapshot[k] === 'number' && Number.isFinite(snapshot[k]) && Math.abs(snapshot[k]) < 100_000)) return { ok: false, reason: 'invalid' };
     for (const k of ['status', 'breaker']) if (snapshot[k] !== undefined && !flat(snapshot[k], 60, 6000)) return { ok: false, reason: 'invalid' };
     this.telemetry = { ...snapshot, by: deviceId, receivedAt: this.now(), generation };
+    if (snapshot.pausedForMs !== undefined) this.pausedUntil = Math.max(this.pausedUntil, this.now() + snapshot.pausedForMs);   // the vendor's cooldown follows the installation, not the phone
     return { ok: true };
+  }
+
+  /** After any change of authority (and after a restart) the new master waits, so two phones never poll the vendor in the same minute. */
+  vendorWaitMs(holdMs = 20_000) {
+    const g = this.generation(), t = this.now();
+    if (this.genSeen !== g) { this.genSeen = g; this.genChangedAt = t; }
+    return Math.max(0, this.genChangedAt + holdMs - t, this.pausedUntil - t);
   }
 
   /** True while a master has sent telemetry recently: the host must not also poll the vendor. */
