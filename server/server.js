@@ -164,7 +164,7 @@ if (require.main === module) {
     ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
-  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
+  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   const { server, poller } = create({ apiKey, passcodeHash: hash, ai, authority, shared });
   setInterval(() => poller.tick(), 15_000); // tick() itself keeps to one request a minute
   poller.tick();

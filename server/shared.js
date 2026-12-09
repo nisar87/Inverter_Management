@@ -1,88 +1,202 @@
 'use strict';
-// Shared installation state for several phones: one ordered, versioned, idempotent event log on the host. The controller
-// phone is the only collector of telemetry and the only writer of inverter commands; any enrolled phone may record meter
-// and maintenance facts. Nothing here can operate equipment: a command record is a LOG that a command was attempted.
+// Shared installation state for several phones: one ordered, versioned, idempotent event log on the host.
+// The master (controller) phone is the only collector of telemetry and the only executor of commands. Any enrolled phone may
+// record meter, bill, maintenance and preference facts and may REQUEST a manual operation. A request is a record, not an
+// action: it passes through separate steps (submitted, authorized, executed, read back, confirmed) and every step after
+// submission is refused unless the master still holds the controller generation the request was authorized under.
+// Nothing here operates equipment.
+const fs = require('fs');
+const path = require('path');
 const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const MAX_EVENTS = 50_000;
-const COMMAND_OPEN_MS = 5 * 60_000;            // an open command with no result after this is uncertain, never assumed done
+const KEY = /^[A-Za-z][A-Za-z0-9_.]{0,39}$/;
+const MAX_EVENTS = 200_000;                     // retained events; compaction keeps the log far below this
+const COMPACT_AT = 100_000;
+const DAY = 86_400_000;
+const OPEN_MS = 5 * 60_000;                     // an unclaimed request lapses
+const AUTH_MS = 60_000;                         // an authorization that is not executed lapses
+const EXEC_MS = 5 * 60_000;                     // an execution with no result becomes uncertain, never "done"
 const PAGE = 200;
+const SAME_OBSERVATION_MS = 30 * 60_000;        // an unchanged counter is stored again after this long, so freshness stays provable
 const ms = (v) => Number.isSafeInteger(v) && v >= 1_000_000_000_000 && v <= 4_000_000_000_000;
-const units = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 10_000_000;     // hundredths of a kWh
+const units = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 10_000_000;            // hundredths of a kWh (legacy types)
+const nat = (v, max = 4_000_000_000) => Number.isSafeInteger(v) && v >= 0 && v <= max;
 const str = (v, n) => typeof v === 'string' && v.length >= 1 && v.length <= n && !/[\u0000-\u001f]/.test(v);
+const text = (v, n) => typeof v === 'string' && v.length <= n && !/[\u0000-\u001f]/.test(v);
 const only = (p, keys) => p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).every((k) => keys.includes(k));
+const scalar = (v) => v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 120 && !/[\u0000-\u001f]/.test(v));
+/** A bounded flat map of scalars (and short scalar lists): bill details, status snapshots. Never nested objects. */
+const flat = (m, maxKeys, maxBytes) => m && typeof m === 'object' && !Array.isArray(m) && Object.keys(m).length <= maxKeys && JSON.stringify(m).length <= maxBytes &&
+  Object.entries(m).every(([k, v]) => KEY.test(k) && (scalar(v) || (Array.isArray(v) && v.length <= 16 && v.every(scalar))));
 
-// type -> { collection, who: 'any' | 'controller', natural: key function for idempotent facts or null, check(payload) }
+const TERMINAL = new Set(['CONFIRMED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'ABANDONED', 'REVIEWED']);
+const NEEDS_REVIEW = 'UNCONFIRMED';
+
+// type -> { col, who(p), natural(p)|null  insert-once fact, conflict if it differs,
+//           upsert(p)|null  latest value for a key wins, lww  no expected revision needed, check(p) }
 const TYPES = {
-  'meter.select': { col: 'meter', who: 'any', natural: null, check: (p) => only(p, ['meterId']) && ID.test(p.meterId) },
-  'meter.observation': { col: 'meter', who: 'any', natural: (p) => `${p.meterId}@${p.atMs}`, check: (p) => only(p, ['meterId', 'atMs', 'hundredths']) && ID.test(p.meterId) && ms(p.atMs) && units(p.hundredths) },
-  'meter.anchor': { col: 'meter', who: 'any', natural: (p) => `${p.meterId}:${p.kind}@${p.atMs}`, check: (p) => only(p, ['meterId', 'kind', 'atMs', 'hundredths']) && ID.test(p.meterId) && ['calendar', 'billing'].includes(p.kind) && ms(p.atMs) && units(p.hundredths) },
-  'meter.correction': { col: 'meter', who: 'any', natural: null, check: (p) => only(p, ['meterId', 'atMs', 'hundredths', 'note']) && ID.test(p.meterId) && ms(p.atMs) && units(p.hundredths) && (p.note === undefined || str(p.note, 200)) },
-  'meter.bill': { col: 'meter', who: 'any', natural: (p) => `${p.meterId}#${p.periodEnd}`, check: (p) => only(p, ['meterId', 'periodStart', 'periodEnd', 'units', 'protectedUnits']) && ID.test(p.meterId) && ms(p.periodStart) && ms(p.periodEnd) && p.periodEnd > p.periodStart && units(p.units) && (p.protectedUnits === undefined || units(p.protectedUnits)) },
-  'maintenance.task': { col: 'maintenance', who: 'any', natural: null, check: (p) => only(p, ['taskId', 'title', 'dueMs']) && ID.test(p.taskId) && str(p.title, 120) && ms(p.dueMs) },
-  'maintenance.complete': { col: 'maintenance', who: 'any', natural: (p) => `${p.taskId}@${p.doneAtMs}`, check: (p) => only(p, ['taskId', 'doneAtMs', 'note']) && ID.test(p.taskId) && ms(p.doneAtMs) && (p.note === undefined || str(p.note, 300)) },
-  'command.begin': { col: 'command', who: 'controller', natural: null, check: (p) => only(p, ['commandId', 'key', 'from', 'to']) && ID.test(p.commandId) && str(p.key, 64) && str(p.from, 64) && str(p.to, 64) },
-  'command.finish': { col: 'command', who: 'controller', natural: null, check: (p) => only(p, ['commandId', 'outcome']) && ID.test(p.commandId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) },
-  'command.review': { col: 'command', who: 'controller', natural: null, check: (p) => only(p, ['commandId', 'observed']) && ID.test(p.commandId) && str(p.observed, 64) },
+  // ---- legacy narrow types (kept so existing records and clients stay valid)
+  'meter.select': { col: 'meterSel', check: (p) => only(p, ['meterId']) && ID.test(p.meterId) },
+  'meter.observation': { col: 'meter', natural: (p) => `${p.meterId}@${p.atMs}`, check: (p) => only(p, ['meterId', 'atMs', 'hundredths']) && ID.test(p.meterId) && ms(p.atMs) && units(p.hundredths) },
+  'meter.anchor': { col: 'meter', natural: (p) => `${p.meterId}:${p.kind}@${p.atMs}`, check: (p) => only(p, ['meterId', 'kind', 'atMs', 'hundredths']) && ID.test(p.meterId) && ['calendar', 'billing'].includes(p.kind) && ms(p.atMs) && units(p.hundredths) },
+  'meter.correction': { col: 'meter', check: (p) => only(p, ['meterId', 'atMs', 'hundredths', 'note']) && ID.test(p.meterId) && ms(p.atMs) && units(p.hundredths) && (p.note === undefined || str(p.note, 200)) },
+  'meter.bill': { col: 'meter', natural: (p) => `${p.meterId}#${p.periodEnd}`, check: (p) => only(p, ['meterId', 'periodStart', 'periodEnd', 'units', 'protectedUnits']) && ID.test(p.meterId) && ms(p.periodStart) && ms(p.periodEnd) && p.periodEnd > p.periodStart && units(p.units) && (p.protectedUnits === undefined || units(p.protectedUnits)) },
+  'maintenance.task': { col: 'maintenance', lww: true, check: (p) => only(p, ['taskId', 'title', 'dueMs']) && ID.test(p.taskId) && str(p.title, 120) && ms(p.dueMs) },
+  'maintenance.complete': { col: 'maintenance', natural: (p) => `${p.taskId}@${p.doneAtMs}`, check: (p) => only(p, ['taskId', 'doneAtMs', 'note']) && ID.test(p.taskId) && ms(p.doneAtMs) && (p.note === undefined || str(p.note, 300)) },
+  'command.begin': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'key', 'from', 'to']) && ID.test(p.commandId) && str(p.key, 64) && str(p.from, 64) && str(p.to, 64) },
+  'command.finish': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'outcome']) && ID.test(p.commandId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) },
+  'command.review': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'observed']) && ID.test(p.commandId) && str(p.observed, 64) },
+
+  // ---- full-fidelity rows mirroring the phone's own tables (source, generation, quality, billing dates, original values)
+  'meter.row': {
+    col: (p) => (p.kind === 'selection' ? 'meterSel' : 'meter'),
+    who: (p) => (p.kind === 'observation' ? 'controller' : 'any'),
+    natural: (p) => `${p.kind}|${p.meter}|${p.atMs}|${p.generation}`,
+    check: (p) => only(p, ['meter', 'kind', 'atMs', 'value', 'generation', 'periodStart', 'uncertainty', 'source', 'quality']) &&
+      nat(p.meter, 1) && ['observation', 'selection', 'anchor', 'correction', 'reconcile', 'physical'].includes(p.kind) && ms(p.atMs) && nat(p.value, 1_000_000_000) &&
+      nat(p.generation, 1_000_000_000) && (p.periodStart === undefined || text(p.periodStart, 10)) && (p.uncertainty === undefined || nat(p.uncertainty, 1_000_000_000)) &&
+      (p.source === undefined || ID.test(p.source)) && (p.quality === undefined || str(p.quality, 24)),
+  },
+  'bill.record': {
+    col: 'bill', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
+    check: (p) => only(p, ['meter', 'revision', 'readingDate', 'savedAt', 'provenance', 'details']) && nat(p.meter, 1) && nat(p.revision, 100_000) && p.revision >= 1 &&
+      str(p.readingDate, 10) && ms(p.savedAt) && str(p.provenance, 40) && flat(p.details, 40, 2000),
+  },
+  'maint.row': {
+    col: 'maintenance', natural: (p) => `${p.task}|${p.atMs}|${p.kind}`,
+    check: (p) => only(p, ['task', 'atMs', 'kind', 'dueDate', 'intervalDays', 'lastChecked', 'outcome', 'reason', 'note', 'profile']) && str(p.task, 40) && ms(p.atMs) && str(p.kind, 24) &&
+      text(p.dueDate, 10) && nat(p.intervalDays, 3650) && text(p.lastChecked, 10) && text(p.outcome, 40) && text(p.reason, 300) && text(p.note, 500) && text(p.profile, 80),
+  },
+  'day.row': {
+    col: 'day', upsert: (p) => p.date,
+    check: (p) => only(p, ['date', 'pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad']) && /^\d{4}-\d{2}-\d{2}$/.test(p.date) &&
+      ['pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad'].every((k) => typeof p[k] === 'number' && Number.isFinite(p[k]) && p[k] >= 0 && p[k] < 1_000_000),
+  },
+  'pref.set': { col: 'pref', lww: true, upsert: (p) => p.key, check: (p) => only(p, ['key', 'value']) && /^[a-z][a-z0-9_]{0,39}$/.test(p.key) && text(p.value, 200) },
+  // Actual switching only, written by the master after the breaker's own read-back. Simulated decisions have no type here.
+  'grid.switch': {
+    col: 'timeline', who: () => 'controller', natural: (p) => `${p.atMs}|${p.action}`,
+    check: (p) => only(p, ['atMs', 'source', 'action', 'solarW', 'reason', 'result', 'requestId', 'intent']) && ms(p.atMs) && ['AUTO', 'MANUAL'].includes(p.source) &&
+      ['ON', 'OFF'].includes(p.action) && (p.solarW === null || (typeof p.solarW === 'number' && Number.isFinite(p.solarW) && p.solarW >= 0 && p.solarW < 100_000)) &&
+      str(p.reason, 120) && ['CONFIRMED', 'UNCONFIRMED'].includes(p.result) && (p.requestId === undefined || ID.test(p.requestId)) && (p.intent === undefined || ['AUTO', 'KEEP_ON', 'KEEP_OFF'].includes(p.intent)),
+  },
+
+  // ---- command requests: separate submit / authorize / execute / read back / confirm
+  'request.submit': { col: 'request', check: (p) => only(p, ['requestId', 'kind', 'target', 'value', 'from']) && ID.test(p.requestId) && ['grid', 'setting'].includes(p.kind) && str(p.target, 40) && str(p.value, 40) && (p.from === undefined || str(p.from, 40)) },
+  'request.authorize': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
+  'request.execute': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
+  'request.readback': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && str(p.observed, 40) },
+  'request.confirm': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'outcome']) && ID.test(p.requestId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) },
+  'request.review': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && str(p.observed, 40) },
+  'request.cancel': { col: 'request', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
+  // Written only by the server itself when a request or command lapses, or when its authority ends.
+  'sys.lapse': { col: 'request', system: true, check: (p) => only(p, ['requestId', 'state', 'why']) && ID.test(p.requestId) && ['EXPIRED', 'ABANDONED', NEEDS_REVIEW].includes(p.state) && str(p.why, 40) },
 };
 
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
+const colOf = (spec, p) => (typeof spec.col === 'function' ? spec.col(p) : spec.col);
 
 class SharedLog {
-  /** @param {{file?: string, now?: () => number, isController: (id: string, generation: number) => boolean}} o */
-  constructor({ file = null, now = Date.now, isController }) {
-    this.file = file; this.now = now; this.isController = isController;
-    this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.commands = new Map();
-    this.telemetry = null; this.corrupt = null; this.fault = null; this.lock = null;
+  /**
+   * @param {{file?: string, now?: () => number, isController: (id: string, generation: number) => boolean,
+   *          generation?: () => number, compactAt?: number}} o
+   * `generation` returns the authority's current controller generation; authorizations bound to an older one are void.
+   */
+  constructor({ file = null, now = Date.now, isController, generation = () => 0, compactAt = COMPACT_AT }) {
+    Object.assign(this, { file, now, isController, generation, compactAt });
+    this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
+    this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
+    this.telemetry = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
       const loaded = loadAndRepair(file);
       if (loaded.corrupt) this.corrupt = loaded.corrupt;
-      else for (const e of loaded.events) { const why = this._validate(e); if (why) { this.corrupt = `event ${this.rev + 1}: ${why}`; break; } this._apply(e); }
+      else {
+        let last = 0;
+        const evs = loaded.events;
+        let lastCp = -1; evs.forEach((e, i) => { if (e.t === 'checkpoint') lastCp = i; });
+        this.compactionLoad = false;
+        for (let i = 0; i < evs.length; i++) {
+          const e = evs[i];
+          if (e.t === 'checkpoint') {
+            if (!Number.isSafeInteger(e.rev) || e.rev < last || !e.colRev || typeof e.colRev !== 'object' || !e.floors || typeof e.floors !== 'object') { this.corrupt = 'invalid checkpoint'; break; }
+            this.rev = e.rev; this.colRev = { ...e.colRev }; this.floors = { ...e.floors }; last = e.rev; continue;
+          }
+          // Before the last checkpoint, retained events only ascend (settled ones were dropped); after it they are consecutive.
+          this.compactionLoad = i < lastCp;
+          const why = this._validate(e, last);
+          if (why) { this.corrupt = `event ${last + 1}: ${why}`; break; }
+          this._apply(e);
+          if (this.compactionLoad) { this.rev = Math.max(this.rev, last = e.rev); } else last = e.rev;
+        }
+        if (!this.corrupt && lastCp >= 0) {
+          const cp = evs[lastCp]; this.rev = Math.max(this.rev, cp.rev);
+          for (const [k, v] of Object.entries(cp.colRev)) this.colRev[k] = Math.max(this.colRev[k] || 0, v);
+        }
+      }
     }
   }
   close() { if (this.lock) { this.lock.release(); this.lock = null; } }
 
-  _validate(e) {
+  _validate(e, last = this.rev) {
     const spec = TYPES[e.type];
     if (!spec || e.t !== 'ev') return 'unknown record';
-    if (e.rev !== this.rev + 1) return 'out-of-order revision';
+    // Events after a checkpoint are consecutive; retained events before it only ascend (the dropped ones leave gaps).
+    if (e.rev !== last + 1 && !(this.compactionLoad && e.rev > last)) return 'out-of-order revision';
     if (!ID.test(e.opId || '') || !ID.test(e.by || '') || !ms(e.at) || !spec.check(e.payload)) return 'invalid event';
-    if (e.type === 'command.finish' || e.type === 'command.review') {
-      const c = this.commands.get(e.payload.commandId);
-      if (!c) return 'command was never begun';
-      if (e.type === 'command.finish' && c.state !== 'OPEN' && c.state !== 'UNCONFIRMED') return 'command already finished';
-      if (e.type === 'command.review' && c.state !== 'UNCONFIRMED') return 'only an unconfirmed command can be reviewed';
-    }
-    if (e.type === 'command.begin' && this.commands.has(e.payload.commandId)) return 'duplicate command id';
+    if (spec.system && e.by !== 'server') return 'system record from a device';
     return null;
   }
 
   _apply(e) {
-    this.rev = e.rev; this.colRev[TYPES[e.type].col] = e.rev;
+    const spec = TYPES[e.type], p = e.payload;
+    this.rev = e.rev; this.colRev[colOf(spec, p)] = e.rev;
     this.events.push(e);
     this.ops.set(e.opId, { fp: e.fp, result: { ok: true, rev: e.rev } });
-    const nat = TYPES[e.type].natural; if (nat) this.naturals.set(`${e.type}|${nat(e.payload)}`, canon(e.payload));
-    if (e.type === 'command.begin') this.commands.set(e.payload.commandId, { ...e.payload, by: e.by, at: e.at, state: 'OPEN' });
-    if (e.type === 'command.finish') this.commands.get(e.payload.commandId).state = e.payload.outcome;
-    if (e.type === 'command.review') this.commands.get(e.payload.commandId).state = 'REVIEWED';
-  }
-
-  _guard() { return this.corrupt ? { ok: false, reason: 'journal_corrupt' } : this.fault ? { ok: false, reason: 'journal_fault' } : null; }
-
-  /** Commands with no result after COMMAND_OPEN_MS are recorded as uncertain: the outcome is never assumed. */
-  _expire() {
-    for (const c of this.commands.values()) {
-      if (c.state === 'OPEN' && this.now() - c.at > COMMAND_OPEN_MS) {
-        const r = this._write('command.finish', c.by, `expire-${c.commandId}`.slice(0, 64), { commandId: c.commandId, outcome: 'UNCONFIRMED' }, 'expire|' + c.commandId);
-        if (!r.ok) return;
+    const n = spec.natural && spec.natural(p); if (n) this.naturals.set(`${e.type}|${n}`, canon(p));
+    const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
+    if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation });
+    if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
+    else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') c.state = 'REVIEWED'; } }
+    if (e.type === 'request.submit') this.requests.set(p.requestId, { ...p, by: e.by, at: e.at, state: 'OPEN', stateAt: e.at, gen: null, events: [e.rev] });
+    else if (e.type.startsWith('request.') || e.type === 'sys.lapse') {
+      const r = this.requests.get(p.requestId) || this.commands.get(p.requestId);
+      if (r) {
+        r.events.push(e.rev); r.stateAt = e.at;
+        const s = { 'request.authorize': 'AUTHORIZED', 'request.execute': 'EXECUTING', 'request.readback': 'READBACK', 'request.confirm': p.outcome, 'request.review': 'REVIEWED', 'request.cancel': 'CANCELLED', 'sys.lapse': p.state }[e.type];
+        if (s) r.state = s;
+        if (e.type === 'request.authorize') r.gen = e.gen;
+        if (e.type === 'request.readback') r.observed = p.observed;
       }
     }
   }
 
-  _write(type, by, opId, payload, fp) {
-    const e = { t: 'ev', rev: this.rev + 1, type, opId, by, at: this.now(), payload, fp };
+  _guard() { return this.corrupt ? { ok: false, reason: 'journal_corrupt' } : this.fault ? { ok: false, reason: 'journal_fault' } : null; }
+
+  _system(requestId, state, why) {
+    const r = this._write('sys.lapse', 'server', `sys-${this.rev + 1}-${++this.sysSeq}`.slice(0, 64), { requestId, state, why }, 'sys|' + requestId + '|' + state);
+    return r.ok;
+  }
+
+  /** Lapse what is old and void what lost its authority. Runs before every read and write, so a stale approval cannot be used. */
+  _reconcile() {
+    const t = this.now(), gen = this.generation();
+    for (const [id, r] of this.requests) {
+      if (TERMINAL.has(r.state) || r.state === NEEDS_REVIEW) continue;
+      let to = null, why = null;
+      if (r.state === 'OPEN' && t - r.at > OPEN_MS) { to = 'EXPIRED'; why = 'unclaimed'; }
+      else if (r.state === 'AUTHORIZED' && (r.gen !== gen || t - r.stateAt > AUTH_MS)) { to = r.gen !== gen ? 'ABANDONED' : 'EXPIRED'; why = r.gen !== gen ? 'authority_changed' : 'not_executed'; }
+      else if ((r.state === 'EXECUTING' || r.state === 'READBACK') && (r.gen !== gen || t - r.stateAt > EXEC_MS)) { to = NEEDS_REVIEW; why = r.gen !== gen ? 'authority_changed' : 'no_result'; }
+      if (to && !this._system(id, to, why)) return;
+    }
+    for (const [id, c] of this.commands) {
+      if (c.state === 'OPEN' && (c.gen !== gen || t - c.at > EXEC_MS)) { if (!this._system(id, NEEDS_REVIEW, c.gen !== gen ? 'authority_changed' : 'no_result')) return; }
+    }
+  }
+
+  _write(type, by, opId, payload, fp, gen) {
+    const e = { t: 'ev', rev: this.rev + 1, type, opId, by, at: this.now(), payload, fp, ...(gen !== undefined ? { gen } : {}) };
     const why = this._validate(e); if (why) return { ok: false, reason: 'invalid' };
     if (this.events.length >= MAX_EVENTS) return { ok: false, reason: 'ledger_full' };
     if (this.file) {
@@ -94,59 +208,185 @@ class SharedLog {
   }
 
   /**
-   * One idempotent write. @param {{deviceId: string, generation?: number, opId: string, type: string, expectedRev?: number|null, payload: object}} r
-   * Collection facts that have a natural key (an observation, a bill) are deduplicated by it: the same fact from two phones
-   * is stored once, and a DIFFERENT value for the same key is a conflict, never a second count.
+   * One idempotent write. Natural-key facts (an observation, a bill, a maintenance record) are deduplicated by their key:
+   * the same fact from two phones is stored once, a DIFFERENT value for the same key is a conflict, never a second count.
+   * Upserts (a day's totals, a preference) keep the latest value; writing the same value again changes nothing.
    */
   write({ deviceId, generation, opId, type, expectedRev = null, payload }) {
     const g = this._guard(); if (g) return g;
     const spec = TYPES[type];
-    if (!spec || !ID.test(opId || '') || !spec.check(payload)) return { ok: false, reason: 'invalid' };
+    if (!spec || spec.system || !ID.test(opId || '') || !spec.check(payload)) return { ok: false, reason: 'invalid' };
     if (expectedRev !== null && !Number.isSafeInteger(expectedRev)) return { ok: false, reason: 'invalid' };
     const fp = `${deviceId}|${type}|${expectedRev}|${canon(payload)}`;
     const seen = this.ops.get(opId);
     if (seen) return seen.fp === fp ? { ...seen.result, duplicate: true } : { ok: false, reason: 'op_conflict' };
-    if (spec.who === 'controller' && !this.isController(deviceId, generation)) return { ok: false, reason: 'not_controller' };
-    this._expire();
-    const nat = spec.natural && `${type}|${spec.natural(payload)}`;
-    if (nat && this.naturals.has(nat)) return this.naturals.get(nat) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
-    if (spec.col === 'command') {
+    const who = spec.who ? spec.who(payload) : 'any';
+    if (who === 'controller' && !this.isController(deviceId, generation)) return { ok: false, reason: 'not_controller' };
+    this._reconcile();
+    const g2 = this._guard(); if (g2) return g2;
+    const col = colOf(spec, payload);
+    if (type === 'meter.row' && payload.kind === 'observation') {
+      const floor = this.floors[payload.meter];
+      if (floor && payload.atMs < floor) return { ok: false, reason: 'too_old' };
+      const last = this.lastObs.get(payload.meter);
+      if (last && last.value === payload.value && last.generation === payload.generation && payload.atMs >= last.atMs && payload.atMs - last.atMs < SAME_OBSERVATION_MS)
+        return { ok: true, duplicate: true, unchanged: true, rev: this.rev };
+    }
+    const n = spec.natural && `${type}|${spec.natural(payload)}`;
+    if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
+    const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
+    if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
+    let gen;
+    if (col === 'command') {
       if (type === 'command.begin') {
+        gen = generation;
         for (const c of this.commands.values()) {
           if (c.state === 'OPEN') return { ok: false, reason: 'command_in_progress', commandId: c.commandId };
-          if (c.state === 'UNCONFIRMED' && c.key === payload.key) return { ok: false, reason: 'unconfirmed_command_needs_review', commandId: c.commandId };
+          if (c.state === NEEDS_REVIEW && c.key === payload.key) return { ok: false, reason: 'unconfirmed_command_needs_review', commandId: c.commandId };
         }
+        for (const r of this.requests.values()) if (r.kind === 'setting' && ['AUTHORIZED', 'EXECUTING', 'READBACK'].includes(r.state)) return { ok: false, reason: 'command_in_progress', commandId: r.requestId };
       } else {
         const c = this.commands.get(payload.commandId);
         if (!c) return { ok: false, reason: 'unknown_command' };
         if (c.by !== deviceId) return { ok: false, reason: 'not_command_owner' };
+        if (type === 'command.finish' && c.state !== 'OPEN' && c.state !== NEEDS_REVIEW) return { ok: false, reason: 'already_finished' };
+        if (type === 'command.review' && c.state !== NEEDS_REVIEW) return { ok: false, reason: 'not_reviewable' };
+        if (type === 'command.finish' && c.state === 'OPEN' && c.gen !== this.generation()) return { ok: false, reason: 'authority_changed' };
       }
-    } else if (expectedRev === null && !spec.natural && type !== 'maintenance.task') {
+    } else if (col === 'request') {
+      const bad = this._requestStep(type, payload, deviceId, generation);
+      if (bad && bad.reason) return bad;
+      gen = bad ? bad.gen : undefined;
+    } else if (expectedRev === null && !spec.natural && !spec.upsert && !spec.lww) {
       return { ok: false, reason: 'expected_rev_required' };
     }
-    if (expectedRev !== null && expectedRev !== (this.colRev[spec.col] || 0)) return { ok: false, reason: 'conflict', currentRev: this.colRev[spec.col] || 0 };
-    return this._write(type, deviceId, opId, payload, fp);
+    if (expectedRev !== null && expectedRev !== (this.colRev[col] || 0)) return { ok: false, reason: 'conflict', currentRev: this.colRev[col] || 0 };
+    const out = this._write(type, deviceId, opId, payload, fp, gen);
+    if (out.ok && this.events.length >= this.compactAt) this.compact();
+    return out;
   }
 
-  /** Records after [since], at most one page, in order; the caller continues from the returned rev until it has caught up. */
+  _requestStep(type, p, deviceId, generation) {
+    const r = this.requests.get(p.requestId);
+    const live = (x) => this.isController(deviceId, generation) && generation === this.generation() && x.gen === generation;
+    if (type === 'request.submit') {
+      if (r || this.commands.has(p.requestId)) return { ok: false, reason: 'duplicate_request' };
+      for (const x of this.requests.values()) {
+        if (x.target === p.target && x.kind === p.kind && (x.state === 'OPEN' || ['AUTHORIZED', 'EXECUTING', 'READBACK', NEEDS_REVIEW].includes(x.state)))
+          return { ok: false, reason: x.state === NEEDS_REVIEW ? 'unconfirmed_request_needs_review' : 'request_in_progress', requestId: x.requestId };
+      }
+      if (p.kind === 'setting') for (const c of this.commands.values()) if (c.state === 'OPEN' || (c.state === NEEDS_REVIEW && c.key === p.target)) return { ok: false, reason: 'command_in_progress', commandId: c.commandId };
+      return null;
+    }
+    if (!r) return { ok: false, reason: 'unknown_request' };
+    if (type === 'request.cancel') return r.state === 'OPEN' && (r.by === deviceId || this.isController(deviceId, generation)) ? null : { ok: false, reason: r.state === 'OPEN' ? 'not_requester' : 'not_cancellable' };
+    if (type === 'request.authorize') {
+      if (r.state !== 'OPEN') return { ok: false, reason: 'not_open' };
+      if (generation !== this.generation()) return { ok: false, reason: 'authority_changed' };
+      return { gen: generation };
+    }
+    if (type === 'request.execute') {
+      if (r.state !== 'AUTHORIZED') return { ok: false, reason: 'not_authorized' };
+      if (!live(r)) return { ok: false, reason: 'authority_changed' };           // a previously authorized operation cannot run after authority changed
+      return { gen: generation };
+    }
+    if (type === 'request.readback') return r.state === 'EXECUTING' ? (live(r) ? { gen: generation } : { ok: false, reason: 'authority_changed' }) : { ok: false, reason: 'not_executing' };
+    if (type === 'request.confirm') {
+      if (p.outcome === 'CONFIRMED' && r.state !== 'READBACK') return { ok: false, reason: 'readback_required' };
+      if (!['AUTHORIZED', 'EXECUTING', 'READBACK'].includes(r.state)) return { ok: false, reason: 'not_confirmable' };
+      return live(r) ? { gen: generation } : { ok: false, reason: 'authority_changed' };
+    }
+    if (type === 'request.review') return r.state === NEEDS_REVIEW ? null : { ok: false, reason: 'not_reviewable' };
+    return null;
+  }
+
+  /** Records after [since], at most one page, in order; the caller continues from `upTo` until `more` is false. */
   read(since = 0) {
     const g = this._guard(); if (g) return g;
-    this._expire();
     if (!Number.isSafeInteger(since) || since < 0) return { ok: false, reason: 'invalid' };
-    const events = this.events.filter((e) => e.rev > since).slice(0, PAGE).map(({ fp, ...e }) => e);
+    this._reconcile();
+    let lo = 0, hi = this.events.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (this.events[m].rev > since) hi = m; else lo = m + 1; }
+    const events = this.events.slice(lo, lo + PAGE).map(({ fp, ...e }) => e);
     const upTo = events.length ? events[events.length - 1].rev : since;
-    return { ok: true, rev: this.rev, upTo, more: upTo < this.rev, colRev: { ...this.colRev }, events,
-      openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === 'UNCONFIRMED'), telemetry: this.telemetry };
+    return { ok: true, rev: this.rev, upTo, more: lo + PAGE < this.events.length, colRev: { ...this.colRev }, events,
+      openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === NEEDS_REVIEW).map(({ events: ev, ...c }) => c),
+      openRequests: [...this.requests.values()].filter((r) => !TERMINAL.has(r.state)).map(({ events: ev, ...r }) => r),
+      floors: { ...this.floors }, telemetry: this.telemetry };
   }
 
-  /** The controller's latest compact reading. In memory only: after a restart viewers see "no data", never an old number as current. */
+  /** The master's latest reading and the breaker's. In memory only: after a restart phones see "no data", never an old number as current. */
   putTelemetry(deviceId, generation, snapshot) {
-    if (!this.isController(deviceId, generation)) return { ok: false, reason: 'not_controller' };
-    if (!only(snapshot, ['atMs', 'pvW', 'loadW', 'battV', 'battA']) || !ms(snapshot.atMs)) return { ok: false, reason: 'invalid' };
+    if (!this.isController(deviceId, generation) || generation !== this.generation()) return { ok: false, reason: 'not_controller' };
+    if (!snapshot || typeof snapshot !== 'object' || !only(snapshot, ['atMs', 'status', 'breaker', 'pvW', 'loadW', 'battV', 'battA']) || !ms(snapshot.atMs)) return { ok: false, reason: 'invalid' };
     for (const k of ['pvW', 'loadW', 'battV', 'battA']) if (snapshot[k] !== undefined && !(typeof snapshot[k] === 'number' && Number.isFinite(snapshot[k]) && Math.abs(snapshot[k]) < 100_000)) return { ok: false, reason: 'invalid' };
+    for (const k of ['status', 'breaker']) if (snapshot[k] !== undefined && !flat(snapshot[k], 60, 6000)) return { ok: false, reason: 'invalid' };
     this.telemetry = { ...snapshot, by: deviceId, receivedAt: this.now(), generation };
     return { ok: true };
   }
+
+  /** True while a master has sent telemetry recently: the host must not also poll the vendor. */
+  masterIsCollecting(maxAgeMs = 5 * 60_000) { return !!this.telemetry && this.now() - this.telemetry.receivedAt <= maxAgeMs && this.telemetry.generation === this.generation(); }
+
+  /**
+   * Checkpoint and retention. Keeps every event that still matters (active-period meter history, latest upserts, open
+   * and recent requests, bills, maintenance, switching history) and drops what is settled and old. The rewrite is atomic:
+   * a crash leaves either the old journal or the new one. Observations older than a per-meter floor are then refused.
+   */
+  compact() {
+    if (this.corrupt || this.fault) return false;
+    const t = this.now();
+    const anchorAt = {};
+    for (const e of this.events) if (e.type === 'meter.row' && ['anchor', 'reconcile', 'physical'].includes(e.payload.kind)) anchorAt[e.payload.meter] = Math.max(anchorAt[e.payload.meter] || 0, e.payload.atMs);
+    const floorOf = (m) => Math.min(t - 120 * DAY, anchorAt[m] !== undefined ? anchorAt[m] - 40 * DAY : Infinity);
+    const keepUpsert = new Map();
+    this.upserts.forEach((v, k) => keepUpsert.set(k, v.rev));
+    const lastBefore = new Map();
+    const keep = [];
+    for (const e of this.events) {
+      const p = e.payload; let k = true;
+      if (e.type === 'meter.row' && p.kind === 'observation' && p.atMs < floorOf(p.meter)) { k = false; lastBefore.set(p.meter, e); }
+      else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev; }
+      else if (e.type === 'grid.switch' && p.atMs < t - 400 * DAY) k = false;
+      else if (e.type.startsWith('request.') || e.type.startsWith('command.') || e.type === 'sys.lapse') {
+        const r = this.requests.get(p.requestId || p.commandId) || this.commands.get(p.requestId || p.commandId);
+        k = !r || !(TERMINAL.has(r.state) || r.state === 'CONFIRMED' || r.state === 'REJECTED' || r.state === 'UNCONFIRMED' && false) || t - r.stateAt < 90 * DAY || r.state === NEEDS_REVIEW;
+        if (r && (TERMINAL.has(r.state) || ['CONFIRMED', 'REJECTED'].includes(r.state)) && t - (r.stateAt || r.at) >= 90 * DAY) k = false;
+      }
+      if (k) keep.push(e);
+    }
+    // Continuity: the last dropped observation of each meter stays, so a counter delta across the cut remains computable.
+    for (const e of lastBefore.values()) keep.push(e);
+    keep.sort((a, b) => a.rev - b.rev);
+    if (keep.length === this.events.length) return false;
+    const floors = { ...this.floors };
+    lastBefore.forEach((e, m) => { floors[m] = Math.max(floors[m] || 0, e.payload.atMs); });
+    const cp = { t: 'checkpoint', rev: this.rev, colRev: { ...this.colRev }, floors, at: t };
+    if (this.file) {
+      const tmp = this.file + '.tmp';
+      try {
+        const fd = fs.openSync(tmp, 'w', 0o600);
+        try {
+          fs.writeSync(fd, keep.map((e) => JSON.stringify(e) + '\n').join('') + JSON.stringify(cp) + '\n'); fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+        fs.renameSync(tmp, this.file);
+        try { const dfd = fs.openSync(path.dirname(this.file), 'r'); try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); } } catch (e) { /* directory sync is best effort */ }
+      } catch (e) { try { fs.unlinkSync(tmp); } catch (x) { /* ignore */ } return false; }   // the old journal is untouched: keep going
+    }
+    // Rebuild derived state from what was kept.
+    const keepRevs = new Set(keep.map((e) => e.rev));
+    this.events = keep; this.floors = floors; this.compactions++;
+    this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map();
+    const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();
+    const rev = this.rev, colRev = { ...this.colRev };
+    this.events = [];
+    for (const e of keep) this._apply(e);
+    this.rev = rev; this.colRev = colRev;
+    // Request and command groups keep their final state even if only some events were retained.
+    for (const [id, r] of reqs) if (this.requests.has(id)) Object.assign(this.requests.get(id), { state: r.state, stateAt: r.stateAt, gen: r.gen });
+    for (const [id, c] of cmds) if (this.commands.has(id)) Object.assign(this.commands.get(id), { state: c.state });
+    return keepRevs.size;
+  }
 }
 
-module.exports = { SharedLog, TYPES, COMMAND_OPEN_MS };
+module.exports = { SharedLog, TYPES, OPEN_MS, AUTH_MS, EXEC_MS, COMMAND_OPEN_MS: EXEC_MS };

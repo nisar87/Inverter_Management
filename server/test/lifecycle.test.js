@@ -1,0 +1,115 @@
+'use strict';
+// Request lifecycle, authority invalidation, compaction and extended schemas, on the real SharedLog and real Authority.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Authority } = require('../authority');
+const { SharedLog } = require('../shared');
+
+const A = 'phone-A-0001', B = 'phone-B-0002';
+const T = Date.UTC(2026, 11, 9, 6);
+let n = 0; const op = () => `op-${String(++n).padStart(8, '0')}`;
+
+function boot(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), clock = { t: T }, compactAt) {
+  const authority = new Authority({ file: path.join(dir, 'authority.jsonl') });
+  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.t, compactAt, generation: () => authority.generation,
+    isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
+  return { dir, clock, authority, shared };
+}
+const w = (s, id, type, payload, extra = {}) => s.shared.write({ deviceId: id, generation: s.authority.generation, opId: op(), type, payload, ...extra });
+const close = (s) => { s.authority.close(); s.shared.close(); };
+
+test('a secondary phone can only request; the master authorizes, executes, reads back and confirms, in that order', () => {
+  const s = boot(); const e = s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const req = { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' };
+  assert.ok(w(s, B, 'request.submit', req).ok);
+  assert.strictEqual(w(s, B, 'request.authorize', { requestId: 'r1' }).reason, 'not_controller');
+  assert.strictEqual(w(s, A, 'request.execute', { requestId: 'r1' }).reason, 'not_authorized');
+  assert.ok(w(s, A, 'request.authorize', { requestId: 'r1' }).ok);
+  assert.strictEqual(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'CONFIRMED' }).reason, 'readback_required');
+  assert.ok(w(s, A, 'request.execute', { requestId: 'r1' }).ok);
+  assert.ok(w(s, A, 'request.readback', { requestId: 'r1', observed: 'ON' }).ok);
+  assert.ok(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'CONFIRMED' }).ok);
+  assert.strictEqual(s.shared.read(0).openRequests.length, 0);
+  assert.ok(e.token); close(s);
+});
+
+test('an unclaimed request lapses, and an authorization that is not executed lapses', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  s.clock.t += 6 * 60_000; s.authority.heartbeat(A, s.authority.generation);
+  assert.strictEqual(s.shared.read(0).openRequests.length, 0);
+  w(s, B, 'request.submit', { requestId: 'r2', kind: 'grid', target: 'grid', value: 'OFF' });
+  assert.ok(w(s, A, 'request.authorize', { requestId: 'r2' }).ok);
+  s.clock.t += 61_000; s.authority.heartbeat(A, s.authority.generation);
+  assert.strictEqual(w(s, A, 'request.execute', { requestId: 'r2' }).reason, 'not_authorized');
+  close(s);
+});
+
+test('transferring the master voids authorized requests and open command leases; nothing previously authorized can execute', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  w(s, A, 'request.authorize', { requestId: 'r1' });
+  assert.ok(w(s, A, 'command.begin', { commandId: 'c1', key: 'k', from: '1', to: '2' }).ok);
+  const oldGen = s.authority.generation;
+  const nonce = s.authority.beginTransfer(A, B).nonce; s.authority.acceptTransfer(B, nonce);
+  s.authority.heartbeat(B, s.authority.generation);
+  assert.strictEqual(s.shared.write({ deviceId: A, generation: oldGen, opId: op(), type: 'request.execute', payload: { requestId: 'r1' } }).reason, 'not_controller');
+  const st = s.shared.read(0);
+  assert.strictEqual(st.openRequests.length, 0, 'the authorized request is abandoned');
+  assert.deepStrictEqual(st.openCommands.map((c) => [c.commandId, c.state]), [['c1', 'UNCONFIRMED']]);
+  assert.strictEqual(w(s, B, 'command.begin', { commandId: 'c2', key: 'k', from: '1', to: '2' }).reason, 'unconfirmed_command_needs_review');
+  close(s);
+});
+
+test('extended meter, bill and maintenance rows keep source, generation, quality, uncertainty and billing dates', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const row = { meter: 0, kind: 'observation', atMs: T - 1000, value: 123456, generation: 2, periodStart: '2026-11-20', uncertainty: 5, source: 'phone-B-0002', quality: 'fresh' };
+  assert.strictEqual(w(s, B, 'meter.row', row).reason, 'not_controller', 'an observation is the master\'s to record');
+  assert.ok(w(s, A, 'meter.row', row).ok);
+  assert.ok(w(s, B, 'meter.row', { ...row, kind: 'physical', atMs: T - 500, value: 0, generation: 3 }).ok, 'a physical meter change may come from any phone');
+  assert.strictEqual(w(s, B, 'meter.row', { ...row, kind: 'correction', unexpected: 1 }).reason, 'invalid');
+  const bill = { meter: 0, revision: 1, readingDate: '2026-12-01', savedAt: T, provenance: 'manual', details: { units: 412, amount: 18250.5, taxes: 1200, note: 'ok' } };
+  assert.ok(w(s, B, 'bill.record', bill).ok);
+  assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { ...bill.details, units: 413 } }).reason, 'fact_conflict');
+  assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { nested: { a: 1 } } }).reason, 'invalid');
+  const m = { task: 'battery_water', atMs: T, kind: 'done', dueDate: '2026-12-30', intervalDays: 30, lastChecked: '2026-12-09', outcome: 'ok', reason: '', note: 'topped up', profile: 'default' };
+  assert.ok(w(s, B, 'maint.row', m).ok); assert.ok(w(s, A, 'maint.row', m).duplicate);
+  const got = s.shared.read(0).events.find((x) => x.type === 'meter.row' && x.payload.kind === 'observation');
+  assert.deepStrictEqual([got.payload.source, got.payload.generation, got.payload.quality, got.payload.uncertainty, got.payload.periodStart], ['phone-B-0002', 2, 'fresh', 5, '2026-11-20']);
+  close(s);
+});
+
+test('actual switching history is master-only; preferences and day totals are last-writer-wins; unchanged values write nothing', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const sw = { atMs: T, source: 'AUTO', action: 'OFF', solarW: 1850, reason: 'Sufficient solar power', result: 'CONFIRMED' };
+  assert.strictEqual(w(s, B, 'grid.switch', sw).reason, 'not_controller');
+  assert.ok(w(s, A, 'grid.switch', sw).ok);
+  assert.ok(w(s, B, 'pref.set', { key: 'tariff_mode', value: 'a' }).ok);
+  const rev = s.shared.rev;
+  assert.ok(w(s, A, 'pref.set', { key: 'tariff_mode', value: 'a' }).duplicate);
+  assert.strictEqual(s.shared.rev, rev);
+  assert.ok(w(s, A, 'pref.set', { key: 'tariff_mode', value: 'b' }).ok);
+  close(s);
+});
+
+test('compaction bounds the journal, keeps active-period meter history and open work, survives restart, and refuses stale observations', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compact-'));
+  const s = boot(dir, { t: T }, 400); s.authority.enroll(A, 'A'); s.authority.heartbeat(A, s.authority.generation);
+  const DAY = 86_400_000;
+  // An anchor 10 days ago keeps the 40 days before it; hourly observations for 200 days.
+  assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'anchor', atMs: T - 10 * DAY, value: 1000, generation: 1 }).ok);
+  let i = 0;
+  for (let d = 200; d >= 0; d -= 1) for (const h of [0, 8, 16]) { i++; assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'observation', atMs: T - d * DAY + h * 3_600_000 - 1000, value: 1000 + i, generation: 1 }).ok); }
+  assert.ok(s.shared.compactions > 0, 'compaction ran');
+  assert.ok(s.shared.events.length < 450, `journal stays bounded (${s.shared.events.length})`);
+  const kept = s.shared.events.filter((e) => e.type === 'meter.row' && e.payload.kind === 'observation');
+  assert.ok(kept.some((e) => e.payload.atMs > T - 45 * DAY && e.payload.atMs < T - 10 * DAY), 'history just before the billing anchor is kept');
+  assert.ok(kept.some((e) => e.payload.atMs > T - 3 * DAY), 'recent history kept');
+  assert.strictEqual(w(s, A, 'meter.row', { meter: 0, kind: 'observation', atMs: T - 190 * DAY, value: 5, generation: 1 }).reason, 'too_old');
+  const rev = s.shared.rev; close(s);
+  const s2 = boot(dir, { t: T }); assert.strictEqual(s2.shared.corrupt, null); assert.strictEqual(s2.shared.rev, rev);
+  assert.ok(s2.shared.floors[0] > 0); close(s2);
+});
