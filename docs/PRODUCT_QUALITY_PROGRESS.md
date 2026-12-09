@@ -19,3 +19,7 @@ See the exact allowlist in the handover and the branch-only scope workflow. Scop
 ## Commit evidence
 
 Append each package with its SHA, changed files, test names/counts, exact CI URL/conclusion, artifacts inspected, measurement limitations, open issues and next work. Do not overwrite earlier evidence or claim pending work passed.
+
+## Ownership clarification
+
+The owner has ended Claude's participation. Only two ChatGPT threads are active. The lead owns `chatgpt/product-features` and `chatgpt/shared-architecture`; the latter inherits Claude's frozen checkpoint. Quality remains on `chatgpt/product-quality` with exactly the same file allowlist, priorities, and fork point. The lead owns integration, architecture, and audit; the quality thread must not edit them. Initial quality scope run 48215586964 passed.

@@ -6,14 +6,15 @@
 **Your only writable branch:** `chatgpt/product-quality` (already created)  
 **Pinned fork point:** `2412575346a1897a9f9842379de3858af31153f3`  
 **Lead / product intelligence:** `chatgpt/product-features`  
-**Shared architecture:** `claude/shared-architecture`  
+**Shared architecture (same lead ChatGPT):** `chatgpt/shared-architecture`  
+**Historical architecture checkpoint (read-only):** `claude/shared-architecture` at `a000f43bfd9b6319a267cd114f07d9026474c5ea`  
 **Status:** Authorized normal independent software development; no release, live switching, or paid-service activation.
 
 ## 1. Your role and objective
 
 You are the independent product-quality and financial-intelligence developer. Continue the existing Kotlin/Jetpack Compose Android application (package pk.nisar.solarmaster). Deliver production-quality implementations, not just mockups, reviews or plans. Work through the priorities below, test each package, commit to your assigned branch and maintain evidence. Do not restart the product or reproduce features already implemented. The owner values a premium, simple interface with minimal manual work and visible controls; retain advanced capabilities through progressive disclosure.
 
-The lead ChatGPT thread owns forecasting, learned demand, battery models, adaptive simulated decisions, electrical warnings, maintenance intelligence, local reports, shared-integration coordination and independent auditing. Claude owns the Node server, authentication, device membership, exclusive master authority, synchronization, durable shared telemetry, migrations, credential provisioning, request lifecycle, shared notifications and the remaining ARCH findings. The lead will reconcile the branches only after owner approval. No other branch is yours to edit.
+The lead ChatGPT thread owns forecasting, learned demand, battery models, adaptive simulated decisions, electrical warnings, maintenance intelligence, local reports, shared-integration coordination and independent auditing. The same lead ChatGPT thread has also taken over the Node server, authentication, device membership, exclusive master authority, synchronization, durable shared telemetry, migrations, credential provisioning, request lifecycle, shared notifications and the remaining ARCH findings. There are now exactly two active development threads; Claude is no longer a developer. The lead will reconcile the branches only after owner approval. No other branch is yours to edit.
 
 ## 2. Read these sources before implementation
 
@@ -26,6 +27,8 @@ Read the actual pinned code and these documents; summaries are not substitutes f
 - If available in the Solar Application project, consult the private original development handover/master specification. Keep that document and all private fixtures out of GitHub. If it is unavailable, the pinned tracker, progress and source code establish the assigned scope; disclose missing evidence, do not invent the owner's requirements.
 
 Verified baseline: the product fork-point APK workflow [48214372514](https://github.com/nisar87/Inverter_Management/actions/runs/48214372514) passed. The earlier product warning build [48213293901](https://github.com/nisar87/Inverter_Management/actions/runs/48213293901) passed. The retried UI device workflow [48211925575](https://github.com/nisar87/Inverter_Management/actions/runs/48211925575) passed; inspect its exact head SHA and artifact before using its screenshots as a baseline. Claude's docs head a000f43 build [48213748528](https://github.com/nisar87/Inverter_Management/actions/runs/48213748528) passed, but the independent audit still reopens authority gaps. Passing CI is not live electrical commissioning or integrated-product acceptance.
+
+Ownership transfer: [Architecture ownership transfer](https://github.com/nisar87/Inverter_Management/blob/700408ed5b37afd972ba0f88c0d5981317c74138/docs/ARCHITECTURE_OWNERSHIP_TRANSFER.md). The architecture continuation branch inherits Claude's last commit without rewriting it. The quality fork and allowlist are unchanged. The product fork-point CI subsequently had a Maven HTTP 429 dependency-resolution failure (48215314239), not a test failure. The earlier successful run remains valid evidence; your own exact-head verification is required.
 
 Before your first feature commit: verify that the branch exists, verify its ancestry from the exact fork point, read this handover and the branch's progress file, check latest CI, and inspect the relevant implementations. Do not re-create the branch if present. Do not ask the owner to repeat details already in these sources.
 
@@ -60,7 +63,7 @@ Existing Android visual test files assigned to you (do not weaken safety, missin
 - `app/src/androidTest/java/pk/nisar/solarmaster/HomeDashboardUiTest.kt`
 - `app/src/androidTest/java/pk/nisar/solarmaster/ProductEvidenceUiTest.kt`
 
-Lead and Claude must not modify these existing quality-owned files during independent development; if a change is essential, request a scoped handoff or submit an integration note rather than editing them concurrently.
+The lead, on either of its branches, must not modify these existing quality-owned files during independent development; if a change is essential, request a scoped handoff or submit an integration note rather than editing them concurrently.
 
 ### New files allowed only under these paths
 
@@ -87,7 +90,7 @@ A branch-specific scope check compares the entire quality delta with the pinned 
 
 ## 4. Non-negotiable product and safety constraints
 
-- One authoritative master; other phones view shared data and submit authorized requests. No second local automation, vendor polling, finance scheduler, report worker or paid calls. Use existing validated read-only snapshots and explicit unavailable states. For new calculations during independent development, gate with the existing product eligibility predicate and fail closed when unconfigured/uncertain; note that the lead must replace it with Claude's corrected common membership/authority gate at integration. Demo uses separate synthetic fixtures, never real bills, keys or records.
+- One authoritative master; other phones view shared data and submit authorized requests. No second local automation, vendor polling, finance scheduler, report worker or paid calls. Use existing validated read-only snapshots and explicit unavailable states. For new calculations during independent development, gate with the existing product eligibility predicate and fail closed when unconfigured/uncertain; note that the lead must replace it with the corrected common membership/authority gate at integration. Demo uses separate synthetic fixtures, never real bills, keys or records.
 - 170 kWh is the operational target for each physical meter; 200 kWh is a desired billed ceiling, not a guarantee of subsidy, protected status or bill cost. Calendar and actual bill periods are separate; preserve manual physical meter changeover. Tuya counter includes all downstream grid loads including the pump. Never add pump estimate again or infer whole-house import from inverter AC/output/solar difference. No automatic meter switching.
 - Retain Auto / Keep ON / Keep OFF persistent intent, actual vs desired distinction, trip/fault/unknown guards, manual priority, pump protection and commissioning restrictions. No real breaker actuation, inverter writes, new physical experiments, automatic reclose, hardware provisioning or altered safety thresholds. No unverified manufacturer or battery setting claims.
 - No purchases, paid API activation, cloud trial authorization, subscriptions, live OpenAI requests, credentials, deployment or release. Existing build may compile/sign a CI APK artifact internally; never expose keys, publish a release or modify signing/tag/version settings.
@@ -130,7 +133,7 @@ Use current primary official IESCO, NEPRA and applicable government tariff notif
 - Per-meter projected bill: accept validated existing billing-window usage/forecast range and confirmed applicable tariff; keep separate meter/calendar/billing totals. If only calendar allowance is known, do not project a billing-period total as fact. Respect physically confirmed active meter and allocation uncertainty. Never allocate a whole-house forecast to both meters or add pump consumption. If the meter assignment is unknown, present a conditional scenario or no estimate, never automatic changeover.
 - Separate actual confirmed bill amount, modelled energy charges, known taxes/fees/adjustments, provisional estimated range and unavailable components. Don't silently fill missing FPA or future levies. Clearly label whether an estimate excludes unknown adjustments. Maintain assumptions, date, meter, source/effective tariff version, confidence/coverage, and reasons for no estimate.
 - Historical reconciliation: compare calculated known components against confirmed bills only when period and classification align. Report differences, possible unknown adjustments and user review; never modify actual bills or meter ledger. Use synthetic known-answer cases, not uploaded personal PDFs or OCR contents. Include cost scenarios showing potential implications of remaining allowance (advisory only); do not promise avoided bills/savings or instruct electrical switching.
-- Wire a read-only finance card into the authorized BillHistoryScreen, or first provide a tested standalone Compose component if data contract is unavailable. Existing scan/save/identity behavior stays unchanged. Propose hooks for Meters/Forecast/Home separately. No finance worker, vendor polling, network request, DB/schema, tariff updater background service or secondary independent calculations. Finance may use only already-authorized confirmed input and existing bounded snapshots, with no new vendor requests. No public publication of private bills or raw data. Shared authoritative financial snapshots are a later Claude/lead contract; do not claim them implemented.
+- Wire a read-only finance card into the authorized BillHistoryScreen, or first provide a tested standalone Compose component if data contract is unavailable. Existing scan/save/identity behavior stays unchanged. Propose hooks for Meters/Forecast/Home separately. No finance worker, vendor polling, network request, DB/schema, tariff updater background service or secondary independent calculations. Finance may use only already-authorized confirmed input and existing bounded snapshots, with no new vendor requests. No public publication of private bills or raw data. Shared authoritative financial snapshots are a later lead-owned architecture contract; do not claim them implemented.
 
 ### Regression matrix
 
