@@ -35,6 +35,7 @@ import pk.nisar.solarmaster.data.ChargeRecoverySnapshot
             scenario.currentA?.let{RowItem("Hypothetical utility current","$it A","Not an actual setting")}
             scenario.targetPct?.let{RowItem("Planning reserve target","${it.f0()}%")}
             scenario.solarMinutes?.let{RowItem("Useful solar reference","About $it min","Weather-based, not guaranteed charging")}
+            if(scenario.observedSolarOpportunity)Text("Sustained PV headroom and charging observed. Shorter planning window only; charging-source split is unknown.",color=C.dim,fontSize=T.cap)
             scenario.boostMinutes?.takeIf{scenario.currentA!=null && scenario.currentA>AdaptiveChargeRecovery.BASE_A}?.let{
                 RowItem("Simulated boost window","Up to $it min","Reassess at each fresh observation")
             }

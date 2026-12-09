@@ -65,7 +65,12 @@ object ChargeRecoveryRepository{
             voltage!=null && voltage>0 && s.gridOn && clearClosed && fault.isEmpty()->RecoveryAc.PRESENT
             else->RecoveryAc.UNKNOWN
         }
-        episode=RecoveryTracking.step(episode,RecoveryObservation(reportAt,mono,key,ac))
+        val pv=evidence.pv;val demandNow=evidence.load
+        val charging=s.observedChargeA;val discharging=s.observedDischargeA
+        val solarHeadroom=ac==RecoveryAc.PRESENT && pv!=null && demandNow!=null &&
+            charging!=null && discharging!=null && charging in 10.0..500.0 && discharging in 0.0..2.0 &&
+            pv*0.80>=demandNow+200
+        episode=RecoveryTracking.step(episode,RecoveryObservation(reportAt,mono,key,ac,solarHeadroom))
         if(episode.last==null){state.value=null;return}
         val estimate=if(episode.phase in setOf(RecoveryPhase.RECOVERY,RecoveryPhase.FINISHED))
             BatteryRepository.recoveryEstimate(now)else null

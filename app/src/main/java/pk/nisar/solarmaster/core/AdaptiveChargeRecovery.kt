@@ -15,12 +15,23 @@ enum class RecoveryReason {
 /** Observed inverter input interruption, NOT proof of an upstream grid outage.
  * The source timestamp and monotonic receipt must both advance. Missing reports,
  * changed configuration, deliberate isolation and rollback never count as time. */
-data class RecoveryObservation(val sourceAt:Long,val mono:Long,val configuration:String,val ac:RecoveryAc)
+data class RecoveryObservation(val sourceAt:Long,val mono:Long,val configuration:String,val ac:RecoveryAc,
+    val solarHeadroom:Boolean=false)
 data class RecoveryEpisode(
     val last:RecoveryObservation?=null,val phase:RecoveryPhase=RecoveryPhase.WAITING,
     val phaseAt:Long=0,val phaseMono:Long=0,val interruptedMinutes:Long=0,
-    val recoveryMono:Long?=null,val finished:RecoveryReason?=null
-)
+    val recoveryMono:Long?=null,val finished:RecoveryReason?=null,
+    val solarSinceAt:Long?=null,val solarSinceMono:Long?=null
+){
+    /** Distinct, continuous evidence only; no polling or forecast can create this. */
+    val sustainedSolar:Boolean get(){
+        val o=last ?:return false
+        val a=solarSinceAt ?:return false
+        val m=solarSinceMono ?:return false
+        return o.ac==RecoveryAc.PRESENT && o.solarHeadroom &&
+            minOf(o.sourceAt-a,o.mono-m)>=RecoveryTracking.RETURN_STABLE_MS
+    }
+}
 object RecoveryTracking{
     const val MAX_GAP_MS=180_000L
     const val MIN_INTERRUPTION_MS=30*60_000L
@@ -30,14 +41,20 @@ object RecoveryTracking{
         if(o==null || o.ac==RecoveryAc.UNKNOWN || o.sourceAt<=0 || o.mono<0 || o.configuration.isBlank())
             return RecoveryEpisode()
         fun start()=RecoveryEpisode(o,if(o.ac==RecoveryAc.ABSENT)RecoveryPhase.INTERRUPTED else RecoveryPhase.WAITING,
-            o.sourceAt,o.mono)
+            o.sourceAt,o.mono,solarSinceAt=o.sourceAt.takeIf{o.ac==RecoveryAc.PRESENT && o.solarHeadroom},
+            solarSinceMono=o.mono.takeIf{o.ac==RecoveryAc.PRESENT && o.solarHeadroom})
         val previous=old.last ?:return start()
         val dm=o.mono-previous.mono;val dt=o.sourceAt-previous.sourceAt
         if(o.configuration!=previous.configuration || dm !in 0..MAX_GAP_MS || dt !in 0..MAX_GAP_MS)return start()
-        if(dt==0L)return if(o.ac==previous.ac)old else RecoveryEpisode()
+        if(dt==0L)return when{
+            o.ac!=previous.ac->RecoveryEpisode()
+            o.solarHeadroom!=previous.solarHeadroom->old.copy(last=previous.copy(solarHeadroom=false),
+                solarSinceAt=null,solarSinceMono=null)
+            else->old
+        }
         if(dm==0L)return RecoveryEpisode()
         val duration=minOf(o.sourceAt-old.phaseAt,o.mono-old.phaseMono).coerceAtLeast(0)
-        return when(o.ac){
+        val next=when(o.ac){
             RecoveryAc.ABSENT->if(old.phase==RecoveryPhase.INTERRUPTED)old.copy(last=o,
                 interruptedMinutes=duration/60_000L)else start()
             RecoveryAc.PRESENT->when(old.phase){
@@ -61,6 +78,11 @@ object RecoveryTracking{
             }
             else->RecoveryEpisode()
         }
+        if(o.ac!=RecoveryAc.PRESENT || !o.solarHeadroom)return next.copy(solarSinceAt=null,solarSinceMono=null)
+        val continuous=previous.ac==RecoveryAc.PRESENT && previous.solarHeadroom &&
+            old.solarSinceAt!=null && old.solarSinceMono!=null
+        return next.copy(solarSinceAt=if(continuous)old.solarSinceAt else o.sourceAt,
+            solarSinceMono=if(continuous)old.solarSinceMono else o.mono)
     }
     fun finish(e:RecoveryEpisode,reason:RecoveryReason):RecoveryEpisode=
         if(e.phase==RecoveryPhase.RECOVERY)e.copy(phase=RecoveryPhase.FINISHED,finished=reason)else e
@@ -115,7 +137,7 @@ data class RecoveryScenario(
     val reason:RecoveryReason,val currentA:Int?=null,val targetPct:Double?=null,
     val boostMinutes:Int?=null,val horizonMinutes:Int?=null,val solarMinutes:Int?=null,
     val fullReferenceReviewDue:Boolean=false,val targetMayNotBeReached:Boolean=false,
-    val budgetUncertainOrLow:Boolean=false
+    val budgetUncertainOrLow:Boolean=false,val observedSolarOpportunity:Boolean=false
 )
 
 /** Hypothetical DC-side utility charge-current scenario only. Never emits an
@@ -158,16 +180,23 @@ object AdaptiveChargeRecovery{
         if(available<=0)return RecoveryScenario(RecoveryReason.WINDOW_ENDED,BASE_A,budgetUncertainOrLow=budget)
         val qualifiedDemand=i.highDemandW?.takeIf{it.isFinite() && it in 0.0..100_000.0}
         val high=maxOf(i.loadW,qualifiedDemand ?:i.loadW)
+        // Measured headroom and simultaneous charge are evidence of a possible
+        // opportunity, not proof that PV supplies the charge. Never rely on
+        // this short present-condition scenario below the protected reserve.
+        val observedSolar=e.sustainedSolar && !i.fullReferenceReviewDue &&
+            r.lowPct>=i.reserveFloorPct && i.pvW*0.80>=high+200 &&
+            i.chargeA>=BASE_A && i.dischargeA<=2
         val solar=i.minutesUntilSolar?.takeIf{it in 0 until RecoverySolarWindow.FALLBACK_HORIZON_MIN &&
             qualifiedDemand!=null && !i.fullReferenceReviewDue}
         val horizon=minOf(RecoverySolarWindow.FALLBACK_HORIZON_MIN,
-            solar?.plus(RecoverySolarWindow.SOLAR_MARGIN_MIN) ?:RecoverySolarWindow.FALLBACK_HORIZON_MIN)
+            solar?.plus(RecoverySolarWindow.SOLAR_MARGIN_MIN) ?:RecoverySolarWindow.FALLBACK_HORIZON_MIN,
+            if(observedSolar)60 else RecoverySolarWindow.FALLBACK_HORIZON_MIN)
         val conservativeBank=i.capacityAh*i.bankV/1000.0*NightBatteryPlanning.LOW_CAPACITY_FACTOR*NightBatteryPlanning.LOW_EFFICIENCY
         val requested=i.reserveFloorPct+100*(high*horizon/60_000.0)/conservativeBank
         val target=if(i.fullReferenceReviewDue)100.0 else requested.coerceIn(i.reserveFloorPct,100.0)
         if(r.lowPct>=target && !i.fullReferenceReviewDue)
             return RecoveryScenario(RecoveryReason.RESERVE_RECOVERED,BASE_A,target,0,horizon,solar,
-                budgetUncertainOrLow=budget)
+                budgetUncertainOrLow=budget,observedSolarOpportunity=observedSolar)
         // Charging-source split and net solar-to-battery current are not
         // measured. Credit weather only in the planning horizon, never as Ah.
         val deficit=(target-r.lowPct).coerceAtLeast(0.0)*i.capacityAh*1.05/70.0
@@ -176,7 +205,7 @@ object AdaptiveChargeRecovery{
         val chosen=allowed.firstOrNull{it>=required} ?:allowed.last()
         val duration=ceil(deficit*60/chosen).toInt().coerceAtLeast(0)
         return RecoveryScenario(if(chosen>BASE_A)RecoveryReason.BOOST_SCENARIO else RecoveryReason.BASE_SCENARIO,
-            chosen,target,minOf(duration,available),horizon,solar,i.fullReferenceReviewDue,
-            requested>100 || duration>available,budget)
+            chosen,target,minOf(duration,window),horizon,solar,i.fullReferenceReviewDue,
+            requested>100 || duration>window,budget,observedSolar)
     }
 }

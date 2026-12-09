@@ -17,6 +17,8 @@ object BatteryRepository {
     private const val ANCHOR = "battery_anchor_v1"
     private const val RECOVERY_ANCHOR = "battery_recovery_anchor_v1"
     private var lastSource = ""
+    private data class LiveRecoveryReference(val status:pk.nisar.solarmaster.data.Status,val source:String)
+    @Volatile private var liveRecoveryReference:LiveRecoveryReference?=null
     private var lastProfile = ""
     private var lastHistoryAt = 0L
     private var lastHistory = emptyList<BatteryMinute>()
@@ -31,7 +33,13 @@ object BatteryRepository {
         return value[0].toLongOrNull()?.takeIf { it > 0 }?.let { BatteryAnchor(it,100.0,value[1]) }
     }
 
-    private fun recoverySource()=ProductAnalysis.fingerprint(Store.loadGeneration()+"|"+Store.s("vendor_zone","Asia/Karachi"))
+    private fun recoverySource()=ProductAnalysis.fingerprint(listOf(Store.loadGeneration(),
+        Store.s("vendor_zone","Asia/Karachi"),Store.s("server_url",""),Store.s("device_token_origin",""),
+        Store.deviceToken,DeviceLinkRepository.state.value.status?.generation).joinToString("|"))
+    internal fun noteRecoveryLive(s:pk.nisar.solarmaster.data.Status?,capturedLoad:String){
+        liveRecoveryReference=if(s!=null && ProductAnalysis.allowed() && capturedLoad==Store.loadGeneration())
+            LiveRecoveryReference(s,recoverySource()) else null
+    }
     private fun recoveryBinding(a:BatteryAnchor)=ProductAnalysis.fingerprint("${a.minute}|${a.profileKey}|${recoverySource()}")
     private fun fromMinute(p: SystemProfile, today: LocalDate): Long {
         val installed = runCatching { YearMonth.parse(p.installed).atDay(1) }.getOrDefault(today)
@@ -58,7 +66,7 @@ object BatteryRepository {
         // Only a newly reviewed full reference backed by the current live
         // provider minute qualifies for the recovery scenario. No imported or
         // pre-existing unbound anchor is silently adopted.
-        val live=pk.nisar.solarmaster.service.Engine.status.value
+        val live=liveRecoveryReference?.takeIf{it.source==source}?.status
         val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}.getOrNull()
         val liveAt=if(zone!=null && live!=null)VendorObservation.timestampMs(live.lastUpdate,zone)else null
         val row=History.meterDatabase()?.telemetry()?.range(sample.minute,sample.minute+1)?.singleOrNull()

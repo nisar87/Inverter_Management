@@ -38,6 +38,7 @@ object Engine {
             try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
             val loadGeneration = Store.loadGeneration()
             val s = if (Store.apiKey.isNotEmpty()) pollOnce(ctx) else null
+            pk.nisar.solarmaster.data.BatteryRepository.noteRecoveryLive(s,loadGeneration)
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
             try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }

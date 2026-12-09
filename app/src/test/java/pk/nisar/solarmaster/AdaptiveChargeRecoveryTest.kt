@@ -37,6 +37,7 @@ class AdaptiveChargeRecoveryTest{
         assertEquals(RecoveryReason.BOOST_SCENARIO,night.reason);assertEquals(40,night.currentA)
         assertNotNull(dawn.targetPct);assertTrue(dawn.targetPct!!<night.targetPct!!)
         assertEquals(60,dawn.horizonMinutes);assertTrue(dawn.currentA!!<=40)
+        assertTrue(dawn.boostMinutes!!<night.boostMinutes!!)
         assertEquals(night.targetPct,AdaptiveChargeRecovery.evaluate(returned(),input(solar=null)).targetPct)
         assertEquals(RecoveryReason.RESERVE_RECOVERED,AdaptiveChargeRecovery.evaluate(returned(),input(low=65.0,solar=30)).reason)
     }
@@ -64,6 +65,23 @@ class AdaptiveChargeRecoveryTest{
         assertEquals(RecoveryReason.WINDOW_ENDED,expired.finished)
         assertEquals(10,AdaptiveChargeRecovery.evaluate(expired,input().copy(mono=125*60000L)).currentA)
         assertEquals(RecoveryPhase.INTERRUPTED,RecoveryTracking.step(expired,obs(126,RecoveryAc.ABSENT)).phase)
+    }
+    @Test fun actualSolarOpportunityNeedsDistinctObservationsAndProtectedReserve(){
+        val start=returned()
+        val e=(36L..39L).fold(start){a,m->RecoveryTracking.step(a,obs(m,RecoveryAc.PRESENT).copy(solarHeadroom=true))}
+        assertTrue(e.sustainedSolar)
+        val live=input(low=55.0).copy(pvW=1600.0,chargeA=20.0,mono=39*60000)
+        val base=AdaptiveChargeRecovery.evaluate(e,live)
+        assertTrue(base.observedSolarOpportunity)
+        assertEquals(60,base.horizonMinutes);assertEquals(10,base.currentA)
+        val low=AdaptiveChargeRecovery.evaluate(e,input(low=25.0).copy(pvW=1600.0,chargeA=20.0,mono=39*60000))
+        assertFalse(low.observedSolarOpportunity);assertEquals(40,low.currentA)
+        val lost=RecoveryTracking.step(e,obs(40,RecoveryAc.PRESENT))
+        assertFalse(lost.sustainedSolar)
+        assertFalse(AdaptiveChargeRecovery.evaluate(lost,live).observedSolarOpportunity)
+        val first=RecoveryTracking.step(start,obs(36,RecoveryAc.PRESENT).copy(solarHeadroom=true))
+        val duplicate=RecoveryTracking.step(first,first.last!!.copy(mono=39*60000))
+        assertFalse(duplicate.sustainedSolar)
     }
     @Test fun solarNeedsTwoUsefulConsecutiveHoursAndFreshCompleteForecast(){
         val dawn=LocalDateTime.of(2026,12,9,6,0)
