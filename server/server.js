@@ -14,6 +14,7 @@ const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
 const { SharedLog } = require('./shared');
 const { MinuteHistory } = require('./minute-history');
+const { SolarOutlook } = require('./solar-outlook');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
@@ -26,6 +27,9 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
+  const solarOutlook=authority?new SolarOutlook({now:now||Date.now,
+    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&
+      authority.status().controllerHealthy&&authority.status().state==='active'}):null;
   const readBody=(req,limit=4096)=>new Promise((ok,fail)=>{
     let chunks=[],size=0,tooLarge=false;
     req.on('data',c=>{
@@ -105,6 +109,17 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         return send(res, r.ok ? 200 : 409, linkFor(r));
       }
       if (req.method === 'GET' && req.url === '/api/device/phones') return send(res, 200, { devices: authority.listDevices(), you: me });
+      if(req.url==='/api/device/product/solar'){
+        if(!solarOutlook)return send(res,404,{ok:false,reason:'unavailable'});
+        if(req.method==='GET')return send(res,200,solarOutlook.read());
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=solarOutlook.publish(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
       // Dedicated bounded history stream, with an installation identity separate
       // from device ids. All enrolled phones can read, only the current master
       // may append; reauthenticate after the body arrives.
