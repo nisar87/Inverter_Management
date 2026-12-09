@@ -49,6 +49,20 @@ data class BillRoute(val status:BillRouteStatus,val slot:Int?=null,val existingH
 /** Account identification is separate from physical changeover selection. Never infer the active meter,
  * migrate its history, or assign an unknown bill to a pre-existing unbound physical meter. */
 object BillRouting {
+    /** Private bridge for explicit linked-account review. A digest is available
+     * only for an existing, uniquely matched identity in a valid registry.
+     * Never derive it from the selected physical slot, bill date or epoch.
+     * This is not proof of current physical meter selection or ownership. */
+    internal fun reviewedDigest(slot:Int,registered:List<RegisteredBillMeter>):String?{
+        if(slot !in 0..1)return null
+        val entry=registered.singleOrNull{it.slot==slot} ?:return null
+        if(resolve(entry.identity,registered,emptySet())!=BillRoute(BillRouteStatus.MATCHED,slot))return null
+        val k=entry.identity
+        val material="solar-master:private-billing-review:v1|"+slot+"|"+k.consumerHash+"|"+k.referenceHash+"|"+k.serialHash
+        return MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+
     fun resolve(key: BillIdentityKey?, registered:List<RegisteredBillMeter>, occupied:Set<Int>,
                 explicitAssociation:Int?=null):BillRoute {
         if(key==null || !key.valid() || registered.any{it.slot !in 0..1 || !it.identity.valid()} ||

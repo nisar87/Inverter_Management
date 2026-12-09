@@ -212,8 +212,8 @@ private fun StandaloneAndConflicts() {
         Text("These were not merged or deleted. Nothing was counted twice.", color = C.dim, fontSize = T.cap)
     }
     Text("Use this phone on its own", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
-    Text("Leaves the shared installation on purpose. Only possible when this phone is not the master. Losing a connection never does this by itself.", color = C.dim, fontSize = T.cap)
-    if (!confirm) Pill("Leave the installation", C.warn, Modifier.padding(top = 4.dp)) { confirm = true }
-    else Pill("Yes, leave and use this phone alone", C.warn, Modifier.padding(top = 4.dp)) { scope.launch(Dispatchers.IO) { msg = DeviceLinkRepository.useStandalone() ?: "This phone now works on its own."; confirm = false } }
+    Text("A phone that has joined an installation stays linked to its authority. Reconnect or request recovery; standalone use requires a separately commissioned isolated installation.", color = C.dim, fontSize = T.cap)
+    if (!confirm) Pill("Check standalone eligibility", C.warn, Modifier.padding(top = 4.dp)) { confirm = true }
+    else Pill("Check whether standalone is allowed", C.warn, Modifier.padding(top = 4.dp)) { scope.launch(Dispatchers.IO) { msg = DeviceLinkRepository.useStandalone() ?: "This phone now works on its own."; confirm = false } }
     msg?.let { Text(it, color = C.warn, fontSize = T.cap) }
 }

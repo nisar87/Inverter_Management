@@ -66,11 +66,18 @@ object GridRequests {
 class RequestExecutor(private val link: DeviceLink, private val actuator: GridActuator, private val generation: () -> Long?, private val solarW: () -> Double?,
                       private val nowMs: () -> Long = System::currentTimeMillis, private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
                       private val ledger: ExecutionLedger = MemoryLedger(), private val dispatchLock: Any = Any()) {
-    private companion object { const val FROM_NOW = 9_000_000_000_000_000L }
+    private companion object {
+        const val FROM_NOW = 9_000_000_000_000_000L
+        const val MAX_GRANT_MS = 10_000L
+        // One phone installation: recovery and new dispatch cannot race locally.
+        val processLock=Any()
+    }
 
     data class Outcome(val requestId: String, val result: String)
 
-    fun process(): List<Outcome> {
+    fun process(): List<Outcome> = synchronized(processLock){processLocked()}
+
+    private fun processLocked(): List<Outcome> {
         val gen = generation() ?: return emptyList()
         val page = link.sharedState(FROM_NOW).value ?: return emptyList()
         val out = ArrayList<Outcome>()
@@ -97,34 +104,73 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
 
     private fun run(r: SharedRequest, on: Boolean, gen: Long): Outcome {
         fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
+        val requestedAt=mono()
         val raw = link.sharedEventRaw("request.execute", JSONObject().put("requestId", r.requestId), "exec-${r.requestId}", gen)
-        val j = raw.value ?: return Outcome(r.requestId, "ABANDONED")                      // authority changed, instruction changed, or not authorized: nothing was sent
+        val j = raw.value ?: return Outcome(r.requestId, "ABANDONED")
         val g = j.optJSONObject("grant")
-        // A repeated acknowledgement (duplicate) carries no grant: whoever receives it must not touch the breaker.
         if (g == null || j.optBoolean("duplicate", false)) return Outcome(r.requestId, "ABANDONED")
-        val grant = ExecutionGrant(g.getString("id"), g.getString("requestId"), g.getLong("controllerGeneration"), g.getLong("intentGen"), g.getLong("validMs"))
-        val receivedAt = mono()
-        fun fresh() = mono() - receivedAt in 0..grant.validMs && generation() == grant.controllerGeneration
-        // Live check against the server, outside the lock (network), then the final check and the write inside it.
-        val live = link.status().value
-        val authorized = live != null && live.youAreController && live.generation == grant.controllerGeneration && live.intentGen == grant.intentGen
-        if (!authorized || !fresh()) {
-            send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_sent"), "ns-${r.requestId}")
-            return Outcome(r.requestId, "ABANDONED")
+        val grant = runCatching{
+            ExecutionGrant(g.getString("id"),g.getString("requestId"),g.getLong("controllerGeneration"),g.getLong("intentGen"),g.getLong("validMs"))
+        }.getOrNull() ?:return Outcome(r.requestId,"UNCONFIRMED")
+        fun fresh():Boolean{
+            val t=mono()
+            return requestedAt>=0 && t>=requestedAt && t-requestedAt<grant.validMs &&
+                grant.validMs in 1..MAX_GRANT_MS && grant.requestId==r.requestId &&
+                grant.controllerGeneration==gen && generation()==gen &&
+                Regex("[A-Za-z0-9_-]{1,64}").matches(grant.id) &&
+                r.value==(if(on)"ON" else "OFF")
         }
-        // Already where the owner wants it: nothing is sent and nothing is claimed as a change. (The grant is still used up.)
-        var needed = true
-        val sent = synchronized(dispatchLock) {
-            if (!fresh() || !ledger.begin(grant.id)) false
-            else if (actuator.readState() == on) { needed = false; true }
-            else actuator.switchTo(on, DispatchFence { fresh() })
+        fun refused():Outcome{
+            send("request.confirm",JSONObject().put("outcome","REJECTED").put("reason","not_sent"),"ns-${r.requestId}")
+            return Outcome(r.requestId,"ABANDONED")
         }
-        if (!sent) {
-            // Nothing reached the breaker. If the ledger already had the grant this is a repeat after a crash: leave the record to the server.
-            send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_sent"), "ns-${r.requestId}")
-            return Outcome(r.requestId, "ABANDONED")
+        val live=link.status().value
+        if(live==null || !live.youAreController || !live.controllerHealthy || live.state!="active" ||
+            live.generation!=grant.controllerGeneration || live.intentGen!=grant.intentGen || !fresh())return refused()
+        var needed=true
+        var permitAttempted=false
+        var permitGranted=false
+        var ledgerAccepted=false
+        var enteredActuator=false
+        var dispatchException=false
+        val sent=try{
+            synchronized(dispatchLock){
+                if(!fresh())false
+                else if(!ledger.begin(grant.id))false
+                else{
+                    ledgerAccepted=true
+                    // Exactly one last server check, after readback and immediately
+                    // before the simulated actuator send. Never retry a lost reply.
+                    val fence=DispatchFence{
+                        if(permitAttempted || !fresh())false
+                        else{
+                            permitAttempted=true
+                            val accepted=link.consumeDispatch(grant,if(on)"ON" else "OFF").ok
+                            permitGranted=accepted && fresh()
+                            permitGranted
+                        }
+                    }
+                    if(actuator.readState()==on){
+                        needed=false
+                        fence.valid()
+                    }else{
+                        enteredActuator=true
+                        actuator.switchTo(on,fence) && permitGranted
+                    }
+                }
+            }
+        }catch(_:Exception){dispatchException=true;false}
+        if(!sent){
+            // A previously used grant or a lost reply after dispatch eligibility
+            // is not proof of no physical write. Preserve uncertainty; do not
+            // mark a possibly executed request as a clean rejection.
+            if(!ledgerAccepted || permitAttempted || enteredActuator){
+                if(ledgerAccepted && !permitAttempted && enteredActuator && !dispatchException)return refused()
+                return finish(r,on,gen,grantId=grant.id,sent=null)
+            }
+            return refused()
         }
-        return finish(r, on, gen, grantId = grant.id, sent = true, changed = needed)
+        return finish(r,on,gen,grantId=grant.id,sent=true,changed=needed)
     }
 
     private fun finish(r: SharedRequest, on: Boolean, gen: Long, grantId: String?, sent: Boolean?, changed: Boolean? = null): Outcome {

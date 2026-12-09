@@ -36,35 +36,57 @@ object Engine {
             lastPoll = now
             // Observe the LAN breaker independently of vendor cloud availability.
             val master = pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()
+            val membership = pk.nisar.solarmaster.data.DeviceLinkRepository.member
+            val recoverySession = pk.nisar.solarmaster.data.DeviceLinkRepository.liveSession()
+            val recoveryGeneration = pk.nisar.solarmaster.data.DeviceLinkRepository.state.value.status?.generation
             if (master) try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
             val loadGeneration = Store.loadGeneration()
+            var localObservation:Status?=null
             val s = when {
-                master && Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also { try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { } }
+                master && Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also {
+                    localObservation=it
+                    try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { }
+                }
                 // A member that is not the confirmed master shows the master's reading, whatever keys it still holds. It makes no vendor
                 // request and runs no calculations of its own.
                 pk.nisar.solarmaster.data.DeviceLinkRepository.member -> if (master) null else pollShared(ctx)
                 else -> null
             }
+            fun recoveryCurrent()=master && pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() &&
+                membership==pk.nisar.solarmaster.data.DeviceLinkRepository.member && loadGeneration==Store.loadGeneration() &&
+                (!membership || (recoverySession?.current?.invoke()==true && recoveryGeneration!=null &&
+                    recoveryGeneration==pk.nisar.solarmaster.data.DeviceLinkRepository.state.value.status?.generation))
+            pk.nisar.solarmaster.data.BatteryRepository.noteRecoveryLive(localObservation.takeIf{recoveryCurrent()},loadGeneration)
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
-            if (master) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
-            if (master) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
-            if (master) try { SimController.evaluate() } catch (e: Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.data.ChargeRecoveryRepository.observe(localObservation.takeIf{recoveryCurrent()},loadGeneration) } catch (_:Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { SimController.evaluate() } catch (e: Exception) { }
             s
         }
     }
 
     private fun pollShared(ctx: Context): Status? {
         val s = pk.nisar.solarmaster.data.SharedSync.pullLive()
-        if (s == null) { status.value = null; error.value = "Waiting for the master phone's reading."; return null }
+        if (s == null) { status.value=null; error.value = "Waiting for a current verified reading from the master phone."; return null }
         status.value = s; error.value = null
-        // Secondary phones do not independently evaluate or deliver electrical alerts.
+        // Secondary phones read shared evidence, not locally generated electrical alerts.
         try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { }
         return s
     }
 
     private suspend fun pollOnce(ctx: Context): Status? {
         return try {
+            val source=Store.loadGeneration()
+            val wasMember=pk.nisar.solarmaster.data.DeviceLinkRepository.member
+            val sharedCapture=runCatching{pk.nisar.solarmaster.data.DeviceLinkRepository.captureMinute()}.getOrNull()
             val s = SolarApi.status()
+            if(!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() || source!=Store.loadGeneration() ||
+                wasMember!=pk.nisar.solarmaster.data.DeviceLinkRepository.member){
+                status.value=null;return null
+            }
+            // Persist newly observed shared evidence independently of live projection.
+            try{sharedCapture?.invoke(s)}catch(_:Exception){}
             status.value = s
             error.value = null
             AlertEngine.evaluate(ctx, s)

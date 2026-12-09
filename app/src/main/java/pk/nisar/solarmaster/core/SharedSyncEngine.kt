@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Portable forms of the phone's own rows: no local database ids, and the meter selection a reading belongs to is named by its time. */
-data class PortableMeterRow(val meter: Int, val kind: String, val atMs: Long, val value: Long, val generation: Long, val periodStart: String, val uncertainty: Long, val source: String)
+data class PortableMeterRow(val meter: Int, val kind: String, val atMs: Long, val value: Long, val generation: Long, val periodStart: String, val uncertainty: Long, val source: String, val selectionId:String?=null)
 data class PortableBill(val meter: Int, val revision: Int, val readingDate: String, val savedAt: Long, val provenance: String, val details: Map<String, Any?>)
 data class PortableMaint(val task: String, val atMs: Long, val kind: String, val dueDate: String, val intervalDays: Int, val lastChecked: String, val outcome: String, val reason: String, val note: String, val profile: String)
 
@@ -75,12 +75,12 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
         private const val BATCH = 100
         private const val QUARANTINE_AFTER = 5
         fun meterPayload(r: PortableMeterRow): JSONObject = JSONObject().put("meter", r.meter).put("kind", r.kind).put("atMs", r.atMs).put("value", r.value)
-            .put("generation", r.generation).put("uncertainty", r.uncertainty).put("source", r.source).apply { if (r.periodStart.isNotEmpty()) put("periodStart", r.periodStart) }
+            .put("generation", r.generation).put("uncertainty", r.uncertainty).put("source", r.source).apply { if (r.periodStart.isNotEmpty()) put("periodStart", r.periodStart); r.selectionId?.let{put("selectionId",it)} }
         fun billPayload(b: PortableBill): JSONObject = JSONObject().put("meter", b.meter).put("revision", b.revision).put("readingDate", b.readingDate).put("savedAt", b.savedAt)
             .put("provenance", b.provenance).put("details", JSONObject().apply { b.details.forEach { (k, v) -> put(k, v ?: JSONObject.NULL) } })
         fun maintPayload(m: PortableMaint): JSONObject = JSONObject().put("task", m.task).put("atMs", m.atMs).put("kind", m.kind).put("dueDate", m.dueDate).put("intervalDays", m.intervalDays)
             .put("lastChecked", m.lastChecked).put("outcome", m.outcome).put("reason", m.reason).put("note", m.note).put("profile", m.profile)
-        fun parseMeter(p: JSONObject) = PortableMeterRow(p.getInt("meter"), p.getString("kind"), p.getLong("atMs"), p.getLong("value"), p.optLong("generation", 0), p.optString("periodStart", ""), p.optLong("uncertainty", 0), p.optString("source", ""))
+        fun parseMeter(p: JSONObject) = PortableMeterRow(p.getInt("meter"), p.getString("kind"), p.getLong("atMs"), p.getLong("value"), p.optLong("generation", 0), p.optString("periodStart", ""), p.optLong("uncertainty", 0), p.optString("source", ""), if(p.isNull("selectionId"))null else p.getString("selectionId"))
         fun parseBill(p: JSONObject): PortableBill {
             val d = p.getJSONObject("details"); val m = HashMap<String, Any?>()
             d.keys().forEach { k -> m[k] = if (d.isNull(k)) null else d.get(k) }
@@ -99,7 +99,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
         return when {
             r.ok -> Sent.OK
             r.unreachable || r.code >= 500 || r.code == 429 || r.reason == "journal_fault" || r.reason == "journal_corrupt" || r.reason == "not_linked" || r.code == 401 -> Sent.STOP
-            r.reason == "not_controller" -> Sent.LATER                      // this phone is not the master (now): keep the row, try again later
+            r.reason in setOf("not_controller","selection_missing") -> Sent.LATER                      // this phone is not the master (now): keep the row, try again later
             r.reason in PERMANENT || r.code in 400..409 -> { reason(r.reason ?: "refused"); Sent.REFUSED }
             else -> Sent.STOP
         }

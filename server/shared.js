@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
+const {ledgerStamp}=require('./finance-projection');
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY = /^[A-Za-z][A-Za-z0-9_.]{0,39}$/;
@@ -19,6 +20,7 @@ const AUTH_MS = 60_000;                         // an authorization that is not 
 const EXEC_MS = 5 * 60_000;                     // an execution with no result becomes uncertain, never "done"
 const PAGE = 200;
 const OP_TAIL_MAX = 60_000;                     // operation ids remembered past compaction
+const monoNow = () => Number(process.hrtime.bigint() / 1_000_000n);
 const GRANT_MS = 10_000;                        // an execution grant is good for seconds, then the phone must not touch the breaker
 const SAME_OBSERVATION_MS = 30 * 60_000;        // an unchanged counter is stored again after this long, so freshness stays provable
 const ms = (v) => Number.isSafeInteger(v) && v >= 1_000_000_000_000 && v <= 4_000_000_000_000;
@@ -44,6 +46,34 @@ const billDetails = (d) => d && typeof d === 'object' && !Array.isArray(d) && Ob
 const flat = (m, maxKeys, maxBytes) => m && typeof m === 'object' && !Array.isArray(m) && Object.keys(m).length <= maxKeys && JSON.stringify(m).length <= maxBytes &&
   Object.entries(m).every(([k, v]) => KEY.test(k) && (scalar(v) || (Array.isArray(v) && v.length <= 16 && v.every(scalar))));
 
+// Exact typed telemetry allowlist. Optional evidence stays absent/null;
+// unknown keys, numeric strings and malformed booleans are refused.
+const ranges = {
+  acVolt:[0,5000],acFreq:[0,200],acWatt:[0,150000],acAmp:[0,500],
+  outVolt:[0,5000],outFreq:[0,200],pvVolt:[0,5000],pvWatt:[0,150000],pvAmp:[0,500],pvEff:[0,100],
+  temp1:[-40,125],temp2:[-40,125],fan:[0,100],loadW:[0,150000],loadVA:[0,150000],loadPct:[0,100],loadA:[0,500],
+  battVolt:[0,500],battPct:[0,100],chgA:[0,500],chgW:[0,150000],disA:[0,500],disW:[0,150000],
+  oChgA:[0,500],oDisA:[0,500],oBattV:[0.000001,500],oSoc:[0,100],oPvW:[0,150000],oLoadW:[0,150000],oAcW:[0,150000]
+};
+const observedKeys=new Set(['oChgA','oDisA','oBattV','oSoc','oPvW','oLoadW','oAcW']);
+const inRange=(v,lo,hi)=>typeof v==='number' && Number.isFinite(v) && v>=lo && v<=hi;
+const fieldList=(v,max)=>Array.isArray(v) && v.length<=max && new Set(v).size===v.length && v.every(x=>str(x,100));
+const statusFields=[...Object.keys(ranges),'mode','error','chargeMode','lastUpdate','updateAgeMin','fetchedAt','acKnown','missing','alertMissing','oTemps'];
+const validStatus=(s)=>only(s,statusFields) && JSON.stringify(s).length<=6000 && Object.entries(s).every(([k,v])=>{
+  if(Object.prototype.hasOwnProperty.call(ranges,k))return (observedKeys.has(k) && v===null) || inRange(v,...ranges[k]);
+  if(['mode','error','chargeMode','lastUpdate'].includes(k))return text(v,100);
+  if(k==='updateAgeMin')return Number.isSafeInteger(v) && v>=-1 && v<=100000000;
+  if(k==='fetchedAt')return ms(v);
+  if(k==='acKnown')return typeof v==='boolean';
+  if(k==='missing')return fieldList(v,16);
+  if(k==='alertMissing')return v===null || fieldList(v,32);
+  if(k==='oTemps')return Array.isArray(v) && v.length<=8 && v.every(x=>inRange(x,-40,125));
+  return false;
+});
+const validBreaker=(b)=>only(b,['fresh','readAtMs','closed','watts']) && typeof b.fresh==='boolean' &&
+  Number.isSafeInteger(b.readAtMs) && b.readAtMs>=0 && b.readAtMs<=4_000_000_000_000 &&
+  (b.closed===undefined || b.closed===null || typeof b.closed==='boolean') &&
+  (b.watts===undefined || b.watts===null || inRange(b.watts,0,150000));
 const TERMINAL = new Set(['CONFIRMED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'ABANDONED', 'REVIEWED']);
 const NEEDS_REVIEW = 'UNCONFIRMED';
 
@@ -66,11 +96,15 @@ const TYPES = {
   'meter.row': {
     col: (p) => (p.kind === 'selection' ? 'meterSel' : 'meter'),
     who: (p) => (p.kind === 'observation' || p.kind === 'source' ? 'controller' : 'any'),
-    natural: (p) => `${p.kind}|${p.meter}|${p.atMs}|${p.generation}`,
-    check: (p) => only(p, ['meter', 'kind', 'atMs', 'value', 'generation', 'periodStart', 'uncertainty', 'source', 'quality']) &&
+    natural: (p) => p.kind==='selection' && p.selectionId ? `selection|${p.selectionId}` :
+        p.kind==='observation' && p.selectionId ? `observation|${p.atMs}|${p.selectionId}` : `${p.kind}|${p.meter}|${p.atMs}|${p.generation}`,
+    check: (p) => only(p, ['meter', 'kind', 'atMs', 'value', 'generation', 'periodStart', 'uncertainty', 'source', 'quality', 'selectionId']) &&
       nat(p.meter + 1, 2) && ['observation', 'selection', 'source', 'bill', 'plan', 'anchor', 'correction', 'reconcile', 'physical'].includes(p.kind) && ms(p.atMs) && nat(p.value, 1_000_000_000) &&
       nat(p.generation, 4_000_000_000_000) && (p.periodStart === undefined || text(p.periodStart, 80)) && (p.uncertainty === undefined || nat(p.uncertainty, 1_000_000_000)) &&
-      (p.source === undefined || ID.test(p.source)) && (p.quality === undefined || str(p.quality, 24)),
+      (p.source === undefined || ID.test(p.source)) && (p.quality === undefined || str(p.quality, 24)) &&
+      (p.selectionId===undefined || (typeof p.selectionId==='string' && /^sel-[0-9a-f]{32}$/.test(p.selectionId) &&
+        ((p.kind==='selection' && p.generation===0 && p.value===0 && p.periodStart===p.selectionId) ||
+          (p.kind==='observation' && p.generation>0 && p.generation<=p.atMs)))),
   },
   'bill.record': {
     col: 'bill', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
@@ -120,12 +154,17 @@ class SharedLog {
    *          generation?: () => number, compactAt?: number}} o
    * `generation` returns the authority's current controller generation; authorizations bound to an older one are void.
    */
-  constructor({ file = null, now = Date.now, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
+  constructor({ file = null, now = Date.now, mono, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
     Object.assign(this, { file, now, isController, generation, intentGen, compactAt });
+    this.mono = mono || (now === Date.now ? monoNow : now);
+    // Never reconstructed from the journal: a reboot cannot authorize an old write.
+    // Grid requests are exclusive; at most one live dispatch permission is needed.
+    this.dispatchGrant = null;
     this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
-    this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
-    this.telemetry = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
+    this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
+    this.financeLedgerCache=null;
+    this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
       const loaded = loadAndRepair(file);
@@ -176,7 +215,11 @@ class SharedLog {
     this.ops.set(e.opId, { fp: e.fp, result: { ok: true, rev: e.rev } });
     const n = spec.natural && spec.natural(p); if (n) this.naturals.set(`${e.type}|${n}`, canon(p));
     const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
-    if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation });
+    if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation, selectionId:p.selectionId });
+    if(e.type==='bill.record'){
+      const key=p.meter+'|'+p.readingDate,old=this.latestBills.get(key);
+      if(!old||p.revision>old.revision)this.latestBills.set(key,{revision:p.revision,units:p.details.units});
+    }
     if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
     else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') c.state = 'REVIEWED'; } }
     if (e.type === 'request.submit') this.requests.set(p.requestId, { ...p, by: e.by, at: e.at, state: 'OPEN', stateAt: e.at, gen: null, events: [e.rev] });
@@ -255,10 +298,17 @@ class SharedLog {
     const g2 = this._guard(); if (g2) return g2;
     const col = colOf(spec, payload);
     if (type === 'meter.row' && payload.kind === 'observation') {
+      if(payload.selectionId){
+        const found=this.naturals.get('meter.row|selection|'+payload.selectionId);
+        if(!found)return {ok:false,reason:'selection_missing'};
+        const selected=JSON.parse(found);
+        if(selected.atMs!==payload.generation || selected.meter!==payload.meter)
+          return {ok:false,reason:'selection_mismatch'};
+      }
       const floor = this.floors[payload.meter];
       if (floor && payload.atMs < floor) return { ok: false, reason: 'too_old' };
       const last = this.lastObs.get(payload.meter);
-      if (last && last.value === payload.value && last.generation === payload.generation && payload.atMs >= last.atMs && payload.atMs - last.atMs < SAME_OBSERVATION_MS)
+      if (last && last.value === payload.value && last.generation === payload.generation && last.selectionId===payload.selectionId && payload.atMs >= last.atMs && payload.atMs - last.atMs < SAME_OBSERVATION_MS)
         return { ok: true, duplicate: true, unchanged: true, rev: this.rev };
     }
     const n = spec.natural && `${type}|${spec.natural(payload)}`;
@@ -295,12 +345,50 @@ class SharedLog {
       return { ok: false, reason: 'expected_rev_required' };
     }
     if (expectedRev !== null && expectedRev !== (this.colRev[col] || 0)) return { ok: false, reason: 'conflict', currentRev: this.colRev[col] || 0 };
+    const issueMono = type === 'request.execute' ? this.mono() : null;
     const out = this._write(type, deviceId, opId, payload, fp, gen, ig);
     if (out.ok && this.events.length >= this.compactAt) this.compact();
     // The one and only authority to move the breaker: issued with the first accepted execute, bound to this request, this controller
     // generation and this instruction, valid for seconds. A repeat of the same call never receives it again.
-    if (out.ok && type === 'request.execute') out.grant = { id: `${payload.requestId}-g${out.rev}`, requestId: payload.requestId, controllerGeneration: gen, intentGen: ig, validMs: GRANT_MS };
+    if (out.ok && type === 'request.execute') {
+      const elapsed = this.mono() - issueMono;
+      if (Number.isSafeInteger(elapsed) && elapsed >= 0 && elapsed < GRANT_MS) {
+        out.grant = { id: `${payload.requestId}-g${out.rev}`, requestId: payload.requestId, controllerGeneration: gen, intentGen: ig, validMs: GRANT_MS - elapsed };
+        this.dispatchGrant = { ...out.grant, deviceId, issuedAt: issueMono };
+      } else this.dispatchGrant = null;
+    }
     return out;
+  }
+
+  /** Last server-side fence for a fake/commissioned actuator's actual dispatch.
+   * Consumed once, only on current identity, exact request/target and both
+   * generations. Restart/expiry never re-create it. This is deliberately NOT
+   * a claim of atomicity with the physical device: another authority change
+   * can still occur after this response. A hardware fence remains mandatory.
+   */
+  consumeDispatch(deviceId, p) {
+    const g = this._guard(); if (g) return { allowed: false, reason: g.reason };
+    if (!only(p, ['requestId', 'grantId', 'generation', 'intentGen', 'value']) ||
+        !ID.test(p.requestId || '') || !ID.test(p.grantId || '') ||
+        !Number.isSafeInteger(p.generation) || !Number.isSafeInteger(p.intentGen) ||
+        !['ON', 'OFF'].includes(p.value))
+      return { allowed: false, reason: 'invalid' };
+    if (!this.isController(deviceId, p.generation) || p.generation !== this.generation())
+      return { allowed: false, reason: 'not_controller' };
+    const d = this.dispatchGrant, r = this.requests.get(p.requestId);
+    if (!d || d.id !== p.grantId || d.requestId !== p.requestId || d.deviceId !== deviceId ||
+        d.controllerGeneration !== p.generation || d.intentGen !== p.intentGen ||
+        !r || r.state !== 'EXECUTING' || r.kind !== 'grid' || r.target !== 'grid' ||
+        r.grantId !== d.id || r.value !== p.value || r.gen !== p.generation || r.ig !== p.intentGen)
+      return { allowed: false, reason: 'not_live' };
+    if (this.intentGen() !== p.intentGen) { this.dispatchGrant = null; return { allowed: false, reason: 'instruction_changed' }; }
+    const age = this.mono() - d.issuedAt;
+    if (!Number.isSafeInteger(age) || age < 0 || age >= GRANT_MS) {
+      this.dispatchGrant = null; return { allowed: false, reason: 'grant_expired' };
+    }
+    // Consume BEFORE sending the response; lost response is never a retry permit.
+    this.dispatchGrant = null;
+    return { allowed: true };
   }
 
   _requestStep(type, p, deviceId, generation) {
@@ -347,6 +435,25 @@ class SharedLog {
     return null;
   }
 
+  /** Read-only evidence stamp for an advisory cost snapshot. Cache the
+   * bounded ledger scan by relevant collection revisions; unrelated reports,
+   * preferences and heartbeats do not invalidate it. */
+  financeLedgerStamp(){
+    if(this._guard())return null;
+    const key=[this.colRev.meter,this.colRev.meterSel,this.colRev.bill].join(':');
+    if(this.financeLedgerCache?.key===key)return this.financeLedgerCache.value;
+    const value=ledgerStamp(this.events,this.colRev);
+    this.financeLedgerCache={key,value};
+    return value;
+  }
+
+  /** Current confirmed revision of an actual bill, not an account attestation. */
+  latestBillEvidence(meter,date){
+    if(this._guard())return null;
+    const b=this.latestBills.get(meter+'|'+date);
+    return b?{...b}:null;
+  }
+
   /** Records after [since], at most one page, in order; the caller continues from `upTo` until `more` is false. */
   read(since = 0, types = null) {
     const g = this._guard(); if (g) return g;
@@ -363,7 +470,7 @@ class SharedLog {
     return { ok: true, rev: this.rev, upTo, more, colRev: { ...this.colRev }, events,
       openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === NEEDS_REVIEW).map(({ events: ev, ...c }) => c),
       openRequests: [...this.requests.values()].filter((r) => !TERMINAL.has(r.state)).map(({ events: ev, ...r }) => r),
-      floors: { ...this.floors }, telemetry: this.telemetry && this.telemetry.generation === this.generation() ? { ...this.telemetry, ageMs: Math.max(0, this.now() - this.telemetry.receivedAt) } : null };
+      floors: { ...this.floors }, telemetry: this.currentTelemetry() };
   }
 
   /** The master's latest reading and the breaker's. In memory only: after a restart phones see "no data", never an old number as current. */
@@ -372,7 +479,11 @@ class SharedLog {
     if (!snapshot || typeof snapshot !== 'object' || !only(snapshot, ['atMs', 'status', 'breaker', 'pvW', 'loadW', 'battV', 'battA', 'pausedForMs']) || !ms(snapshot.atMs)) return { ok: false, reason: 'invalid' };
     if (snapshot.pausedForMs !== undefined && !nat(snapshot.pausedForMs, 3_900_000)) return { ok: false, reason: 'invalid' };
     for (const k of ['pvW', 'loadW', 'battV', 'battA']) if (snapshot[k] !== undefined && !(typeof snapshot[k] === 'number' && Number.isFinite(snapshot[k]) && Math.abs(snapshot[k]) < 100_000)) return { ok: false, reason: 'invalid' };
-    for (const k of ['status', 'breaker']) if (snapshot[k] !== undefined && !flat(snapshot[k], 60, 6000)) return { ok: false, reason: 'invalid' };
+    if (snapshot.status !== undefined && !validStatus(snapshot.status)) return { ok: false, reason: 'invalid' };
+    if (snapshot.breaker !== undefined && !validBreaker(snapshot.breaker)) return { ok: false, reason: 'invalid' };
+    const stamp=this.mono();
+    if(!Number.isSafeInteger(stamp) || stamp<0)return {ok:false,reason:'invalid_clock'};
+    this.telemetryMono=stamp;
     this.telemetry = { ...snapshot, by: deviceId, receivedAt: this.now(), generation };
     if (snapshot.pausedForMs !== undefined) this.pausedUntil = Math.max(this.pausedUntil, this.now() + snapshot.pausedForMs);   // the vendor's cooldown follows the installation, not the phone
     return { ok: true };
@@ -386,7 +497,18 @@ class SharedLog {
   }
 
   /** True while a master has sent telemetry recently: the host must not also poll the vendor. */
-  masterIsCollecting(maxAgeMs = 5 * 60_000) { return !!this.telemetry && this.now() - this.telemetry.receivedAt <= maxAgeMs && this.telemetry.generation === this.generation(); }
+  currentTelemetry(){
+    const t=this.telemetry;
+    if(!t || this.telemetryMono===null || t.generation!==this.generation() ||
+        !this.isController(t.by,t.generation))return null;
+    const ageMs=this.mono()-this.telemetryMono;
+    if(!Number.isSafeInteger(ageMs) || ageMs<0)return null;
+    return {...t,ageMs};
+  }
+  masterIsCollecting(maxAgeMs=5*60_000){
+    const t=this.currentTelemetry();
+    return !!t && t.ageMs<maxAgeMs && Math.abs(t.atMs-t.receivedAt)<=120_000;
+  }
 
   /**
    * Checkpoint and retention. Keeps every event that still matters (active-period meter history, latest upserts, open
@@ -439,8 +561,8 @@ class SharedLog {
     }
     // Rebuild derived state from what was kept.
     const keepRevs = new Set(keep.map((e) => e.rev));
-    this.events = keep; this.floors = floors; this.compactions++;
-    this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map();
+    this.events = keep; this.floors = floors; this.compactions++; this.financeLedgerCache=null;
+    this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map(); this.latestBills=new Map();
     this.opTail = opTail; for (const [o, r] of opTail) this.ops.set(o, { fp: null, result: { ok: true, rev: r } });
     const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();
     const rev = this.rev, colRev = { ...this.colRev };

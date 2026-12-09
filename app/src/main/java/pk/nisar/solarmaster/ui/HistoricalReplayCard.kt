@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.ui.quality.EvidenceDisclosure
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.HistoricalReplayRepository
 import pk.nisar.solarmaster.data.ProductAnalysis
@@ -51,38 +52,44 @@ internal fun HistoricalReplayCard() {
             if (run > 0 && !loading) Text("No usable saved history or analysis unavailable.", color = C.dim, fontSize = T.cap)
             return@GCard
         }
-        Text("${r.from} – ${r.through}", color = C.dim, fontSize = T.cap)
-        RowItem("Recorded inverter coverage", "${r.coveragePct.f1()}%",
-            "${r.pairedMinutes} / ${r.expectedMinutes} paired PV and load minutes")
-        if (r.observedChecks == 0) {
-            Text("Not enough measured data to exercise the policy.", color = C.warn, fontSize = T.cap)
-            return@GCard
+        HistoricalReplayEvidence(r,expanded){expanded=!expanded}
+    }
+}
+
+/** Render only the already-produced advisory replay; the host retains its
+ * original authority check, refresh and lifecycle. */
+@Composable
+internal fun HistoricalReplayEvidence(r:HistoricalReplayReport,expanded:Boolean,onToggle:()->Unit) {
+    Text("${r.from} – ${r.through}", color = C.dim, fontSize = T.cap)
+    RowItem("Recorded inverter coverage", "${r.coveragePct.f1()}%",
+        "${r.pairedMinutes} / ${r.expectedMinutes} paired PV and load minutes")
+    if (r.observedChecks == 0) {
+        Text("Not enough measured data to exercise the policy.", color = C.warn, fontSize = T.cap)
+        return
+    }
+    RowItem("Stable-solar candidate checks", r.stableSolarChecks.toString())
+    RowItem("Sustained-deficit checks", r.sustainedDeficitChecks.toString())
+    RowItem("Evidence-only policy holds", r.evidenceHolds.toString(),
+        "Historical breaker, pump, reserve and meter allowance are not established.")
+    EvidenceDisclosure(expanded,"Explore hypothetical exercise","Hide hypothetical exercise",onToggle)
+    if (expanded) {
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+        Text("Hypothetical requests — not actual switching", color = C.warn, fontWeight = FontWeight.SemiBold)
+        Text("Assumptions: each uninterrupted segment starts grid ON; healthy breaker, known clear pump, fixed ${r.assumedReservePct.f0()}% reserve, ${r.requiredReservePct.f0()}% policy reserve requirement, and sufficient meter allowance. Historical fault, manual intent, dynamic reserve and forecast inputs are not reconstructed.", color = C.dim, fontSize = T.cap)
+        RowItem("Simulated OFF requests", r.scenarioOff.toString())
+        RowItem("Simulated ON requests", r.scenarioOn.toString())
+        RowItem("Independent observed segments", r.scenarioSegments.toString())
+        RowItem("Measured battery discharge minutes", r.dischargeMinutes.toString())
+        RowItem("Largest missing run", "${r.largestMissingRun} min")
+        RowItem("Two-minute checks with evidence", "${r.observedChecks} / ${r.expectedChecks}")
+        val formatter=remember { DateTimeFormatter.ofPattern("d MMM HH:mm") }
+        r.recentScenarioRequests.asReversed().forEach { event ->
+            val at = Instant.ofEpochSecond(event.minute * 60L).atZone(MeterAccounting.zone)
+                .format(formatter)
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            RowItem("${if (event.action == Action.REQUEST_OFF) "Would request OFF" else "Would request ON"} · $at",
+                "${event.solarW.f0()} W solar", "${event.loadW.f0()} W inverter load · ${Reasons.explain(event.reason)}")
         }
-        RowItem("Stable-solar candidate checks", r.stableSolarChecks.toString())
-        RowItem("Sustained-deficit checks", r.sustainedDeficitChecks.toString())
-        RowItem("Evidence-only policy holds", r.evidenceHolds.toString(),
-            "Historical breaker, pump, reserve and meter allowance are not established.")
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Hide hypothetical exercise" else "Explore hypothetical exercise")
-        }
-        if (expanded) {
-            HorizontalDivider(Modifier.padding(vertical = 6.dp))
-            Text("Hypothetical requests — not actual switching", color = C.warn, fontWeight = FontWeight.SemiBold)
-            Text("Assumptions: each uninterrupted segment starts grid ON; healthy breaker, known clear pump, fixed ${r.assumedReservePct.f0()}% reserve, ${r.requiredReservePct.f0()}% policy reserve requirement, and sufficient meter allowance. Historical fault, manual intent, dynamic reserve and forecast inputs are not reconstructed.", color = C.dim, fontSize = T.cap)
-            RowItem("Simulated OFF requests", r.scenarioOff.toString())
-            RowItem("Simulated ON requests", r.scenarioOn.toString())
-            RowItem("Independent observed segments", r.scenarioSegments.toString())
-            RowItem("Measured battery discharge minutes", r.dischargeMinutes.toString())
-            RowItem("Largest missing run", "${r.largestMissingRun} min")
-            RowItem("Two-minute checks with evidence", "${r.observedChecks} / ${r.expectedChecks}")
-            r.recentScenarioRequests.asReversed().forEach { event ->
-                val at = Instant.ofEpochSecond(event.minute * 60L).atZone(MeterAccounting.zone)
-                    .format(DateTimeFormatter.ofPattern("d MMM HH:mm"))
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                RowItem("${if (event.action == Action.REQUEST_OFF) "Would request OFF" else "Would request ON"} · $at",
-                    "${event.solarW.f0()} W solar", "${event.loadW.f0()} W inverter load · ${Reasons.explain(event.reason)}")
-            }
-            Text("Requests reuse the recorded measurements, not a model of how the house would respond after switching. No estimated savings, actual ON/OFF durations, or commissioning conclusions. Legacy records are not yet tied to a verified installation identity.", color = C.dim, fontSize = T.cap)
-        }
+        Text("Requests reuse the recorded measurements, not a model of how the house would respond after switching. No estimated savings, actual ON/OFF durations, or commissioning conclusions. Legacy records are not yet tied to a verified installation identity.", color = C.dim, fontSize = T.cap)
     }
 }

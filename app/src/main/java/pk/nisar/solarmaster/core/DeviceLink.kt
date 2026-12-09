@@ -23,7 +23,8 @@ data class AuthorityState(val controllerId: String?, val generation: Long, val s
                           val controllerHealthy: Boolean, val intentMode: String, val intentGen: Long, val intentBy: String?,
                           val you: String?, val youAreController: Boolean, val vendorWaitMs: Long = 0)
 /** Held in memory only; stored by the caller in encrypted storage. */
-class VendorCredentials(val inverterKey: String?, val tuyaId: String?, val tuyaKey: String?) { override fun toString() = "VendorCredentials(<hidden>)" }
+class VendorCredentials(val inverterKey: String?, val tuyaId: String?, val tuyaKey: String?, val generation:Long, val you:String) { override fun toString() = "VendorCredentials(<hidden>)" }
+data class WorkLease(val generation:Long,val you:String,val validMs:Long,val vendorWaitMs:Long)
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
 data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
@@ -98,11 +99,35 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
 
     /** Master only. The vendor credentials the host holds for this installation; null parts mean the host has none. Never log the result. */
     fun credentials(): LinkResult<VendorCredentials> = call("GET", "/api/device/vendor/credentials", null) { j ->
-        val t = j.optJSONObject("tuya")
-        VendorCredentials(j.text("inverterKey"), t?.optString("id")?.ifEmpty { null }, t?.optString("key")?.ifEmpty { null })
+        fun secret(o:JSONObject,k:String,min:Int,max:Int):String?{
+            if(o.isNull(k))return null
+            val v=o.get(k) as? String ?:error("Invalid credential field")
+            return v.also{require(it.length in min..max && it==it.trim() && it.none{c->c.isISOControl()})}
+        }
+        require(j.get("ok")==true && j.has("generation") && j.has("you") && j.has("inverterKey") && j.has("tuya"))
+        val gen=j.get("generation")
+        require(gen is Number && gen.toDouble()==gen.toLong().toDouble() && gen.toLong()>0)
+        val who=j.get("you") as? String ?:error("Invalid credential recipient")
+        require(who.matches(Regex("[A-Za-z0-9_-]{8,64}")))
+        val t=if(j.isNull("tuya"))null else j.getJSONObject("tuya")
+        val id=t?.let{secret(it,"id",9,128)}
+        val key=t?.let{secret(it,"key",16,16)}
+        require(t==null || (id!=null && key!=null))
+        VendorCredentials(secret(j,"inverterKey",9,1024),id,key,gen.toLong(),who)
     }
 
     fun heartbeat(generation: Long): LinkResult<Boolean> = call("POST", "/api/device/heartbeat", JSONObject().put("generation", generation)) { it.optBoolean("ok", false).takeIf { ok -> ok } }
+
+    /** Permission for short-lived local work; vendor wait is separately enforced.
+     * The caller measures expiry from BEFORE the request, not receipt. */
+    fun workLease(generation:Long):LinkResult<WorkLease> =
+        call("POST","/api/device/work-lease",JSONObject().put("generation",generation)){j->
+            if(!j.getBoolean("ok"))null else WorkLease(j.getLong("generation"),j.getString("you"),
+                j.getLong("validMs"),j.getLong("vendorWaitMs")).takeIf{
+                it.generation==generation && it.you.isNotBlank() &&
+                    it.validMs in 1..WorkPermission.MAX_LEASE_MS && it.vendorWaitMs in 0..3_900_000L
+            }
+        }
 
     /** True only when the server says an automatic action is allowed right now. The reason is kept when it is not. */
     fun authorize(controllerGeneration: Long, intentGen: Long): LinkResult<Boolean> =
@@ -132,7 +157,64 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST", "/api/device/shared/event", b, parseAlways = true) { j -> if (j.optBoolean("ok", false)) j else null }
     }
 
+    /** Single-use last server dispatch fence. No retry when the reply is lost. */
+    fun consumeDispatch(grant:ExecutionGrant,value:String):LinkResult<Boolean> =
+        call("POST","/api/device/shared/dispatch",JSONObject().put("requestId",grant.requestId)
+            .put("grantId",grant.id).put("generation",grant.controllerGeneration)
+            .put("intentGen",grant.intentGen).put("value",value)){
+            it.getBoolean("allowed").takeIf{ok->ok}
+        }
+
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
+    /** Bounded private minute history, independent of the shared event cursor. */
+    /** Read explicit owner-reviewed billing evidence. No tariff arithmetic or
+     * meter change is performed by this transport. */
+    fun billingEvidence(expectedStream:String?=null):LinkResult<BillingRegistryView>{
+        if(expectedStream!=null && !BillingEvidenceCodec.validEpoch(expectedStream))return LinkResult(null,400,"invalid")
+        return call("GET","/api/device/finance/evidence",null){BillingEvidenceCodec.read(it,expectedStream)}
+    }
+    fun confirmBillingEvidence(streamId:String,generation:Long,expectedRev:Long,opId:String,change:BillingChange):LinkResult<BillingWriteAck>{
+        val body=runCatching{BillingEvidenceCodec.request(streamId,generation,expectedRev,opId,change)}.getOrNull()
+            ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/finance/evidence",body){BillingEvidenceCodec.ack(it,expectedRev)}
+    }
+
+    /** Read-only financial snapshot; enrolled viewers do not compute tariffs. */
+    internal fun financeProjection():LinkResult<SharedFinanceRead> =
+        call("GET","/api/device/finance/projection",null){SharedFinanceCodec.read(it)}
+    internal fun financeFence():LinkResult<FinanceFenceRead> =
+        call("GET","/api/device/finance/projection/fence",null){SharedFinanceCodec.fenceRead(it)}
+    internal fun publishFinanceProjection(generation:Long,issuedAt:Long,fence:FinanceFence?,
+        projection:SharedFinanceProjection?):LinkResult<FinancePublishAck>{
+        val request=runCatching{SharedFinanceCodec.request(generation,issuedAt,fence,projection)}
+            .getOrNull() ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/finance/projection",request){SharedFinanceCodec.ack(it)}
+    }
+
+    fun solarOutlook():LinkResult<SharedSolarRead> =
+        call("GET","/api/device/product/solar",null){SharedSolarCodec.read(it)}
+    fun publishSolarOutlook(generation:Long,issuedAt:Long,outlook:SharedSolarOutlook?):LinkResult<Boolean>{
+        val body=runCatching{
+            require(generation>0 && issuedAt>0 && (outlook==null || outlook.issuedAt==issuedAt))
+            JSONObject().put("generation",generation).put("issuedAt",issuedAt)
+                .put("outlook",outlook?.let(SharedSolarCodec::encode) ?:JSONObject.NULL)
+        }.getOrNull() ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/product/solar",body){(it.get("ok")==true).takeIf{ok->ok}}
+    }
+
+    fun minuteHistory(streamId:String?,after:Long=0,limit:Int=SharedMinuteCodec.MAX_PAGE):LinkResult<SharedMinutePage>{
+        if(after<0 || limit !in 1..SharedMinuteCodec.MAX_PAGE ||
+            (streamId==null && after!=0L) || (streamId!=null && !SharedMinuteCodec.streamValid(streamId)))
+            return LinkResult(null,400,"invalid")
+        val path="/api/device/history?after=$after&limit=$limit"+(streamId?.let{"&streamId=$it"}?:"")
+        return call("GET",path,null){SharedMinuteCodec.page(it,streamId,after,limit)}
+    }
+    fun appendMinutes(streamId:String,generation:Long,rows:List<SharedMinuteSample>):LinkResult<SharedMinuteAck>{
+        val body=runCatching{SharedMinuteCodec.batch(streamId,generation,rows)}.getOrNull()
+            ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/history/batch",body){SharedMinuteCodec.ack(it,streamId,rows.size)}
+    }
+
     fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =
         call("GET", "/api/device/shared/state?since=$since" + (types?.let { "&types=" + it.joinToString(",") } ?: ""), null) { SharedParse.page(it) }
 

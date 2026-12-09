@@ -14,7 +14,7 @@ adb shell am instrument -w -e notClass $CLS $RUNNER > run-main.txt
 cat run-main.txt; cat run-main.txt >> instrumentation.txt
 grep -Eq '^OK \([1-9][0-9]* tests?\)' run-main.txt || FAIL=1
 
-for M in $(grep -oE 'fun [A-Za-z0-9_]+\(\)' app/src/androidTest/java/pk/nisar/solarmaster/RoomSyncIntegrationTest.kt | sed -E 's/fun ([A-Za-z0-9_]+)\(\)/\1/' | grep -vE '^(setUp|tearDown|masterAndSecond|seedMaster|ownerCode|t)$'); do
+for M in $(grep -oE '@Test[[:space:]]+fun[[:space:]]+[A-Za-z0-9_]+\(\)' app/src/androidTest/java/pk/nisar/solarmaster/RoomSyncIntegrationTest.kt | sed -E 's/.*fun[[:space:]]+([A-Za-z0-9_]+)\(\)/\1/'); do
   SRV=$(mktemp -d); mkfifo "$SRV/stdin"
   nohup node server/test/harness.js "$SRV" 8787 < "$SRV/stdin" > "$SRV/out.txt" 2>&1 &
   SERVER_PID=$!
@@ -25,7 +25,7 @@ for M in $(grep -oE 'fun [A-Za-z0-9_]+\(\)' app/src/androidTest/java/pk/nisar/so
   echo "== $M ==" | tee -a instrumentation.txt
   adb shell am instrument -w -e serverPort 8787 -e class "$CLS#$M" $RUNNER > run-one.txt
   cat run-one.txt; cat run-one.txt >> instrumentation.txt
-  grep -Eq '^OK \([1-9][0-9]* tests?\)' run-one.txt || FAIL=1
+  grep -Eq '^OK \(1 tests?\)' run-one.txt || FAIL=1
   kill $SERVER_PID $HOLD_PID 2>/dev/null; wait $SERVER_PID 2>/dev/null
 done
 

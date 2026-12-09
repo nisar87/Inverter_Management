@@ -23,8 +23,7 @@ data class Status(
     val observedLoadW: Double? = null,
     val observedTempsC: List<Double> = emptyList(),
     val observedAcW: Double? = null,
-    /** Null means these optional raw alert fields were not independently validated
-     * (legacy/shared snapshots). Separate from automation-required missing fields. */
+    /** Optional raw diagnostics without validated evidence. Null = legacy/unknown metadata. */
     val alertMissing: List<String>? = null
 ) {
     /** The WiFi module has not reported for 5 minutes or more: everything shown is old. */

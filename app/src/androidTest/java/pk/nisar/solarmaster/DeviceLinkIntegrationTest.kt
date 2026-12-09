@@ -26,11 +26,13 @@ class DeviceLinkIntegrationTest {
             if (deviceToken != "tok" && deviceToken != "tok2") return HttpReply(401, """{"reason":"bad_token"}""")
             return when (path) {
                 "/api/device/status" -> {
-                    val reply = HttpReply(200, """{"controllerId":${controller?.let { "\"$it\"" } ?: "null"},"generation":$generation,"state":"ok","heartbeatAgeMs":null,
+                    val reply = HttpReply(200, """{"controllerId":${controller?.let { "\"$it\"" } ?: "null"},"generation":$generation,"state":"active","heartbeatAgeMs":null,
                         "controllerHealthy":true,"intent":{"mode":"$intentMode","gen":$intentGen,"by":null},"you":"phone-test","youAreController":${controller == "phone-test"}}""")
                     duringStatus?.invoke(); reply
                 }
                 "/api/device/heartbeat" -> HttpReply(200, """{"ok":true}""")
+                "/api/device/work-lease" -> if(controller=="phone-test")HttpReply(200,
+                    """{"ok":true,"generation":$generation,"you":"phone-test","validMs":15000,"vendorWaitMs":0}""") else HttpReply(409,"{}")
                 "/api/device/authorize" -> HttpReply(200, """{"allowed":$authorizeOk}""")
                 "/api/device/intent" -> {
                     val j = org.json.JSONObject(jsonBody!!); val op = j.getString("opId")

@@ -10,6 +10,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.ui.quality.EvidenceDisclosure
+import pk.nisar.solarmaster.ui.quality.MeasuredEnergyTrend
 import pk.nisar.solarmaster.data.HistoricalPerformanceRepository
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.ProductAnalysis
@@ -32,9 +34,10 @@ internal fun ForecastAccuracyCard(summary: ForecastAccuracySummary?) {
             Text("${tomorrow.maeLowKwh.f1()}–${tomorrow.maeHighKwh.f1()} kWh",color=C.solar,fontSize=26.sp,fontWeight=FontWeight.Bold)
             Text("Average absolute next-day error · ${tomorrow.count} comparisons",color=C.dim,fontSize=T.cap)
         }
-        TextButton(onClick={ details=!details }) { Text(if(details) "Hide accuracy details" else "Accuracy details") }
+        EvidenceDisclosure(details,"Accuracy details","Hide accuracy details"){details=!details}
         if(details) {
-            RowItem("Saved forecast records","${summary?.issued ?: 0}")
+            RowItem("Saved forecast records","${summary.issued}")
+            RowItem("Ended forecast records",summary.eligibleEnded.toString())
             RowItem("Awaiting adequate measurements","${summary?.excludedForCoverage ?: 0} ended records")
             summary?.scores?.forEach { s ->
                 if(s.count>=5) {
@@ -76,29 +79,37 @@ internal fun HistoricalPerformanceCard() {
         val s=summary.takeIf { eligible }
         if(loading) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
         if(s==null) Text(if(loading) "Analyzing saved minute data…" else "No local analysis available. Linked secondary phones will receive the master's shared results after synchronization integration.",color=C.dim,fontSize=T.cap)
-        else {
-            Text("${s.from} – ${s.through}",color=C.dim,fontSize=T.cap)
-            ObservedEnergy("Solar generated",s.solar)
-            ObservedEnergy("Inverter-output demand",s.output)
-            ObservedEnergy("Battery charged (DC)",s.batteryCharge)
-            ObservedEnergy("Battery discharged (DC)",s.batteryDischarge)
-            Text("These are separate energy flows, not amounts to add together. Grid import and external appliances are not inferred from inverter demand.",color=C.dim,fontSize=T.cap)
-            TextButton(onClick={expanded=!expanded}) { Text(if(expanded) "Hide measured details" else "Measured details") }
-            if(expanded) {
-                RowItem("Highest observed solar",s.peakSolarW?.let{"${it.f0()} W"} ?: "Unknown")
-                RowItem("Highest observed demand",s.peakOutputW?.let{"${it.f0()} W"} ?: "Unknown")
-                RowItem("Lowest observed battery voltage",s.minBatteryV?.let{"${it.f1()} V"} ?: "Unknown")
-                s.days.asReversed().filter { it.solar.kwh!=null || it.output.kwh!=null || it.batteryCharge.kwh!=null }.forEach { d ->
-                    HorizontalDivider(Modifier.padding(vertical=5.dp))
-                    Text(d.date.toString(),fontWeight=FontWeight.SemiBold,color=C.text)
-                    ObservedEnergy("Solar",d.solar)
-                    ObservedEnergy("Inverter demand",d.output)
-                }
-            }
-            Text("Only observed adjacent intervals are integrated. Missing periods are not counted as zero. Saved legacy telemetry is not yet installation-bound.",color=C.dim,fontSize=T.cap)
-        }
+        else MeasuredHistoryEvidence(s,expanded){expanded=!expanded}
         OutlinedButton(onClick={refresh++},enabled=!loading && eligible) { Text("Refresh measured history") }
     }
+}
+
+/** Pure presentation of the existing qualified summary. No analysis, history
+ * refresh or authority decisions are made here. */
+@Composable
+internal fun MeasuredHistoryEvidence(s:PerformanceSummary,expanded:Boolean,onToggle:()->Unit) {
+    Text("${s.from} – ${s.through}",color=C.dim,fontSize=T.cap)
+    ObservedEnergy("Solar generated",s.solar)
+    ObservedEnergy("Inverter-output demand",s.output)
+    ObservedEnergy("Battery charged (DC)",s.batteryCharge)
+    ObservedEnergy("Battery discharged (DC)",s.batteryDischarge)
+    Text("These are separate energy flows, not amounts to add together. Grid import and external appliances are not inferred from inverter demand.",color=C.dim,fontSize=T.cap)
+    EvidenceDisclosure(expanded,"Measured details","Hide measured details",onToggle)
+    if(expanded) {
+        MeasuredEnergyTrend(s)
+        RowItem("Highest observed solar",s.peakSolarW?.let{"${it.f0()} W"} ?: "Unknown")
+        RowItem("Highest observed demand",s.peakOutputW?.let{"${it.f0()} W"} ?: "Unknown")
+        RowItem("Lowest observed battery voltage",s.minBatteryV?.let{"${it.f1()} V"} ?: "Unknown")
+        s.days.asReversed().filter { it.solar.kwh!=null || it.output.kwh!=null || it.batteryCharge.kwh!=null }.forEach { d ->
+            key(d.date) {
+                HorizontalDivider(Modifier.padding(vertical=5.dp))
+                Text(d.date.toString(),fontWeight=FontWeight.SemiBold,color=C.text)
+                ObservedEnergy("Solar",d.solar)
+                ObservedEnergy("Inverter demand",d.output)
+            }
+        }
+    }
+    Text("Only observed adjacent intervals are integrated. Missing periods are not counted as zero. Saved legacy telemetry is not yet installation-bound.",color=C.dim,fontSize=T.cap)
 }
 
 @Composable

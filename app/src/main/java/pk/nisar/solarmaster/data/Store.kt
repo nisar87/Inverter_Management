@@ -30,6 +30,7 @@ object Store {
         openSecureStorage(app)
         loadDays()
         pk.nisar.solarmaster.data.db.History.init(app)
+        pk.nisar.solarmaster.data.db.SharedMinuteStorage.init(app)
         pk.nisar.solarmaster.data.db.History.save(days.values.toList())
     }
 
@@ -77,6 +78,24 @@ object Store {
         }
     }
 
+    // Private finance proof lives only in encrypted preferences. No fallback,
+    // raw account identifiers, shared preferences export, or automatic migration.
+    @Synchronized internal fun billingProof(meter:Int):String?{
+        require(meter in 0..1)
+        return sec?.getString("billing_private_proof_v1_$meter",null)
+    }
+    @Synchronized internal fun writeBillingProof(meter:Int,value:String,expectedLoad:String,expectedScope:String):Boolean{
+        require(meter in 0..1 && value.length<=2048)
+        val s=sec ?:return false
+        if(loadGeneration()!=expectedLoad || DeviceLinkRepository.billingProofScope()!=expectedScope)return false
+        return s.edit().putString("billing_private_proof_v1_$meter",value).commit()
+    }
+    @Synchronized internal fun clearBillingProof(meter:Int):Boolean{
+        require(meter in 0..1)
+        val s=sec ?:return false
+        return s.edit().remove("billing_private_proof_v1_$meter").commit()
+    }
+
     // ---- secrets
     var apiKey: String
         get() = sec?.getString("api_key", "") ?: ""
@@ -93,12 +112,100 @@ object Store {
         get() = sec?.getString("tuya_id", "") ?: ""
         set(v) { setLoadCredential("tuya_id", v.trim()) }
     /** Opaque local configuration generation. Credentials and generation change together. */
+    private const val INVERTER_OWNER="inverter_credential_owner"
+    private const val TUYA_OWNER="tuya_credential_owner"
+    /** Only markers written by the new atomic server provisioning path authorize
+     * removing a key. Legacy mixed ownership is deliberately left untouched. */
+    private fun managed(s:SharedPreferences,key:String)=s.getString(key,"")?.startsWith("server-v1:")==true
+    private fun scopeMatches(s:SharedPreferences,key:String,scope:String)=s.getString(key,"")=="server-v1:"+scope
     @Synchronized private fun setLoadCredential(key: String, value: String) {
         val sec = checkNotNull(sec)
-        if (sec.getString(key, "") == value) return
-        sec.edit().putString(key, value)
-            .putString("load_generation", java.util.UUID.randomUUID().toString()).apply()
+        val owner=if(key=="api_key")INVERTER_OWNER else TUYA_OWNER
+        val wasManaged=managed(sec,owner)
+        if(sec.getString(key,"")==value && !wasManaged)return
+        val e=sec.edit().putString(key,value).remove(owner)
+        // A manually replaced half of a provisioned breaker pair must never
+        // silently adopt its other half as an owner-entered secret.
+        if(wasManaged && key=="tuya_id")e.remove("tuya_key")
+        if(wasManaged && key=="tuya_key")e.remove("tuya_id")
+        check(e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())
         bump()
+    }
+
+    /** No remote secret may overwrite a locally entered key or complete a
+     * partial local Tuya pair. Existing legacy keys are not assumed removable. */
+    @Synchronized internal fun needsVendorCredentials(scope:String):Boolean{
+        val s=sec ?:return false
+        val inverter=s.getString("api_key","").orEmpty()
+        val id=s.getString("tuya_id","").orEmpty();val key=s.getString("tuya_key","").orEmpty()
+        return inverter.isEmpty() || (managed(s,INVERTER_OWNER) && !scopeMatches(s,INVERTER_OWNER,scope)) ||
+            (id.isEmpty() && key.isEmpty()) || (managed(s,TUYA_OWNER) && !scopeMatches(s,TUYA_OWNER,scope))
+    }
+
+    /** Credentials, their separate provenance and configuration generation are
+     * one encrypted transaction. Token and local edits are checked inside the
+     * same monitor as the mutation, not only before the network request. */
+    @Synchronized internal fun applyVendorCredentials(c:pk.nisar.solarmaster.core.VendorCredentials,
+        scope:String,expectedToken:String,expectedOrigin:String,expectedLoadGeneration:String):Boolean{
+        val s=sec ?:return false
+        if(s.getString("device_token","")!=expectedToken ||
+            this.s("device_token_origin","")!=expectedOrigin || this.s("server_url","")!=expectedOrigin ||
+            s.getString("load_generation","")!=expectedLoadGeneration)return false
+        val e=s.edit();var changed=false
+        val inverter=s.getString("api_key","").orEmpty()
+        if((inverter.isEmpty() || managed(s,INVERTER_OWNER)) && c.inverterKey!=null){
+            if(inverter!=c.inverterKey || !scopeMatches(s,INVERTER_OWNER,scope)){
+                e.putString("api_key",c.inverterKey).putString(INVERTER_OWNER,"server-v1:"+scope);changed=true
+            }
+        }
+        if(c.inverterKey==null && managed(s,INVERTER_OWNER)){
+            e.remove("api_key").remove(INVERTER_OWNER);changed=true
+        }
+        val id=s.getString("tuya_id","").orEmpty();val key=s.getString("tuya_key","").orEmpty()
+        if(((id.isEmpty() && key.isEmpty()) || managed(s,TUYA_OWNER)) && c.tuyaId!=null && c.tuyaKey!=null){
+            if(id!=c.tuyaId || key!=c.tuyaKey || !scopeMatches(s,TUYA_OWNER,scope)){
+                e.putString("tuya_id",c.tuyaId).putString("tuya_key",c.tuyaKey)
+                    .putString(TUYA_OWNER,"server-v1:"+scope);changed=true
+            }
+        }
+        if(c.tuyaId==null && c.tuyaKey==null && managed(s,TUYA_OWNER)){
+            e.remove("tuya_id").remove("tuya_key").remove(TUYA_OWNER);changed=true
+        }
+        if(changed){
+            if(!e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())return false
+            bump()
+        }
+        return true
+    }
+
+    /** Never carry a proven server-supplied key into a different controller
+     * scope even when a credential refresh was refused or could not be applied. */
+    @Synchronized internal fun forgetStaleProvisionedCredentials(scope:String){
+        val s=sec ?:return
+        val e=s.edit();var changed=false
+        if(managed(s,INVERTER_OWNER) && !scopeMatches(s,INVERTER_OWNER,scope)){
+            e.remove("api_key").remove(INVERTER_OWNER);changed=true
+        }
+        if(managed(s,TUYA_OWNER) && !scopeMatches(s,TUYA_OWNER,scope)){
+            e.remove("tuya_id").remove("tuya_key").remove(TUYA_OWNER);changed=true
+        }
+        if(changed){
+            check(e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())
+            bump()
+        }
+    }
+
+    /** Remove only proven server-owned groups on confirmed role loss or a
+     * deliberate link change. Never erase ambiguous legacy/local values. */
+    @Synchronized internal fun forgetProvisionedCredentials(){
+        val s=sec ?:return
+        val e=s.edit();var changed=false
+        if(managed(s,INVERTER_OWNER)){e.remove("api_key").remove(INVERTER_OWNER);changed=true}
+        if(managed(s,TUYA_OWNER)){e.remove("tuya_id").remove("tuya_key").remove(TUYA_OWNER);changed=true}
+        if(changed){
+            check(e.putString("load_generation",java.util.UUID.randomUUID().toString()).commit())
+            bump()
+        }
     }
 
     @Synchronized fun loadGeneration(): String {
@@ -112,7 +219,7 @@ object Store {
     /** Credential this phone received when the owner enrolled it with the optional server. Encrypted, never backed up or logged. */
     var deviceToken: String
         get() = sec?.getString("device_token", "") ?: ""
-        set(v) { checkNotNull(sec).edit().putString("device_token", v.trim()).apply(); bump() }
+        @Synchronized set(v) { check(checkNotNull(sec).edit().putString("device_token",v.trim()).commit()); bump() }
 
     var pin: String
         get() = sec?.getString("pin", "") ?: ""
@@ -134,6 +241,23 @@ object Store {
     fun quiet(k: String, v: Int) { p.edit().putInt(k, v).apply() }
     fun quiet(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply() }
     fun quiet(k: String, v: String) { p.edit().putString(k, v).apply() }
+    /** Durable conservative review flags. Separate physical reconfirmation from
+     * historical allocation reconciliation. New conflicts invalidate older confirmations. */
+    @Synchronized fun markMeterSelectionConflict(now:Long=System.currentTimeMillis()){
+        val e=p.edit().putBoolean("meter_selection_review",true)
+            .putString("meter_selection_review_token",java.util.UUID.randomUUID().toString())
+            .putLong("meter_allocation_review_at",maxOf(1L,now,l("meter_allocation_review_at",0)))
+        check(e.commit()){"Meter review could not be persisted"}
+    }
+    @Synchronized fun confirmMeterSelectionReview(token:String,now:Long){
+        if(s("meter_selection_review_token","")!=token)return
+        check(p.edit().putBoolean("meter_selection_review",false)
+            .putLong("meter_allocation_review_at",maxOf(1L,now,l("meter_allocation_review_at",0))).commit())
+    }
+    @Synchronized fun finishMeterAllocationReview(token:String){
+        if(s("meter_selection_review_token","")!=token || b("meter_selection_review",false))return
+        check(p.edit().putLong("meter_allocation_review_at",0).commit())
+    }
 
     /**
      * One synchronous, atomic write: the received shared settings, the "last seen" markers and the sync cursor. Used so the cursor can

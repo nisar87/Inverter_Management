@@ -11,6 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.*
+import pk.nisar.solarmaster.ui.quality.EvidenceDisclosure
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -43,8 +46,10 @@ internal fun PeriodicHealthReportHistory(){
             if(reports==null)Text("Report storage or current authority unavailable.",color=C.dim,fontSize=T.cap)
             else if(reports.isEmpty())Text("Waiting for the next scheduled review of a completed period.",color=C.dim,fontSize=T.cap)
             else reports.forEach{report->
-                HorizontalDivider(Modifier.padding(vertical=8.dp))
-                SavedHealthReport(report)
+                key(report.window.key) {
+                    HorizontalDivider(Modifier.padding(vertical=12.dp))
+                    SavedHealthReport(report)
+                }
             }
         }
         Text("Reports retain the first issued evidence, including missing data. They are not a safety certification, bill estimate or control instruction.",color=C.dim,fontSize=T.cap)
@@ -57,7 +62,8 @@ internal fun SavedHealthReport(report:PeriodicHealthReport){
     val w=report.window
     val p=report.period
     Text(if(w.kind==HealthReportKind.WEEKLY)"Weekly review" else "Monthly review",
-        color=C.text,fontWeight=FontWeight.SemiBold)
+        color=C.text,fontSize=T.title,fontWeight=FontWeight.SemiBold,
+        modifier=Modifier.semantics { heading() })
     Text("${w.from} – ${w.through}",color=C.dim,fontSize=T.cap)
     fun reading(e:ReviewEnergy)=e.observedKwh?.let{"${it.f1()} kWh"} ?: "Unavailable"
     fun coverage(e:ReviewEnergy)="${e.coveragePct.f1()}% observed"+if(e.coveredMinutes==e.expectedMinutes)"" else " · subtotal"
@@ -72,11 +78,13 @@ internal fun SavedHealthReport(report:PeriodicHealthReport){
         },color=if(cue==ReportAttention.LIMITED_COMPARISONS)C.dim else C.warn,fontSize=T.cap)
     }
     if(report.attention.isEmpty())Text("No repeated deviation identified in available comparisons.",color=C.dim,fontSize=T.cap)
-    TextButton(onClick={details=!details}){Text(if(details)"Hide report evidence" else "Report evidence")}
+    EvidenceDisclosure(details,"Report evidence","Hide report evidence"){details=!details}
     if(details){
         val at=Instant.ofEpochMilli(report.issuedAt).atZone(MeterAccounting.zone)
             .format(DateTimeFormatter.ofPattern("d MMM yyyy HH:mm",Locale.ENGLISH))
         RowItem("Issued",at)
+        RowItem("Complete solar days","${p.solar.completeDays} / ${p.solar.expectedDays}")
+        RowItem("Complete demand days","${p.output.completeDays} / ${p.output.expectedDays}")
         RowItem("Battery DC charge",reading(p.charge),coverage(p.charge))
         RowItem("Battery DC discharge",reading(p.discharge),coverage(p.discharge))
         RowItem("Demand above reference","${report.demandHigher} / ${report.demandChecked}",

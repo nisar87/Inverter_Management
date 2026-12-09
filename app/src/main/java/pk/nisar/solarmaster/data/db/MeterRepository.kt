@@ -23,6 +23,8 @@ interface MeterJournalDao {
     @Query("SELECT * FROM meter_journal WHERE id > :after ORDER BY id LIMIT :limit") fun pendingAfter(after: Long, limit: Int): List<MeterJournalRow>
     @Query("SELECT * FROM meter_journal WHERE kind = :kind AND meter = :meter AND atMs = :at LIMIT 1") fun find(kind: String, meter: Int, at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs = :at ORDER BY id LIMIT 1") fun selectionAt(at: Long): MeterJournalRow?
+    @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND atMs = :at ORDER BY id") fun selectionsAt(at:Long):List<MeterJournalRow>
+    @Query("SELECT * FROM meter_journal WHERE kind = 'selection' AND periodStart = :portable ORDER BY id") fun selectionsByPortable(portable:String):List<MeterJournalRow>
     @Query("SELECT * FROM meter_journal WHERE id = :id") fun byId(id: Long): MeterJournalRow?
     /** Latest by TIME, not by arrival: a late record from another phone must never become "the latest" because it was inserted last. Ties are settled the same way on every phone. */
     @Query("SELECT * FROM meter_journal WHERE kind = :kind ORDER BY atMs DESC, meter DESC, id DESC LIMIT 1")
@@ -34,6 +36,12 @@ interface MeterJournalDao {
     fun before(kind: String, at: Long): MeterJournalRow?
     @Query("SELECT * FROM meter_journal WHERE kind = 'observation' AND atMs > :at ORDER BY atMs, id")
     fun after(at: Long): List<MeterJournalRow>
+    @Query("SELECT * FROM meter_journal WHERE kind='observation' AND atMs>:from AND atMs<=:to ORDER BY atMs,id LIMIT :limit")
+    fun boundedObservations(from:Long,to:Long,limit:Int):List<MeterJournalRow>
+    @Query("SELECT COUNT(DISTINCT periodStart) FROM meter_journal WHERE kind='source'")
+    fun sourceIdentities():Int
+    @Query("SELECT COUNT(*) FROM meter_journal WHERE kind='observation' AND atMs=:at")
+    fun observationsAt(at:Long):Int
 }
 
 data class MeterSnapshot(
@@ -48,7 +56,9 @@ data class MeterSnapshot(
     fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
     fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
         allowance(meter).remaining.takeIf {
-            MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
+            error == null && (!Store.ready || (!Store.b("meter_selection_review",false) &&
+                Store.l("meter_allocation_review_at",0)==0L)) &&
+                MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&
                 lastCounterAt != null && lastCounterAt >= selectedAt && active != null
         }
 }
@@ -56,6 +66,12 @@ data class MeterSnapshot(
 /** Database operations run on the IO dispatcher. No hardware writes. No inferred initial selection. */
 object MeterRepository {
     val state = MutableStateFlow(MeterSnapshot())
+    /** No database or repository monitor: safe after a Room import transaction. */
+    fun invalidateSelectionBudget(){
+        val s=state.value
+        state.value=s.copy(active=null,allowances=List(2){MeterAllowance(null,null,null)},
+            outlooks=listOf(null,null),error="Meter selection needs review. Confirm the physical meter and reconcile both baselines.")
+    }
     private fun db() = History.meterDatabase() ?: error("Meter database is not ready")
     private var dailyCache: Triple<LocalDate, Long, List<DailyUse>>? = null
     private const val DAILY_CACHE_MS = 30 * 60_000L
@@ -121,24 +137,146 @@ object MeterRepository {
             })
         } catch (e: Exception) { MeterSnapshot(error = "Meter history unavailable; no budget can be confirmed") }
         // Selections that arrived out of order from another phone stay flagged until the owner confirms the physical meter again.
-        val shown = if (Store.b("meter_selection_review", false) && snapshot.error == null) snapshot.copy(error = "Meter selections from two phones disagree. Confirm the physical meter before trusting any budget.") else snapshot
+        val physicalReview=Store.b("meter_selection_review",false)
+        val allocationReview=Store.l("meter_allocation_review_at",0)>0
+        val shown=if(physicalReview || allocationReview)snapshot.copy(
+            active=if(physicalReview)null else snapshot.active,
+            allowances=List(2){MeterAllowance(null,null,null)},outlooks=listOf(null,null),
+            error=if(physicalReview)"Meter selections disagree. Confirm the physical meter and refresh the breaker."
+                else "Meter allocation needs review. Reconcile both meters' calendar and billing baselines before trusting allowances.")
+            else snapshot
         state.value = shown
         return shown
     }
 
+    /** Initial private account association is only available while the owner
+     * is reviewing the currently confirmed physical slot and fresh counter.
+     * The local identity registry still has to prove the reviewed bill. */
+    internal data class ReviewSource(val fingerprint:String,val selectionId:String)
+    @Synchronized internal fun billingReviewSource(meter:Int,now:Long):ReviewSource?{
+        if(meter !in 0..1 || !pk.nisar.solarmaster.data.DeviceLinkRepository.member ||
+            !pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() ||
+            Store.b("meter_selection_review",false))return null
+        val id=Store.tuyaId
+        if(id.isBlank())return null
+        val load=Store.loadGeneration()
+        val fp=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(id.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+        return runCatching{
+            val database=db()
+            database.runInTransaction(Callable{
+                val dao=database.meterJournal()
+                val s=dao.latest("source") ?:return@Callable null
+                val selection=dao.latest("selection") ?:return@Callable null
+                val observation=dao.latest("observation") ?:return@Callable null
+                if(dao.sourceIdentities()!=1 || s.periodStart!=fp || selection.meter!=meter ||
+                    !SelectionIdentity.valid(selection.periodStart) || dao.selectionsAt(selection.atMs).size!=1 ||
+                    observation.meter!=meter || observation.generation!=selection.id ||
+                    observation.atMs<maxOf(selection.atMs,s.atMs) || dao.observationsAt(observation.atMs)!=1 ||
+                    !MeterAccounting.isRecent(observation.atMs,now))return@Callable null
+                ReviewSource(fp,selection.periodStart)
+            })?.takeIf{Store.loadGeneration()==load && Store.tuyaId==id &&
+                pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() && !Store.b("meter_selection_review",false)}
+        }.getOrNull()
+    }
+
+    /** Read-only actual ledger capture for PQ-FIN-01. No save, reconciliation,
+     * vendor request or physical operation. Linked viewers cannot calculate. */
+    @Synchronized internal fun billingCapture(a:LocalBillingAssociation,now:Long):BillingLedgerCapture?{
+        if(a.meter !in 0..1 || !pk.nisar.solarmaster.data.DeviceLinkRepository.member ||
+            !pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() ||
+            Store.b("meter_selection_review",false) || Store.l("meter_allocation_review_at",0)>0)return null
+        val load=Store.loadGeneration();val id=Store.tuyaId
+        if(id.isBlank() || load!=a.loadGeneration)return null
+        val fingerprint=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(id.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+        if(fingerprint!=a.counterFingerprint)return null
+        return try{
+            val database=db()
+            val captured=database.runInTransaction(Callable{
+                val dao=database.meterJournal()
+                val source=dao.latest("source") ?:return@Callable null
+                if(dao.sourceIdentities()!=1 || source.periodStart!=fingerprint || source.atMs>now)return@Callable null
+                val selected=dao.latest("selection") ?:return@Callable null
+                val observed=dao.latest("observation") ?:return@Callable null
+                if(selected.meter!=a.meter || !SelectionIdentity.valid(selected.periodStart) ||
+                    dao.selectionsAt(selected.atMs).size!=1 || dao.observationsAt(observed.atMs)!=1 ||
+                    observed.generation!=selected.id || observed.meter!=a.meter ||
+                    observed.atMs<selected.atMs || !MeterAccounting.isRecent(observed.atMs,now))return@Callable null
+                val actual=database.bills().newest(a.meter) ?:return@Callable null
+                val bill=anchor(dao.latestFor("bill",a.meter)) ?:return@Callable null
+                val plan=anchor(dao.latestFor("plan",a.meter)) ?:return@Callable null
+                val today=MeterAccounting.date(now)
+                val lower=maxOf(a.confirmedAt,source.atMs)
+                val from=maxOf(lower,minOf(bill.atMs,plan.atMs, MeterAccounting.startOf(today.minusDays(MeterOutlook.LOOKBACK_DAYS.toLong()))))
+                val rows=dao.boundedObservations(from,now,60_001)
+                if(rows.size>60_000)return@Callable null
+                val boundary=dao.before("observation",from)?.takeIf{it.atMs>=lower}
+                if(boundary!=null && dao.observationsAt(boundary.atMs)!=1)return@Callable null
+                val obs=(listOfNotNull(boundary)+rows).filter{it.atMs>=lower}
+                    .map{CounterObservation(it.atMs,it.value,it.meter,it.generation)}
+                if(obs.zipWithNext().any{(x,y)->y.atMs<=x.atMs})return@Callable null
+                val usage=MeterAccounting.allowance(a.meter,obs,plan,bill,now)
+                BillingLedgerCapture(a.meter,selected.meter,selected.periodStart,selected.atMs,observed.atMs,
+                    fingerprint,load,source.atMs,LocalDate.parse(actual.details.readingDate),actual.revision,actual.savedAt,
+                    bill,plan,usage,BillingInputPolicy.completeDays(obs,today,lower),now,false)
+            })
+            captured?.takeIf{Store.loadGeneration()==load && Store.tuyaId==id &&
+                pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() &&
+                !Store.b("meter_selection_review",false) && Store.l("meter_allocation_review_at",0)==0L}
+        }catch(_:Exception){null}
+    }
+
+    /** Reject a local selection, counter, bill or anchor mutation during the
+     * calculation. This is only a local recheck; the eventual publication
+     * must also compare the authoritative server evidence and expiry. */
+    @Synchronized internal fun billingCaptureStillCurrent(c:BillingLedgerCapture):Boolean{
+        if(!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() ||
+            Store.loadGeneration()!=c.loadGeneration || Store.b("meter_selection_review",false) ||
+            Store.l("meter_allocation_review_at",0)>0)return false
+        return runCatching{
+            val database=db()
+            database.runInTransaction(Callable{
+                val dao=database.meterJournal()
+                val selected=dao.latest("selection") ?:return@Callable false
+                val observed=dao.latest("observation") ?:return@Callable false
+                val source=dao.latest("source") ?:return@Callable false
+                val bill=database.bills().newest(c.meter) ?:return@Callable false
+                selected.meter==c.meter && selected.periodStart==c.selectionId && selected.atMs==c.selectedAt &&
+                    observed.generation==selected.id && observed.meter==c.meter && observed.atMs==c.observedAt &&
+                    dao.selectionsAt(selected.atMs).size==1 && dao.observationsAt(observed.atMs)==1 &&
+                    source.periodStart==c.counterFingerprint && source.atMs==c.sourceRecordedAt &&
+                    dao.sourceIdentities()==1 && bill.revision==c.billRevision && bill.savedAt==c.billSavedAt &&
+                    LocalDate.parse(bill.details.readingDate)==c.billReading &&
+                    anchor(dao.latestFor("bill",c.meter))==c.billingAnchor &&
+                    anchor(dao.latestFor("plan",c.meter))==c.calendarAnchor
+            }) && Store.loadGeneration()==c.loadGeneration && !Store.b("meter_selection_review",false) &&
+                Store.l("meter_allocation_review_at",0)==0L
+        }.getOrDefault(false)
+    }
+
     /** -1 denotes changeover in progress or an unknown physical selection. */
     @Synchronized fun select(meter: Int, now: Long = System.currentTimeMillis()) {
-        require(meter in -1..1)
-        Store.quiet("meter_selection_review", false)           // the owner has now confirmed the physical meter
-        val database = db()
-        database.runInTransaction(Runnable {
-            val dao = database.meterJournal()
-            val last = dao.latest("selection")
-            if (last?.meter != meter) {
-                require(last == null || now >= last.atMs) { "Device clock moved backwards" }
-                dao.insert(MeterJournalRow(atMs = now, kind = "selection", meter = meter, value = 0))
+        require(meter in -1..1 && now>0)
+        val review=Store.b("meter_selection_review",false)
+        val token=Store.s("meter_selection_review_token","")
+        val database=db()
+        var recorded=false
+        database.runInTransaction(Runnable{
+            val dao=database.meterJournal()
+            val last=dao.latest("selection")
+            if(last?.meter!=meter || review){
+                require(last==null || now>last.atMs){"Device clock moved backwards or selection has the same timestamp. Review the clock and try again."}
+                // Selection rows previously had an unused periodStart; reserve it
+                // for the portable identity, without changing Room schema.
+                dao.insert(MeterJournalRow(atMs=now,kind="selection",meter=meter,value=0,
+                    periodStart=SelectionIdentity.newId()))
+                recorded=true
             }
         })
+        // Clear physical review only after durable confirmation. Keep allocation
+        // review until both sets of anchors are confirmed. A concurrent conflict wins.
+        if(recorded && review && meter in 0..1)Store.confirmMeterSelectionReview(token,now)
         refresh(now)
     }
 
@@ -154,7 +292,7 @@ object MeterRepository {
             if (source == null) dao.insert(MeterJournalRow(atMs = sampledAt, kind = "source", meter = -1, value = 0, periodStart = fingerprint))
             val last = dao.latest("observation")
             if (last != null && sampledAt <= last.atMs) return@Runnable
-            val selection = dao.before("selection", sampledAt)
+            val selection = if(Store.b("meter_selection_review",false))null else dao.before("selection", sampledAt)
             dao.insert(MeterJournalRow(atMs = sampledAt, kind = "observation", meter = selection?.meter ?: -1,
                 value = raw, generation = selection?.id ?: 0))
         })
@@ -169,6 +307,8 @@ object MeterRepository {
     @Synchronized fun reconcile(meter: Int, billingUsed: Long, billingStart: LocalDate,
                                 calendarUsed: Long?, now: Long = System.currentTimeMillis(), expectedBillId: Long? = null) {
         require(meter in 0..1 && billingUsed in 0..10_000_000)
+        require(!Store.b("meter_selection_review",false)){"Confirm the physical meter first"}
+        val reviewToken=Store.s("meter_selection_review_token","")
         val today = MeterAccounting.date(now)
         val monthStart = today.withDayOfMonth(1)
         require(billingStart in today.minusDays(90)..today) { "Enter the actual bill reading date" }
@@ -199,6 +339,14 @@ object MeterRepository {
                     periodStart = monthStart.toString(), uncertainty = billingUsed))
             }
         })
+        val since=Store.l("meter_allocation_review_at",0)
+        if(since>0 && !Store.b("meter_selection_review",false)){
+            val dao=database.meterJournal()
+            val qualified=(0..1).all{m->listOf("bill","plan").all{k->
+                dao.latestFor(k,m)?.atMs?.let{it>=since && it<=now}==true
+            }}
+            if(qualified)Store.finishMeterAllocationReview(reviewToken)
+        }
         refresh(now)
     }
 }

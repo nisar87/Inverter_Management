@@ -21,6 +21,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -68,21 +70,36 @@ internal fun HomeEnergyCard(power:HomePower,onBattery:()->Unit={}) {
                 "Live energy will appear when the inverter reports. Meter and maintenance records remain separate.",
                 color=C.dim,fontSize=T.body)
         }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            EnergyNode("Solar",watts(power.solarW),Ic.Sun,C.solar,Modifier.weight(1f).fillMaxHeight())
-            EnergyNode("Inverter grid",watts(power.inverterGridW),Ic.GridOn,C.grid,Modifier.weight(1f).fillMaxHeight())
+        val batteryLabel=when{
+            power.batteryDcW==null->"Battery DC"
+            power.batteryDcW>5->"Battery charging"
+            power.batteryDcW< -5->"Battery discharging"
+            else->"Battery near idle"
         }
-        EnergyJunction(power)
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            val batteryLabel=when{
-                power.batteryDcW==null->"Battery DC"
-                power.batteryDcW>5->"Battery charging"
-                power.batteryDcW< -5->"Battery discharging"
-                else->"Battery near idle"
+        val batteryAction=if(power.quality==HomeReadingQuality.DEMO)null else onBattery
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            // Two columns retain their meaning only while each node has usable text width.
+            // At very large fonts switch to a static, full-width reading list, not a
+            // misleading diagram with connector lines pointing at rearranged nodes.
+            val listLayout=maxWidth.value / LocalDensity.current.fontScale.coerceAtLeast(1f) < 175f
+            Column(verticalArrangement=Arrangement.spacedBy(if(listLayout)8.dp else 0.dp)){
+                if(listLayout){
+                    EnergyNode("Solar",watts(power.solarW),Ic.Sun,C.solar,Modifier.fillMaxWidth())
+                    EnergyNode("Inverter grid",watts(power.inverterGridW),Ic.GridOn,C.grid,Modifier.fillMaxWidth())
+                    EnergyNode(batteryLabel,watts(power.batteryDcW),Ic.Battery,C.batt,Modifier.fillMaxWidth(),onClick=batteryAction)
+                    EnergyNode("Inverter output",watts(power.inverterLoadW),Ic.House,C.load,Modifier.fillMaxWidth())
+                }else{
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        EnergyNode("Solar",watts(power.solarW),Ic.Sun,C.solar,Modifier.weight(1f).fillMaxHeight())
+                        EnergyNode("Inverter grid",watts(power.inverterGridW),Ic.GridOn,C.grid,Modifier.weight(1f).fillMaxHeight())
+                    }
+                    EnergyJunction(power)
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        EnergyNode(batteryLabel,watts(power.batteryDcW),Ic.Battery,C.batt,Modifier.weight(1f).fillMaxHeight(),onClick=batteryAction)
+                        EnergyNode("Inverter output",watts(power.inverterLoadW),Ic.House,C.load,Modifier.weight(1f).fillMaxHeight())
+                    }
+                }
             }
-            EnergyNode(batteryLabel,watts(power.batteryDcW),Ic.Battery,C.batt,Modifier.weight(1f).fillMaxHeight(),
-                onClick=if(power.quality==HomeReadingQuality.DEMO)null else onBattery)
-            EnergyNode("Inverter output",watts(power.inverterLoadW),Ic.House,C.load,Modifier.weight(1f).fillMaxHeight())
         }
         Spacer(Modifier.height(8.dp))
         Text("Inverter grid draw ≠ whole-house grid use.",color=C.dim,fontSize=T.cap)
@@ -128,7 +145,11 @@ private fun EnergyJunction(power:HomePower){
             infiniteRepeatable(tween(1800,easing=LinearEasing)),label="home flow phase")
     }else remember{mutableStateOf(0.5f)}
     Box(Modifier.fillMaxWidth().height(86.dp).semantics{
-        contentDescription="Inverter energy flow. Colored moving paths represent available current power observations."
+        contentDescription=when{
+            animate->"Inverter energy flow. Moving paths represent available current power observations."
+            active->"Inverter energy flow. Static paths represent available current power observations."
+            else->"Inverter energy flow. No active power path is shown."
+        }
     }){
         Canvas(Modifier.matchParentSize()){
             val center=Offset(size.width/2,size.height/2)
@@ -234,7 +255,7 @@ internal fun HomeOutlookCard(now:Long,onForecast:()->Unit,onBattery:()->Unit){
 
 @Composable
 internal fun HomeMeterPanel(names:List<String>,active:Int?,remaining:List<Long?>,onMeters:()->Unit){
-    GCard(Modifier.fillMaxWidth().padding(bottom=8.dp),onClick=onMeters){
+    GCard(Modifier.fillMaxWidth().padding(bottom=8.dp).testTag("home-meter-panel"),onClick=onMeters){
         Row(verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("Meter allowances",color=C.text,fontSize=T.title,fontWeight=FontWeight.Bold)

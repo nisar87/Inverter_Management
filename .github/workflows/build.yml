@@ -37,7 +37,7 @@ jobs:
             exit 1
           fi
       - name: Server tests
-        run: cd server && node --test test/server.test.js test/ai.test.js test/authority.test.js test/shared.test.js test/lifecycle.test.js test/pairing.test.js
+        run: cd server && timeout --signal=TERM --kill-after=10s 300s node --test test/*.test.js
       - name: Unit tests
         shell: bash
         run: |
@@ -97,7 +97,7 @@ jobs:
           files: SolarMaster-*.apk
 
   android-device:
-    if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration'
+    if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -132,6 +132,3 @@ jobs:
             review/*.png
             review/*.txt
             instrumentation.txt
-            product-review/
-            run-main.txt
-            run-one.txt

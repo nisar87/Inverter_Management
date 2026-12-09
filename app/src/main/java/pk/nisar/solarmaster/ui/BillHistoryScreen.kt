@@ -26,6 +26,11 @@ import pk.nisar.solarmaster.data.BillScanException
 import pk.nisar.solarmaster.data.BillScanner
 import pk.nisar.solarmaster.data.LocalBillScan
 import pk.nisar.solarmaster.data.Store
+import pk.nisar.solarmaster.data.DeviceLinkRepository
+import pk.nisar.solarmaster.data.ProductAnalysis
+import pk.nisar.solarmaster.core.finance.*
+import pk.nisar.solarmaster.ui.quality.BillFinanceOverview
+import pk.nisar.solarmaster.ui.quality.financePkr
 import pk.nisar.solarmaster.data.db.*
 
 private data class ReviewedBillRoute(val key:BillIdentityKey,val association:Int?,val route:BillRoute)
@@ -45,14 +50,29 @@ fun BillHistoryScreen(meter: Int, back: ()->Unit) {
     Screen("$name bills","Confirmed readings and actual billed amounts",action={TextButton(onClick=back){Text("Back")}}) {
         Button(onClick={selected=null; editing=true},modifier=Modifier.fillMaxWidth()) { Text("Add or scan a bill") }
         val history=rows
+        val financeLink by DeviceLinkRepository.state.collectAsState()
+        val financeVersion by Store.version.collectAsState()
+        // Existing confirmed history flow only. Until the lead provides source-bound
+        // billing terms and shared finance snapshots, linked phones do not calculate.
+        val financeAllowed=ProductAnalysis.allowed() && BillIdentityRepository.standalone()
+        if(financeAllowed) {
+            val review=remember(meter,history,financeLink,financeVersion) {
+                history?.let { records -> BillFinancialHistory.review(meter,
+                    MeterAccounting.date(System.currentTimeMillis()),
+                    records.map { RecordedBill(it.meter,it.revision,it.details) }) }
+            }
+            val examples=remember { IescoReferenceExamples.examples() }
+            BillFinanceOverview(review,projection=null,reference=examples)
+        } else BillFinanceOverview(null,null,sharedPending=true)
         if(history==null) Text("Loading bill history…",color=C.dim)
         else if(history.isEmpty()) Text("No confirmed bills for $name.",color=C.dim)
         else history.forEach { bill ->
             val d=bill.details
             GCard(Modifier.fillMaxWidth().padding(bottom=8.dp)) {
-                Text(d.readingDate,color=C.text)
-                Text("${BillInput.display(d.units)} kWh · Rs ${BillInput.display(d.amount)}",color=C.text)
-                Text("${d.classification} · Revision ${bill.revision}",color=C.dim)
+                Text("Reading ${d.readingDate}",color=C.dim,fontSize=T.cap)
+                Text(financePkr(d.amount),color=C.text,fontSize=T.title,fontWeight=FontWeight.SemiBold)
+                Text("${BillInput.display(d.units)} kWh · actual billed energy",color=C.text,fontSize=T.body)
+                Text("${d.classification} · Revision ${bill.revision}",color=C.dim,fontSize=T.cap)
                 Text(when(bill.provenance) {
                     "confirmed_pdf_ocr" -> "Confirmed PDF scan"
                     "confirmed_image_ocr" -> "Confirmed photo scan"

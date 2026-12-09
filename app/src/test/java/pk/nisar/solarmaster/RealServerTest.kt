@@ -128,6 +128,67 @@ class RealServerTest {
     private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen, { gen() != null })
     private fun code() = owner("/api/authority/pair", JSONObject()).getString("code")
 
+    @Test fun billingEvidenceSurvivesRestartAndBillRevisionInvalidatesConfirmedPeriod(){
+        val (master,second,gen)=twoPhones()
+        val stream=master.link.minuteHistory(null).value!!.streamId
+        val account=BillingEvidenceCodec.newEpoch();val source=BillingEvidenceCodec.newEpoch()
+        val bind=BillingChange.Bind(0,account,source)
+        val initial=second.link.billingEvidence(stream).value!!
+        assertEquals(0L,initial.rev)
+        assertFalse(second.link.confirmBillingEvidence(stream,gen,0,"billing-bind-1",bind).ok)
+        assertTrue(master.link.confirmBillingEvidence(stream,gen,0,"billing-bind-1",bind).ok)
+        val now=System.currentTimeMillis()
+        val today=MeterAccounting.date(now);val previous=today.minusDays(10);val end=previous.plusDays(30)
+        fun bill(revision:Int,units:Long)=JSONObject().put("meter",0).put("revision",revision)
+            .put("readingDate",previous.toString()).put("savedAt",now).put("provenance","confirmed_entry")
+            .put("details",JSONObject().put("readingDate",previous.toString()).put("units",units).put("amount",10000))
+        val period=BillingChange.Period(0,account,source,java.time.YearMonth.from(end),previous,end,1,
+            null,null,BillingScenarioClass.PROTECTED,"synthetic-catalog")
+        assertFalse(master.link.confirmBillingEvidence(stream,gen,1,"billing-period-1",period).ok)
+        assertTrue(master.link.sharedEvent("bill.record",bill(1,100),"bill-fact-1",gen).ok)
+        assertTrue(master.link.confirmBillingEvidence(stream,gen,1,"billing-period-2",period).ok)
+        val read=second.link.billingEvidence(stream).value!!
+        assertEquals(period,read.meters[0].period!!.change);assertTrue(read.meters[0].period!!.usable)
+        restartServer()
+        assertEquals(read,second.link.billingEvidence(stream).value)
+        assertTrue(master.link.sharedEvent("bill.record",bill(2,0),"bill-fact-2",gen).ok)
+        assertFalse(second.link.billingEvidence(stream).value!!.meters[0].period!!.usable)
+        assertFalse(second.link.billingEvidence("f".repeat(32)).ok)
+    }
+
+    @Test fun viewerReadsMasterSolarReferenceAndTransferWithdrawsIt(){
+        val (master,second,gen)=twoPhones()
+        val now=System.currentTimeMillis()-1000
+        val outlook=SharedSolarOutlook(now,now-1000,WeatherPolicy.dates(MeterAccounting.date(now)).map{
+            SharedSolarDay(it,4.2,8.0,22.0,null,7.0,6.0,0)
+        })
+        assertFalse(second.link.publishSolarOutlook(gen,now,outlook).ok)
+        assertTrue(master.link.publishSolarOutlook(gen,now,outlook).ok)
+        assertEquals(outlook,second.link.solarOutlook().value!!.snapshot!!.outlook)
+        val nonce=master.link.beginTransfer(second.id).value!!
+        assertTrue(second.link.acceptTransfer(nonce).ok)
+        assertNull(second.link.solarOutlook().value!!.snapshot)
+        assertFalse(master.link.publishSolarOutlook(gen,now,outlook).ok)
+    }
+
+    @Test fun minuteHistorySurvivesServerRestartAndIsReadableWithoutVendorKeys(){
+        val (master,second,gen)=twoPhones()
+        val initial=second.link.minuteHistory(null).value!!
+        val minute=System.currentTimeMillis()/60_000L-3
+        val samples=listOf(SharedMinuteSample(minute,loadW=700.0,pvW=0.0),
+            SharedMinuteSample(minute+1,battV=24.0,chargeA=0.0))
+        assertFalse(second.link.appendMinutes(initial.streamId,gen,samples).ok)
+        assertEquals(2,master.link.appendMinutes(initial.streamId,gen,samples).value!!.accepted)
+        assertEquals(2,master.link.appendMinutes(initial.streamId,gen,samples).value!!.duplicates)
+        val first=second.link.minuteHistory(initial.streamId,0,1).value!!
+        assertTrue(first.more);assertEquals(samples[0],first.rows.single().sample)
+        restartServer()
+        val next=second.link.minuteHistory(initial.streamId,first.upTo,1).value!!
+        assertFalse(next.more);assertEquals(samples[1],next.rows.single().sample)
+        assertEquals(master.id,next.rows.single().by);assertEquals(gen,next.rows.single().generation)
+        assertFalse(second.link.minuteHistory("a".repeat(32),first.upTo).ok)
+    }
+
     @Test fun twoPhonesShareOneInstallationAndASecondaryNeedsNoKeys() {
         val master = pairPhone("phone-master-0001", "Master", code()) { null }
         val gen = master.link.status().value!!.generation
@@ -368,6 +429,55 @@ class RealServerTest {
         assertEquals(0, moved.sends); assertEquals("the actuator's own fence refused the write", 1, moved.fenceRefused)
         assertTrue("never reported as done: ${out2.single().result}", out2.single().result in setOf("ABANDONED", "REJECTED", "UNCONFIRMED"))
         assertNotEquals(rq, rq2)
+    }
+
+    @Test fun remoteInstructionChangeAfterReadBeforeDispatchRefusesTheFakeWrite(){
+        val (master,second,gen)=twoPhones()
+        val rq=GridRequests.submit(second.link,true).value!!
+        var changed=false
+        val breaker=FakeBreaker(closed=false,onRead={
+            if(!changed){
+                changed=true
+                val current=second.link.status().value!!
+                assertTrue(second.link.submitIntent("KEEP_OFF",current.intentGen,"late-intent-01").ok)
+            }
+        })
+        val out=RequestExecutor(master.link,breaker,{gen},{null}).process()
+        assertTrue(changed);assertEquals(0,breaker.sends);assertEquals(1,breaker.fenceRefused)
+        assertNotEquals("CONFIRMED",out.single().result)
+        assertTrue(second.link.sharedState(0).value!!.events.none{
+            it.type=="grid.switch" && it.payload.optString("requestId")==rq && it.payload.optString("result")=="CONFIRMED"
+        })
+    }
+
+    @Test fun realRemoteTransferAfterReadBeforeDispatchRefusesTheFakeWrite(){
+        val (master,second,gen)=twoPhones()
+        GridRequests.submit(second.link,true)
+        var moved=false
+        val breaker=FakeBreaker(closed=false,onRead={
+            if(!moved){
+                moved=true
+                val nonce=master.link.beginTransfer(second.id).value!!
+                assertTrue(second.link.acceptTransfer(nonce).ok)
+            }
+        })
+        // Deliberately keep the old local generation cached throughout.
+        val out=RequestExecutor(master.link,breaker,{gen},{null}).process()
+        assertTrue(moved);assertEquals(0,breaker.sends);assertEquals(1,breaker.fenceRefused)
+        assertNotEquals("CONFIRMED",out.single().result)
+        assertTrue(second.link.sharedState(0).value!!.requests.any{it.state=="UNCONFIRMED"})
+    }
+
+    @Test fun lastServerFenceIsSingleUseAndAViewerCannotConsumeIt(){
+        val (master,second,gen)=twoPhones()
+        val rq=GridRequests.submit(second.link,true).value!!
+        assertTrue(master.link.sharedEvent("request.authorize",JSONObject().put("requestId",rq),"auth-$rq",gen).ok)
+        val j=master.link.sharedEventRaw("request.execute",JSONObject().put("requestId",rq),"exec-$rq",gen).value!!.getJSONObject("grant")
+        val g=ExecutionGrant(j.getString("id"),rq,gen,j.getLong("intentGen"),j.getLong("validMs"))
+        assertFalse(second.link.consumeDispatch(g,"ON").ok)
+        assertFalse(master.link.consumeDispatch(g,"OFF").ok)
+        assertTrue(master.link.consumeDispatch(g,"ON").ok)
+        assertFalse(master.link.consumeDispatch(g,"ON").ok)
     }
 
     @Test fun theActuatorWritesNothingWhenItsOwnFenceCheckFails() {

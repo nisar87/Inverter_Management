@@ -9,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -42,11 +45,11 @@ class ProductPlanningUiTest {
     @Before fun isolate() { wasDemo=Demo.on;Demo.on=true }
     @After fun restore() { Demo.on=wasDemo }
 
-    private fun render(dark: Boolean,compact: Boolean=false,populated: Boolean=true,fresh: Boolean=true) {
+    private fun render(dark: Boolean,compact: Boolean=false,populated: Boolean=true,fresh: Boolean=true,scale:Float=if(compact)1.3f else 1f) {
         compose.setContent {
             SolarTheme(dark) {
                 val density=LocalDensity.current
-                CompositionLocalProvider(LocalDensity provides Density(density.density,if(compact) 1.3f else 1f),
+                CompositionLocalProvider(LocalDensity provides Density(density.density,scale),
                     LocalReduceMotion provides true) {
                     Surface(Modifier.fillMaxSize(),color=C.bg) {
                         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
@@ -65,10 +68,10 @@ class ProductPlanningUiTest {
         compose.waitForIdle()
     }
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, target:SemanticsNodeInteraction=compose.onRoot()) {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val dir=File(ctx.getExternalFilesDir(null),"product-review").apply { mkdirs() }
-        val image=compose.onRoot().captureToImage().asAndroidBitmap()
+        val image=target.captureToImage().asAndroidBitmap()
         File(dir,"$name.png").outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG,100,it)) }
     }
 
@@ -79,7 +82,8 @@ class ProductPlanningUiTest {
         screenshot("forecast-light")
         compose.onNodeWithText("Tomorrow's energy demand").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Direct solar scenario gap").performScrollTo().assertIsDisplayed()
-        screenshot("demand-light")
+        // Card-scoped capture is actual rendered UI, not a second identical root viewport.
+        screenshot("demand-light",compose.onNodeWithTag("planning-demand-card").performScrollTo().assertIsDisplayed())
         compose.onNodeWithText("Demand evidence").performScrollTo().performClick()
         compose.onNodeWithText("Retrospective validation").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("00:00 – 01:00").performScrollTo().assertIsDisplayed()
@@ -115,5 +119,45 @@ class ProductPlanningUiTest {
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Direct solar scenario gap").assertDoesNotExist()
         screenshot("forecast-learning-dark")
+    }
+
+    private fun assertStackedLegend(first:String,second:String) {
+        val a=compose.onNodeWithText(first,useUnmergedTree=true)
+        val b=compose.onNodeWithText(second,useUnmergedTree=true)
+        a.performScrollTo().assertIsDisplayed()
+        b.performScrollTo().assertIsDisplayed()
+        a.assertIsDisplayed()
+        val one=a.fetchSemanticsNode().boundsInRoot
+        val two=b.fetchSemanticsNode().boundsInRoot
+        assertTrue("Compact legend labels must stack: "+first+" / "+second,two.top>=one.bottom-1f)
+    }
+
+    @Test fun twoTimesTextKeepsChartAxesLegendsAndExactEvidence() {
+        render(true,compact=true,scale=2f)
+        compose.onNodeWithContentDescription("Filled bars mark that window",substring=true)
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Higher-radiation window").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Other forecast hours").performScrollTo().assertIsDisplayed()
+        assertStackedLegend("Higher-radiation window","Other forecast hours")
+        screenshot("forecast-chart-dark-320-2x")
+        compose.onNodeWithContentDescription("Filled left bars show demand",substring=true)
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Demand").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Solar scenario").performScrollTo().assertIsDisplayed()
+        assertStackedLegend("Demand","Solar scenario")
+        val ticks=compose.onAllNodesWithTag("hourly-axis-tick",useUnmergedTree=true)
+        val nodes=ticks.fetchSemanticsNodes()
+        assertTrue("Both charts need readable endpoints",nodes.size>=4)
+        for(i in nodes.indices) {
+            val tick=ticks[i].performScrollTo().assertIsDisplayed()
+            val layouts=mutableListOf<TextLayoutResult>()
+            tick.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
+            assertTrue("Missing tick layout",layouts.isNotEmpty())
+            assertTrue("Clipped axis label",layouts.all{!it.hasVisualOverflow})
+        }
+        compose.onNodeWithText("Solar scenario").performScrollTo().assertIsDisplayed()
+        screenshot("demand-chart-dark-320-2x")
+        compose.onNodeWithText("Demand evidence").performScrollTo().performClick()
+        compose.onNodeWithText("23:00 – 00:00").performScrollTo().assertIsDisplayed()
     }
 }

@@ -9,6 +9,8 @@ import org.junit.Before
 import org.junit.Test
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.RoomSyncStore
+import pk.nisar.solarmaster.data.MinuteSyncEngine
+import androidx.room.Room
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.db.*
 import java.net.HttpURLConnection
@@ -118,6 +120,110 @@ class RoomSyncIntegrationTest {
         m.insert(MeterJournalRow(atMs = 1_000, kind = "selection", meter = 0, value = 0, generation = 0, periodStart = "", uncertainty = 0))   // arrives later, happened earlier
         assertEquals(1, m.latest("selection")!!.meter)
         assertEquals(0, m.latestFor("selection", 0)!!.meter)
+    }
+
+    @Test fun portableSelectionsResolveWithoutGuessingAndConflictsBlockBudget(){
+        val m=db.meterJournal()
+        Store.quiet("meter_selection_review",false);Store.quiet("meter_allocation_review_at",0L)
+        val room=RoomSyncStore("emu-master-0001","selectionIdentity")
+        val at=1_790_000_000_000L
+        val a=SelectionIdentity.newId();val b=SelectionIdentity.newId()
+        try{
+            assertEquals(Applied.INSERTED,room.applyMeter(PortableMeterRow(0,"selection",at,0,0,a,0,"phone-other",a)))
+            assertEquals(Applied.INSERTED,room.applyMeter(PortableMeterRow(0,"observation",at+1000,1000,at,"",0,"phone-other",a)))
+            assertEquals(m.selectionsByPortable(a).single().id,m.latest("observation")!!.generation)
+            assertEquals(Applied.CONFLICT,room.applyMeter(PortableMeterRow(1,"selection",at,0,0,b,0,"phone-other",b)))
+            assertTrue(Store.b("meter_selection_review",false))
+            assertEquals(Applied.CONFLICT,room.applyMeter(PortableMeterRow(0,"observation",at+2000,1010,at,"",0,"phone-other")))
+            assertEquals(2,m.selectionsAt(at).size)
+            val blocked=MeterSnapshot(active=0,allowances=listOf(MeterAllowance(WindowUsage(0,0,true),WindowUsage(0,0,true),null)),
+                lastCounterAt=at+1000,selectedAt=at,error="review")
+            assertNull(blocked.current(0,at+1000))
+        }finally{Store.quiet("meter_selection_review",false);Store.quiet("meter_allocation_review_at",0L)}
+    }
+
+    @Test fun minuteQueueSurvivesReopenAndLostAckThenViewerRecoversExactlyOnce(){
+        val (master,second,gen)=masterAndSecond()
+        val name="test-minute-"+java.util.UUID.randomUUID()+".db"
+        fun open()=Room.databaseBuilder(ctx,SharedMinuteDatabase::class.java,name).build()
+        var local=open()
+        val aScope="a".repeat(64);val bScope="b".repeat(64)
+        val w=MinuteWriter(gen,"c".repeat(64),"source-one")
+        val minute=System.currentTimeMillis()/60000-4
+        val s=SharedMinuteSample(minute,pvW=0.0,loadW=700.0)
+        try{
+            var a=RoomMinuteStore(local,aScope)
+            assertNull(MinuteSyncEngine(master.link,a,{true},{w}).cycle().error)
+            val stream=a.cursor()!!.streamId
+            assertEquals(MinuteStage.STAGED,a.stage(s,w){true})
+            assertEquals(MinuteStage.ALREADY_RECORDED,a.stage(s.copy(pvW=99.0),w){true})
+            // Server committed, phone lost the response before deleting its queue.
+            assertEquals(1,master.link.appendMinutes(stream,gen,listOf(s)).value!!.accepted)
+            local.close();local=open();a=RoomMinuteStore(local,aScope)
+            assertEquals(1,a.counts(w).pending)
+            val retried=MinuteSyncEngine(master.link,a,{true},{w}).cycle()
+            assertNull(retried.error);assertEquals(0,retried.sent);assertEquals(0,retried.pending)
+            assertEquals("authenticated pull settles an exact lost ACK without resend",1,retried.downloaded)
+            val b=RoomMinuteStore(local,bScope)
+            val pulled=MinuteSyncEngine(second.link,b,{true},{null}).cycle()
+            assertNull(pulled.error);assertEquals(1,pulled.downloaded)
+            assertEquals(s,b.records(minute,minute+1).single().sample)
+            assertEquals(master.id,b.records(minute,minute+1).single().by)
+            assertEquals(0,MinuteSyncEngine(second.link,b,{true},{null}).cycle().downloaded)
+            assertEquals(1L,a.cursor()!!.rev);assertEquals(1L,b.cursor()!!.rev)
+        }finally{local.close();ctx.deleteDatabase(name)}
+    }
+
+    @Test fun minutePagesRollbackWithCursorAndNeverRebindToAnotherStream(){
+        val (master,second,gen)=masterAndSecond()
+        val local=Room.inMemoryDatabaseBuilder(ctx,SharedMinuteDatabase::class.java).build()
+        try{
+            val a=RoomMinuteStore(local,"d".repeat(64))
+            val stream=master.link.minuteHistory(null).value!!.streamId
+            val minute=System.currentTimeMillis()/60000-5
+            assertTrue(master.link.appendMinutes(stream,gen,listOf(SharedMinuteSample(minute,pvW=0.0))).ok)
+            val page=second.link.minuteHistory(null).value!!
+            var checks=0
+            assertTrue(runCatching{a.commit(page){++checks<3}}.isFailure)
+            assertNull(a.cursor());assertEquals(0,local.minutes().inboxCount())
+            assertEquals(0L,local.minutes().committedRows())
+            assertTrue(a.commit(page){true});assertEquals(1L,a.cursor()!!.rev)
+            assertEquals(1L,local.minutes().committedRows())
+            assertFalse(a.commit(page){true})
+            val other=SharedMinutePage("e".repeat(32),1,1,false,emptyList())
+            assertFalse(a.commit(other){true})
+            assertEquals(stream,a.cursor()!!.streamId);assertEquals(1,local.minutes().inboxCount())
+        }finally{local.close()}
+    }
+
+    @Test fun minuteTransferHoldsOldSourceQueueAndConflictingEvidenceIsPreserved(){
+        val (master,second,gen)=masterAndSecond()
+        val local=Room.inMemoryDatabaseBuilder(ctx,SharedMinuteDatabase::class.java).build()
+        try{
+            val a=RoomMinuteStore(local,"f".repeat(64))
+            val w=MinuteWriter(gen,"a".repeat(64),"old-source")
+            assertNull(MinuteSyncEngine(master.link,a,{true},{w}).cycle().error)
+            val stream=a.cursor()!!.streamId
+            val minute=System.currentTimeMillis()/60000-5
+            val row=SharedMinuteSample(minute,pvW=10.0)
+            assertEquals(MinuteStage.STAGED,a.stage(row,w){true})
+            val nonce=master.link.beginTransfer(second.id).value!!
+            assertTrue(second.link.acceptTransfer(nonce).ok)
+            val next=second.link.status().value!!.generation
+            assertTrue(second.link.heartbeat(next).ok)
+            val writer=MinuteWriter(next,"b".repeat(64),"new-source")
+            assertEquals(1,a.counts(writer).held)
+            assertEquals(0,a.pending(writer).size)
+            assertFalse(master.link.appendMinutes(stream,gen,listOf(row)).ok)
+            val newer=SharedMinuteSample(minute+1,pvW=12.0)
+            assertEquals(MinuteStage.STAGED,a.stage(newer,writer){true})
+            assertTrue(second.link.appendMinutes(stream,next,listOf(newer.copy(pvW=15.0))).ok)
+            val report=MinuteSyncEngine(second.link,a,{true},{writer}).cycle()
+            assertEquals("minute_conflict",report.error);assertEquals(2,report.pending)
+            assertEquals(2,report.held);assertTrue(a.pending(writer).isEmpty())
+            assertEquals(15.0,a.records(minute,minute+2).single().sample.pvW!!,0.0)
+            assertEquals("minute_conflict",a.cursor()!!.writeIssue)
+        }finally{local.close()}
     }
 
     @Test fun twoPhonesRecordingDifferentValuesForTheSameFactAreFlaggedNotMerged() {

@@ -1,19 +1,22 @@
 package pk.nisar.solarmaster.ui
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.ui.quality.*
 import java.time.format.DateTimeFormatter
 
 private val planningHourFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -22,7 +25,7 @@ private val planningHourFormat = DateTimeFormatter.ofPattern("HH:mm")
 @Composable
 internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
     var expanded by remember { mutableStateOf(false) }
-    GCard(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
+    GCard(Modifier.fillMaxWidth().padding(vertical=8.dp).testTag("planning-solar-card")) {
         Text("Tomorrow's solar window",color=C.text,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
         if (!fresh) {
             Text("Refresh the forecast before planning appliance use.",color=C.dim,fontSize=T.cap)
@@ -44,23 +47,26 @@ internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
                     color=C.dim,fontSize=T.cap)
             }
         }
-        val maximum = plan.hours.maxOfOrNull { it.radiationWm2 }?.coerceAtLeast(1.0) ?: 1.0
-        Canvas(Modifier.fillMaxWidth().height(90.dp).padding(top=10.dp).semantics {
+        val maximum = remember(plan) { plan.hours.maxOfOrNull { it.radiationWm2 }?.coerceAtLeast(1.0) ?: 1.0 }
+        val solarColor = C.solar
+        Spacer(Modifier.fillMaxWidth().height(90.dp).padding(top=10.dp).semantics {
             contentDescription = "Tomorrow's hourly forecast radiation, from midnight to midnight. " +
-                (w?.let { "Higher-radiation period "+it.startsAt.format(planningHourFormat)+" to "+it.endsAt.format(planningHourFormat) } ?: "No strong two-hour window")
-        }) {
+                (w?.let { "Higher-radiation period "+it.startsAt.format(planningHourFormat)+" to "+it.endsAt.format(planningHourFormat)+
+                    ". Filled bars mark that window; outlined bars are other forecast hours." }
+                    ?: "No strong two-hour window. Outlined bars show forecast radiation.")
+        }.drawWithCache {
             val step=size.width/24f
-            plan.hours.forEachIndexed { i,h ->
+            val bars=plan.hours.mapIndexedNotNull { i,h ->
                 val bh=(h.radiationWm2/maximum*size.height).toFloat()
-                if(bh>0f) {
-                    val highlighted=w!=null && h.startsAt>=w.startsAt && h.endsAt<=w.endsAt
-                    drawRoundRect(C.solar.copy(alpha=if(highlighted) 1f else 0.44f),
-                        Offset(i*step+step*0.12f,size.height-bh),Size(step*0.76f,bh),
-                        CornerRadius(2.dp.toPx(),2.dp.toPx()))
-                }
+                if(bh>0f) PlanningBar(i*step+step*0.12f,size.height-bh,step*0.76f,bh,solarColor,
+                    w!=null && h.startsAt>=w.startsAt && h.endsAt<=w.endsAt)
+                else null
             }
-        }
+            onDrawBehind { bars.forEach { drawPlanningBar(it) } }
+        })
         HourlyPlanningAxis()
+        if(w!=null) PlanningChartLegend("Higher-radiation window",solarColor,true,"Other forecast hours",solarColor,false)
+        else PlanningChartLegend("Forecast radiation",solarColor,false)
         TextButton(onClick={expanded=!expanded}) { Text(if(expanded) "Hide hourly forecast" else "Hourly forecast details") }
         if (expanded) {
             Text("Forecast radiation, not measured panel output",color=C.dim,fontSize=T.cap)
@@ -80,17 +86,33 @@ internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
 }
 
 
-/** Reduce tick density on compact screens and at increased font scale. The hourly list
- * remains available as an accessible text alternative to the visual chart. */
+/** Choose tick density using the rendered font's measured width, not a
+ * nominal display width or fixed font-scale heuristic. Exact hourly evidence
+ * remains available below the chart. */
 @Composable
 internal fun HourlyPlanningAxis() {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val style = TextStyle(fontFamily=Inter,fontSize=11.sp,lineHeight=16.sp,letterSpacing=0.sp,
+        fontFeatureSettings="tnum",fontWeight=FontWeight.Medium)
+    val labels = listOf("00:00","06:00","12:00","18:00","24:00")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val ticks = if (maxWidth.value / scale >= 260f)
-            listOf("00:00","06:00","12:00","18:00","24:00")
-        else listOf("00:00","12:00","24:00")
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            ticks.forEach { Text(it,color=C.dim,fontSize=11.sp,maxLines=1) }
+        val widths=labels.associateWith { label ->
+            with(density) { measurer.measure(AnnotatedString(label),style=style,softWrap=false,maxLines=1).size.width.toDp() } + 4.dp
+        }
+        val choices=listOf(labels,listOf("00:00","12:00","24:00"),listOf("00:00","24:00"))
+        val ticks=choices.firstOrNull { choice ->
+            choice.fold(0.dp) { total,tick -> total+widths.getValue(tick) } + 4.dp*(choice.size-1) <= maxWidth
+        }
+        if(ticks==null) {
+            Text("Local day · 00:00 – 24:00",color=C.dim,style=style)
+        } else {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                ticks.forEach { tick ->
+                    Text(tick,modifier=Modifier.width(widths.getValue(tick)).testTag("hourly-axis-tick"),
+                        color=C.dim,style=style,softWrap=false,maxLines=1)
+                }
+            }
         }
     }
 }

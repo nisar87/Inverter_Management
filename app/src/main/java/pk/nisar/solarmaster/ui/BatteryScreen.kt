@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.BatteryRepository
+import pk.nisar.solarmaster.data.ChargeRecoveryRepository
 import pk.nisar.solarmaster.data.NightPlan
 import pk.nisar.solarmaster.data.NightPlanStatus
 import pk.nisar.solarmaster.data.NightPlanningRepository
@@ -41,6 +42,7 @@ fun BatteryScreen() {
     val scope=rememberCoroutineScope()
     val state by BatteryRepository.state.collectAsState()
     val status by Engine.status.collectAsState()
+    val recovery by ChargeRecoveryRepository.state.collectAsState()
     val version by Store.version.collectAsState()
     val p=remember(version) { SystemProfile.current() }
     val key=BatteryRepository.profileKey(p)
@@ -101,6 +103,7 @@ fun BatteryScreen() {
             if(s==null) Text("No fresh validated inverter report.",color=C.warn,fontSize=T.cap)
             Text("Battery temperature is unknown without a battery sensor. Inverter temperature is not battery temperature.",color=C.dim,fontSize=T.cap)
         }
+        ChargeRecoveryPreview(ChargeRecoveryRepository.current(recovery,now))
         GCard(Modifier.fillMaxWidth().padding(bottom=10.dp)) {
             Text("Backup to normal reserve",color=C.text,fontWeight=FontWeight.SemiBold)
             val backup=state.backup?.takeIf { r!=null && relevant }

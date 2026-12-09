@@ -160,14 +160,14 @@ object WeatherRepository {
             if (due && (attempt == 0L || now-attempt >= interval)) {
                 Store.quiet("weather_${kind}_attempt",now)
                 try {
-                    require(ProductAnalysis.allowed()) { "Master authority unavailable" }
+                    require(ProductAnalysis.allowed() && DeviceLinkRepository.vendorAllowed()) { "Master authority unavailable" }
                     val fresh = request(s,archive,today)
                     val parsed = days(fresh)
                     if (!archive) {
                         require(parsed.map { it.date } == listOf(today) + WeatherPolicy.dates(today))
                         require(hours(fresh).size == 168)
                     }
-                    require(site() == s && ProductAnalysis.allowed()) { "Installation settings or authority changed" }
+                    require(site() == s && ProductAnalysis.allowed() && DeviceLinkRepository.mayRunAutonomous()) { "Installation settings or authority changed" }
                     Store.quiet("weather_${kind}_json",fresh)
                     Store.quiet("weather_${kind}_site",signature)
                     Store.quiet("weather_${kind}_time",now)
@@ -206,6 +206,6 @@ object WeatherRepository {
                     else WeatherSnapshot(predictions,hourlyRows,fetched,model,warning,signature,accuracy,demand,comparison,grid,todayWeather)
                 }
             }
-        } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
+        } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { if(ProductAnalysis.allowed() && DeviceLinkRepository.mayRunAutonomous())state.value = it }
     }
 }

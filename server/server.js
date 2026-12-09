@@ -13,10 +13,14 @@ const { Pairing } = require('./pairing');
 const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
 const { SharedLog } = require('./shared');
+const { MinuteHistory } = require('./minute-history');
+const { SolarOutlook } = require('./solar-outlook');
+const { BillingRegistry } = require('./billing-registry');
+const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, publicUrl = null, tuya = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -25,7 +29,27 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
-  const readBody = (req, limit = 4096) => new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > limit) req.destroy(); }); req.on('end', () => ok(b)); });
+  const solarOutlook=authority?new SolarOutlook({now:now||Date.now,
+    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&
+      authority.status().controllerHealthy&&authority.status().state==='active'}):null;
+  const financeProjection=authority&&shared&&billing&&history?new FinanceProjection({
+    now:now||Date.now,
+    authorityTag:(id,g)=>authority.advisoryAuthorityTag(id,g),
+    registry:()=>history.reason()||billing.streamId!==history.streamId?null:billing.read(),
+    ledger:()=>shared.financeLedgerStamp()
+  }):null;
+  const readBody=(req,limit=4096)=>new Promise((ok,fail)=>{
+    let chunks=[],size=0,tooLarge=false;
+    req.on('data',c=>{
+      if(tooLarge)return;
+      size+=c.length;
+      if(size>limit){tooLarge=true;chunks=[];fail(new Error('Body too large'));return;}
+      chunks.push(c);
+    });
+    req.on('end',()=>{if(!tooLarge)ok(Buffer.concat(chunks).toString('utf8'));});
+    req.on('aborted',()=>fail(new Error('Request aborted')));
+    req.on('error',fail);
+  });
   const linkFor = (r) => (r.ok && publicUrl ? { ...r, link: `solarmaster://pair?s=${encodeURIComponent(publicUrl)}&c=${r.code}` } : r);
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 
@@ -72,8 +96,8 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         // Once an installation has a master, the host never asks the vendor itself ("collector mode"): the reading is the master's, with
         // its age measured by this server's own clock, or nothing.
         if (shared && authority && authority.generation > 0) {
-          const t = shared.telemetry, fresh = shared.masterIsCollecting();
-          return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? (now || Date.now)() - t.receivedAt : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
+          const t = shared.currentTelemetry(), fresh = shared.masterIsCollecting();
+          return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? t.ageMs : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
         }
         return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil });
       }
@@ -83,7 +107,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       // phone must be on the same network as the breaker.
       if (req.method === 'GET' && req.url === '/api/device/vendor/credentials') {
         if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
-        return send(res, 200, { ok: true, generation: authority.generation, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
+        return send(res, 200, { ok: true, generation: authority.generation, you: me, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
       }
       if (req.method === 'POST' && req.url === '/api/device/pair/create') {
         if (!pairing) return send(res, 404, { error: 'Pairing is not configured' });
@@ -93,6 +117,70 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         return send(res, r.ok ? 200 : 409, linkFor(r));
       }
       if (req.method === 'GET' && req.url === '/api/device/phones') return send(res, 200, { devices: authority.listDevices(), you: me });
+      if(req.url==='/api/device/finance/evidence'){
+        if(!billing||!history||history.reason()||billing.streamId!==history.streamId)
+          return send(res,409,{ok:false,reason:'billing_unavailable'});
+        if(req.method==='GET'){
+          const r=billing.read();return send(res,r.ok?200:409,r);
+        }
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=billing.write(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
+      if(req.url==='/api/device/finance/projection/fence'){
+        if(!financeProjection)return send(res,409,{ok:false,reason:'billing_unavailable'});
+        if(req.method!=='GET')return send(res,405,{ok:false,reason:'method'});
+        const r=financeProjection.fence(me,authority.generation);
+        return send(res,r.ok?200:r.reason==='not_controller'?403:409,r);
+      }
+      if(req.url==='/api/device/finance/projection'){
+        if(!financeProjection)return send(res,409,{ok:false,reason:'billing_unavailable'});
+        if(req.method==='GET')return send(res,200,financeProjection.read());
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=financeProjection.publish(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
+      if(req.url==='/api/device/product/solar'){
+        if(!solarOutlook)return send(res,404,{ok:false,reason:'unavailable'});
+        if(req.method==='GET')return send(res,200,solarOutlook.read());
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=solarOutlook.publish(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
+      // Dedicated bounded history stream, with an installation identity separate
+      // from device ids. All enrolled phones can read, only the current master
+      // may append; reauthenticate after the body arrives.
+      if (req.url.startsWith('/api/device/history')) {
+        if(!history)return send(res,404,{ok:false,reason:'history_unavailable'});
+        const u=new URL(req.url,'http://localhost');
+        if(req.method==='GET'&&u.pathname==='/api/device/history'){
+          const q=u.searchParams;
+          if([...q.keys()].some(k=>!['after','limit','streamId'].includes(k)||q.getAll(k).length!==1))
+            return send(res,400,{ok:false,reason:'invalid'});
+          const num=(k,fallback)=>q.has(k)?(/^\d+$/.test(q.get(k))?Number(q.get(k)):NaN):fallback;
+          const r=history.read({after:num('after',0),limit:num('limit',120),streamId:q.get('streamId')});
+          return send(res,r.ok?200:r.reason==='invalid'?400:409,r);
+        }
+        if(req.method==='POST'&&u.pathname==='/api/device/history/batch'&&!u.search){
+          let b;try{b=JSON.parse(await readBody(req,64*1024));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=history.append(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,404,{ok:false,reason:'not_found'});
+      }
       if (req.url.startsWith('/api/device/shared/')) {
         if (!shared) return send(res, 404, { error: 'Shared state is not configured' });
         if (req.method === 'GET' && req.url.startsWith('/api/device/shared/state')) {
@@ -104,6 +192,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         if (req.method === 'POST') {
           let b; try { b = JSON.parse(await readBody(req, 16384)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          if (req.url === '/api/device/shared/dispatch') {
+            const r = shared.consumeDispatch(me, b);
+            return send(res, r.allowed ? 200 : r.reason === 'invalid' ? 400 : 409, r);
+          }
           const r = req.url === '/api/device/shared/event'
             ? shared.write({ deviceId: me, generation: b.generation, opId: b.opId, type: b.type, expectedRev: b.expectedRev === undefined ? null : b.expectedRev, payload: b.payload })
             : req.url === '/api/device/shared/telemetry' ? shared.putTelemetry(me, b.generation, b.snapshot) : null;
@@ -116,6 +208,15 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
         if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+        if (req.url === '/api/device/work-lease') {
+          if (!Number.isSafeInteger(b.generation) || b.generation < 1 || Object.keys(b).some(k => k !== 'generation'))
+            return send(res, 400, { ok: false, reason: 'invalid' });
+          const r = authority.workLease(me, b.generation);
+          // Existing installation cooldown remains additive. Missing shared state
+          // cannot grant vendor collection permission in linked mode.
+          if (r.ok) r.vendorWaitMs = Math.max(r.vendorWaitMs, shared ? shared.vendorWaitMs() : 3_900_000);
+          return send(res, r.ok ? 200 : 409, r);
+        }
         if (req.url === '/api/device/authorize') {
           const r = authority.authorizeAutomatic({ deviceId: me, controllerGeneration: b.controllerGeneration, intentGen: b.intentGen });
           return send(res, r.allowed ? 200 : 409, r);
@@ -209,8 +310,14 @@ if (require.main === module) {
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
   const pairing = new Pairing({ authority });
+  const history = new MinuteHistory({file:e.MINUTE_HISTORY_FILE || path.join(__dirname,'minute-history.jsonl'),
+    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy});
+  const billing=history.reason()?null:new BillingRegistry({
+    file:e.BILLING_EVIDENCE_FILE||path.join(__dirname,'billing-evidence.jsonl'),streamId:history.streamId,
+    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
+    lookupBill:(meter,date)=>shared.latestBillEvidence(meter,date)});
   const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, publicUrl: e.PUBLIC_URL || null, tuya });
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl: e.PUBLIC_URL || null, tuya });
   setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));

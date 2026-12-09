@@ -54,8 +54,48 @@ class SharedStateTest {
         assertFalse(StatusJson.fromJson(j, at, at + 30_000).stale)
         val later = StatusJson.fromJson(j, at, at + 10 * 60_000)
         assertTrue(later.stale); assertEquals(11L, later.updateAgeMin)
-        assertEquals(1L, StatusJson.fromJson(j, at, at - 5_000).updateAgeMin)                       // a phone clock behind the master never makes it fresher
+        assertEquals(-1L, StatusJson.fromJson(j, at, at - 5_000).updateAgeMin)                       // a phone clock behind the master never makes it fresher
         assertEquals(-1L, StatusJson.fromJson(StatusJson.toJson(status(age = -1)), at, at).updateAgeMin)
+    }
+
+    @Test fun missingMalformedAndOutOfRangeFieldsNeverBecomeZero(){
+        val j=StatusJson.toJson(status())
+        val at=1_700_000_000_000L
+        val bad=listOf(JSONObject(j.toString()).apply{remove("acVolt")},
+            JSONObject(j.toString()).put("pvWatt","0"),JSONObject(j.toString()).put("battVolt",-1),
+            JSONObject(j.toString()).apply{remove("acKnown")},JSONObject(j.toString()).put("acKnown","true"),
+            JSONObject(j.toString()).put("oSoc",101),JSONObject(j.toString()).apply{remove("missing")})
+        bad.forEach{assertTrue(runCatching{StatusJson.fromJson(it,at,at)}.isFailure)}
+    }
+
+    @Test fun optionalEvidenceAndDiagnosticMetadataRemainSeparate(){
+        val s=status().copy(alertMissing=listOf("Inv_Fan"),observedPvW=null)
+        val back=StatusJson.fromJson(StatusJson.toJson(s),s.fetchedAt,s.fetchedAt)
+        assertNull(back.observedPvW);assertEquals(listOf("pvAmp"),back.missing)
+        assertEquals(listOf("Inv_Fan"),back.alertMissing)
+        val snap=StatusJson.snapshot(s,s.fetchedAt)
+        assertFalse(snap.has("pvW"));assertFalse(snap.has("loadW"));assertFalse(snap.has("battA"))
+        assertFalse(StatusJson.legacyDisplayEligible(back))
+    }
+
+    @Test fun livePolicyRequiresCurrentAuthorityAndConservativeAge(){
+        val at=1_700_000_000_000L
+        val s=status().copy(fetchedAt=at)
+        val a=AuthorityState("phone-master",4,"active",0,true,"AUTO",1,null,"phone-viewer",false)
+        val t=SharedTelemetry(at+1000,at+1000,"phone-master",4,StatusJson.toJson(s),
+            StatusJson.breakerJson(false,true,at),1000)
+        val accepted=SharedLivePolicy.accept(t,a,1000,at+3000)!!
+        assertNotNull(accepted.status);assertEquals(false,accepted.breakerClosed)
+        assertNull(SharedLivePolicy.accept(t.copy(generation=3),a,0,at))
+        assertNull(SharedLivePolicy.accept(t,a.copy(controllerHealthy=false),0,at))
+        assertNull(SharedLivePolicy.accept(t.copy(ageMs=299999),a,2,at))
+        assertNull(SharedLivePolicy.accept(t.copy(ageMs=-1),a,0,at))
+        assertNull(SharedLivePolicy.accept(t.copy(atMs=at+3600000),a,0,at))
+        assertNull(SharedLivePolicy.accept(t,a,-1,at))
+        val future=t.copy(breaker=StatusJson.breakerJson(true,true,at+2000))
+        assertNull(SharedLivePolicy.accept(future,a,0,at)!!.breakerClosed)
+        val malformed=t.copy(status=JSONObject(t.status.toString()).put("pvWatt","0"))
+        assertNull(SharedLivePolicy.accept(malformed,a,0,at)!!.status)
     }
 
     private class Fake(val reply: HttpReply? = null, val fail: Boolean = false) : Transport {
