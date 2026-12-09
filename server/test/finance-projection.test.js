@@ -9,7 +9,7 @@ const {BillingRegistry}=require('../billing-registry');
 const {FinanceProjection,validProjection}=require('../finance-projection');
 const {create}=require('../server');
 const {hashPasscode}=require('../auth');
-const T=Date.parse('2026-12-09T12:00:00Z'),A='phone-a',B='phone-b';
+const T=Date.parse('2026-12-09T12:00:00Z'),A='phone-aaa',B='phone-bbb';
 const account='a'.repeat(32),source='b'.repeat(32),selected='sel-'+'c'.repeat(32);
 const sourceAt=T-86400000,selectedAt=sourceAt+1000,observedAt=T-1000;
 const amount=(units,fixed=20000)=>({unitsHundredths:units,energyChargePaisa:units*10,
@@ -21,7 +21,8 @@ function fixture(t){
   const clock=()=>now,elapsed=()=>mono;
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'finance-projection-'));
   const a=new Authority({now:clock,mono:elapsed}),m=a.enroll(A),v=a.enroll(B);
-  a.heartbeat(A,a.generation);
+  assert.equal(m.ok,true,JSON.stringify(m));assert.equal(v.ok,true,JSON.stringify(v));
+  assert.equal(a.heartbeat(A,a.generation).ok,true);
   const controller=(id,g)=>!!a.advisoryAuthorityTag(id,g);
   const shared=new SharedLog({now:clock,mono:elapsed,isController:controller,generation:()=>a.generation});
   const history=new MinuteHistory({file:path.join(dir,'history'),now:clock,isController:controller});
@@ -35,7 +36,8 @@ function fixture(t){
   const change=c=>billing.write(a.controllerId,{streamId:history.streamId,generation:a.generation,
     expectedRev:billing.rev,opId:'registry-op-'+(++seq),change:c});
   assert.ok(bill(1).ok);
-  assert.ok(change({kind:'bind',meter:0,accountEpoch:account,sourceEpoch:source,physicalAssociationConfirmed:true}).ok);
+  const bind=change({kind:'bind',meter:0,accountEpoch:account,sourceEpoch:source,physicalAssociationConfirmed:true});
+  assert.equal(bind.ok,true,JSON.stringify(bind));
   assert.ok(change({kind:'period',meter:0,accountEpoch:account,sourceEpoch:source,billingMonth:'2026-12',
     previousReading:'2026-11-28',reading:'2026-12-28',startBillRevision:1,normalMonthlyTreatmentConfirmed:true,
     a1NonTouPostpaidConfirmed:true,sanctionedLoadHundredthsKw:200,singlePhase:true,assumedClass:'PROTECTED',
