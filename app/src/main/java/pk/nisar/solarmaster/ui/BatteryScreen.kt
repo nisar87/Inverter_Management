@@ -111,6 +111,10 @@ fun BatteryScreen() {
         }
         val night = state.nightPlan?.takeIf { relevant && NightPlanningRepository.isCurrent(it, p, now) }
         if (!Demo.on) NightPlanCard(night, p.reservePct, r != null)
+        if (!Demo.on && pk.nisar.solarmaster.data.ProductAnalysis.allowed()) {
+            val cycles = state.cycleReview?.takeIf { relevant && pk.nisar.solarmaster.data.BatteryCycleRepository.current(it,now) }
+            BatteryCycleCard(cycles?.evidence)
+        }
         Section("Observed battery stress")
         val days=if(relevant) state.days else emptyList()
         val recent=days.takeLast(7)
@@ -159,7 +163,7 @@ fun BatteryScreen() {
             dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
     }
     if(clear) AlertDialog(onDismissRequest={clear=false},title={Text("Clear charge reference?")},
-        text={Text("The current-based estimate becomes unavailable. Historical observations remain stored.")},
+        text={Text("The current-based estimate and optional full-charge cycle comparison references are cleared. Historical inverter observations remain stored.")},
         confirmButton={TextButton(onClick={clear=false;work { BatteryRepository.clear() }}){Text("Clear")}},
         dismissButton={TextButton(onClick={clear=false}){Text("Cancel")}})
 }

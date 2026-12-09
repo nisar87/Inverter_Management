@@ -10,7 +10,7 @@ data class BatterySnapshot(val anchor: BatteryAnchor? = null, val reserve: Reser
     val backup: BackupEstimate? = null, val days: List<BatteryExposure> = emptyList(),
     val recoveries: List<VoltageRecovery> = emptyList(), val profileKey: String = "",
     val error: String? = null, val loaded: Boolean = false, val nightPlan: NightPlan? = null,
-    val careReview: BatteryCareSnapshot? = null)
+    val careReview: BatteryCareSnapshot? = null, val cycleReview: BatteryCycleSnapshot? = null)
 
 object BatteryRepository {
     val state = MutableStateFlow(BatterySnapshot())
@@ -48,12 +48,14 @@ object BatteryRepository {
             "Wait for a fresh observation without a substantial discharge load"
         }
         Store.set(ANCHOR,"${sample.minute};${profileKey(p)}")
+        runCatching { BatteryCycleRepository.record(p,sample.minute) }
         lastHistoryAt=0
         refresh(now,true)
     }
 
     @Synchronized fun clear(now: Long = System.currentTimeMillis()) {
         Store.set(ANCHOR,"")
+        runCatching { BatteryCycleRepository.clear() }
         refresh(now,true)
     }
 
@@ -78,7 +80,8 @@ object BatteryRepository {
         } catch(e:Exception) { BatterySnapshot(anchor=a,profileKey=key,error="Battery history unavailable") }
         val withPlan = if (snapshot.loaded && !pk.nisar.solarmaster.ui.Demo.on) {
             snapshot.copy(nightPlan = runCatching { NightPlanningRepository.refresh(p, snapshot.reserve, now) }.getOrNull(),
-                careReview = runCatching { BatteryCareRepository.refresh(p,lastHistory,now,force) }.getOrNull())
+                careReview = runCatching { BatteryCareRepository.refresh(p,lastHistory,now,force) }.getOrNull(),
+                cycleReview = runCatching { BatteryCycleRepository.refresh(p,lastHistory,now,force) }.getOrNull())
         } else snapshot
         state.value=withPlan
         return withPlan
