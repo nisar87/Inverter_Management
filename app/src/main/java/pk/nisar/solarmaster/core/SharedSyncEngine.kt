@@ -164,7 +164,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
             }
         }
         if (sent.isNotEmpty()) store.markPrefsSent(sent)
-        var applied = 0; var deferredCount = 0
+        var applied = 0; var deferredCount = later
         var since = store.cursor
         while (true) {
             if (!valid()) return SyncReport(pushed, applied, deferredCount, skipped, conflicts, null, partial = true)

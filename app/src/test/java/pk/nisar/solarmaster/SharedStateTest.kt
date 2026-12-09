@@ -86,8 +86,10 @@ class SharedStateTest {
         fun sw(rev: Long, at: Long, a: String, r: String) = SharedEvent(rev, "grid.switch", "o$rev", "p", at, 1,
             JSONObject("""{"atMs":$at,"source":"AUTO","action":"$a","solarW":1000,"reason":"x","result":"$r"}"""))
         val t = SharedProjection.timeline(listOf(sw(1, 1000, "OFF", "CONFIRMED"), sw(2, 2000, "ON", "UNCONFIRMED"), sw(3, 5000, "ON", "CONFIRMED")))
-        assertEquals(4_000L, t.last().heldMs)                                                         // OFF held until the next CONFIRMED change
+        assertNull("an unconfirmed change in between means the OFF period's end is unknown", t.last().heldMs)
         assertNull(t[1].heldMs)                                                                      // the uncertain one has no duration
+        val clean = SharedProjection.timeline(listOf(sw(1, 1000, "OFF", "CONFIRMED"), sw(3, 5000, "ON", "CONFIRMED")))
+        assertEquals(4_000L, clean.last().heldMs)                                                    // two confirmed opposite changes give a real duration
     }
 
     @Test fun preferencesTakeTheLatestWritePerKey() {

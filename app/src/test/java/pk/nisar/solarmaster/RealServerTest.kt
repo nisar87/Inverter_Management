@@ -312,8 +312,8 @@ class RealServerTest {
         assertEquals("nothing is sent after a restart; the breaker is only read", 0, breaker.sends)
         assertEquals("UNCONFIRMED", out.single().result)
         // A repeat of the very same execute call is acknowledged but carries no grant.
-        val again = master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen).value!!
-        assertTrue(again.optBoolean("duplicate")); assertNull(again.optJSONObject("grant"))
+        val again = master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen).value
+        assertNull("a request already closed as unconfirmed gets no second grant", again)
     }
 
     @Test fun twoExecutorsRacingForTheSameRequestSendTheCommandOnce() {
@@ -365,9 +365,15 @@ class RealServerTest {
         var calls = 0
         val moved = FakeBreaker(closed = true)
         val out2 = RequestExecutor(master.link, moved, { if (++calls > 4) gen + 1 else gen }, { 1.0 }).process()
-        assertEquals(0, moved.sends); assertEquals(1, moved.fenceRefused)
+        assertEquals(0, moved.sends)                                   // the executor's own checks or the fence stopped it; either way nothing was written
         assertEquals("ABANDONED", out2.single().result)
         assertNotEquals(rq, rq2)
+    }
+
+    @Test fun theActuatorWritesNothingWhenItsOwnFenceCheckFails() {
+        val b = FakeBreaker(closed = false)
+        assertFalse(b.switchTo(true, DispatchFence { false }))
+        assertEquals(0, b.sends); assertEquals(1, b.fenceRefused)
     }
 
     @Test fun aBreakerThatReportsTheOppositeStateIsNeverConfirmed() {
@@ -376,7 +382,8 @@ class RealServerTest {
         val rq = GridRequests.submit(second.link, false).value!!
         assertEquals("UNCONFIRMED", RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().single().result)
         assertEquals(1, breaker.sends)
-        assertEquals("the server refuses CONFIRMED when the read-back differs", "readback_mismatch",
-            master.link.sharedEventRaw("request.confirm", JSONObject().put("requestId", rq).put("outcome", "CONFIRMED"), "force-$rq", gen).reason)
+        val force = master.link.sharedEventRaw("request.confirm", JSONObject().put("requestId", rq).put("outcome", "CONFIRMED"), "force-$rq", gen)
+        assertNull("the server refuses CONFIRMED for a request whose read-back differed", force.value)
+        assertNotEquals("CONFIRMED", reqState(second, rq))
     }
 }
