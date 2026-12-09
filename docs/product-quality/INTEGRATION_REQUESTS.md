@@ -37,3 +37,13 @@ For historical reconciliation, `BillBaseReconciliation.compare` now takes requir
 ## Final quality pin and acceptance status
 
 Use exact verified independent code pin `1e1bad79f3d0d1b496b6d03e717dde4d8ba32e54` for the integration review. The final audit finance changes passed 29/29 finance JVM and 4/4 focused device cases within the 509-JVM and 51-device totals. `BillFinanceOverview`'s optional reconciliation remains deliberately unwired in isolated production host; live input, authority fencing, historical revision/identity and weather-conditioned range integration requirements above remain open, not silently waived. Read-only overlap check at product `9bcf560d5afe596c0d9703c827b4e0df219c46ce` and architecture `bc51419d244a2837080ba2afe2b46a3b0e2d3694` found no shared changed paths. Recheck at reconciliation. The lead should review final [handover](FINAL_HANDOVER.md), run the combined tests, and retain owner/device/commissioning gates; no branch merge performed here.
+
+
+## Final acceptance re-audit: inherited lint findings for lead
+
+From exact artifact 16306184547 at 86d97e4, verified debug lint XML reports three inherited Error-level issues; successful lint task does not mean error-free because build.gradle.kts has abortOnError=false. Owned Screen conditional indentation is corrected on quality branch; no suppression or Gradle policy change. Two remaining protected issues, also confirmed in inspected lead source pins:
+
+1. MainActivity.kt, Root / AppBackground: Engine.status.value read in Compose is not observable by that read; the glow may remain stale until another recomposition. At integrated host, consume the already-authorized/fresh presentation state via existing observable state or collectAsState/collectAsStateWithLifecycle as appropriate, rather than adding polling or inferring actual state from stale input. Preserve command/authority gates; test updates to grid warning and stale/unknown, lifecycle and demo. Lead owns this host; quality has not edited it.
+2. data/ForecastAuditRepository.kt, decode: statements after val obj = JSONObject(raw) are over-indented despite unconditional execution. Correct formatting only, preserving schema/identity/limits/validation and fail-closed behavior. Lead owns repository; no quality edit.
+
+Run full combined lint, inspect actual XML rather than exit status; resolve Error/Fatal items before integrated acceptance. Decide whether to make lint fail builds only under lead ownership, without suppressing findings or changing behavior to manufacture a green result. Existing advisory warnings should be triaged in context, including preserving callable signatures and dependencies. This does not alter the validated finance model or protected host acceptance requirements.

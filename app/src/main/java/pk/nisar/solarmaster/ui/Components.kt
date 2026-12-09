@@ -205,13 +205,16 @@ val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
 @Composable
 fun Screen(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        if (LocalEmbedded.current) Spacer(Modifier.height(4.dp)) else
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
-                if (subtitle != null) Text(subtitle, color = C.dim, fontSize = T.cap)
+        if (LocalEmbedded.current) {
+            Spacer(Modifier.height(4.dp))
+        } else {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
+                    if (subtitle != null) Text(subtitle, color = C.dim, fontSize = T.cap)
+                }
+                if (action != null) action() else LocalOpenSettings.current?.let { GearButton(it) }
             }
-            if (action != null) action() else LocalOpenSettings.current?.let { GearButton(it) }
         }
         content()
         Spacer(Modifier.height(24.dp))
