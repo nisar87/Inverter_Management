@@ -26,6 +26,7 @@ import pk.nisar.solarmaster.data.ChargeRecoverySnapshot
                 RecoveryReason.EVIDENCE_UNAVAILABLE->"Current reserve or battery evidence is unavailable"
                 RecoveryReason.BOOST_SCENARIO->"Temporary recovery scenario"
                 RecoveryReason.BASE_SCENARIO->"Normal-current scenario is sufficient for this planning window"
+                RecoveryReason.SOLAR_DEFERRED->"Base-current scenario for now · reassess if solar or demand changes"
                 RecoveryReason.RESERVE_RECOVERED->"Estimated recovery target reached · return to base scenario"
                 RecoveryReason.WINDOW_ENDED->"Recovery window ended · review reserve"
                 RecoveryReason.SCENARIO_LIMIT->"Entered current cap or observed charge needs review"
@@ -35,6 +36,7 @@ import pk.nisar.solarmaster.data.ChargeRecoverySnapshot
             scenario.currentA?.let{RowItem("Hypothetical utility current","$it A","Not an actual setting")}
             scenario.targetPct?.let{RowItem("Planning reserve target","${it.f0()}%")}
             scenario.solarMinutes?.let{RowItem("Useful solar reference","About $it min","Weather-based, not guaranteed charging")}
+            if(scenario.reason==RecoveryReason.SOLAR_DEFERRED)Text("Temporary solar-dependent reserve target reached. The original recovery deadline remains unchanged.",color=C.dim,fontSize=T.cap)
             if(scenario.observedSolarOpportunity)Text("Sustained PV headroom and charging observed. Shorter planning window only; charging-source split is unknown.",color=C.dim,fontSize=T.cap)
             scenario.boostMinutes?.takeIf{scenario.currentA!=null && scenario.currentA>AdaptiveChargeRecovery.BASE_A}?.let{
                 RowItem("Simulated boost window","Up to $it min","Reassess at each fresh observation")

@@ -39,7 +39,7 @@ class AdaptiveChargeRecoveryTest{
         assertEquals(60,dawn.horizonMinutes);assertTrue(dawn.currentA!!<=40)
         assertTrue(dawn.boostMinutes!!<night.boostMinutes!!)
         assertEquals(night.targetPct,AdaptiveChargeRecovery.evaluate(returned(),input(solar=null)).targetPct)
-        assertEquals(RecoveryReason.RESERVE_RECOVERED,AdaptiveChargeRecovery.evaluate(returned(),input(low=65.0,solar=30)).reason)
+        assertEquals(RecoveryReason.SOLAR_DEFERRED,AdaptiveChargeRecovery.evaluate(returned(),input(low=65.0,solar=30)).reason)
     }
     @Test fun earlySolarDoesNotOverrideFullReferenceReviewOrUnknownDemand(){
         val overdue=AdaptiveChargeRecovery.evaluate(returned(),input(solar=30,due=true))
@@ -54,6 +54,35 @@ class AdaptiveChargeRecoveryTest{
         assertNull(AdaptiveChargeRecovery.evaluate(returned(),input().copy(reserve=null)).currentA)
         assertNull(AdaptiveChargeRecovery.evaluate(returned(),input().copy(observedVoltage=null)).currentA)
         assertNull(AdaptiveChargeRecovery.evaluate(returned(),input().copy(chargeA=45.0,enteredBatteryCapA=40.0)).currentA)
+    }
+    @Test fun provisionalDawnDeferralReassessesWithinOriginalDeadline(){
+        val e=returned()
+        val dawn=AdaptiveChargeRecovery.evaluate(e,input(low=65.0,solar=30))
+        assertEquals(RecoveryReason.SOLAR_DEFERRED,dawn.reason)
+        assertEquals(10,dawn.currentA)
+        assertEquals(e,RecoveryTracking.finish(e,dawn.reason))
+        val next=RecoveryTracking.step(e,obs(36,RecoveryAc.PRESENT))
+        val cloudy=AdaptiveChargeRecovery.evaluate(next,input(low=65.0).copy(mono=36*60000L))
+        assertEquals(RecoveryReason.BOOST_SCENARIO,cloudy.reason)
+        assertTrue(cloudy.currentA!!>10)
+        val heavyLoad=AdaptiveChargeRecovery.evaluate(next,input(low=65.0,solar=30)
+            .copy(loadW=1500.0,highDemandW=1500.0,mono=36*60000L))
+        assertEquals(RecoveryReason.BOOST_SCENARIO,heavyLoad.reason)
+        assertEquals(e.recoveryMono,next.recoveryMono)
+        val nearEnd=(37L..124L).fold(next){a,m->RecoveryTracking.step(a,obs(m,RecoveryAc.PRESENT))}
+        val last=AdaptiveChargeRecovery.evaluate(nearEnd,input(low=65.0).copy(mono=124*60000L))
+        assertTrue(last.boostMinutes!!<=1)
+        val ended=RecoveryTracking.step(nearEnd,obs(125,RecoveryAc.PRESENT))
+        assertEquals(RecoveryPhase.FINISHED,ended.phase)
+        assertEquals(10,AdaptiveChargeRecovery.evaluate(ended,input(low=65.0).copy(mono=125*60000L)).currentA)
+    }
+    @Test fun nonDeferredReserveStillCompletesEvenWhenSolarIsExpected(){
+        val e=returned()
+        val scenario=AdaptiveChargeRecovery.evaluate(e,input(low=65.0,solar=30).copy(loadW=0.0,highDemandW=0.0))
+        assertEquals(RecoveryReason.RESERVE_RECOVERED,scenario.reason)
+        val finished=RecoveryTracking.finish(e,scenario.reason)
+        assertEquals(RecoveryPhase.FINISHED,finished.phase)
+        assertEquals(10,AdaptiveChargeRecovery.evaluate(finished,input().copy(mono=36*60000L)).currentA)
     }
     @Test fun targetReachedOrBoundedWindowReturnsToBaseAndDoesNotReopen(){
         val e=RecoveryTracking.finish(returned(),RecoveryReason.RESERVE_RECOVERED)
@@ -74,11 +103,16 @@ class AdaptiveChargeRecoveryTest{
         val base=AdaptiveChargeRecovery.evaluate(e,live)
         assertTrue(base.observedSolarOpportunity)
         assertEquals(60,base.horizonMinutes);assertEquals(10,base.currentA)
+        assertEquals(RecoveryReason.SOLAR_DEFERRED,base.reason)
+        assertEquals(e,RecoveryTracking.finish(e,base.reason))
         val low=AdaptiveChargeRecovery.evaluate(e,input(low=25.0).copy(pvW=1600.0,chargeA=20.0,mono=39*60000))
         assertFalse(low.observedSolarOpportunity);assertEquals(40,low.currentA)
         val lost=RecoveryTracking.step(e,obs(40,RecoveryAc.PRESENT))
         assertFalse(lost.sustainedSolar)
-        assertFalse(AdaptiveChargeRecovery.evaluate(lost,live).observedSolarOpportunity)
+        val noHeadroom=AdaptiveChargeRecovery.evaluate(lost,live.copy(mono=40*60000L))
+        assertFalse(noHeadroom.observedSolarOpportunity)
+        assertEquals(RecoveryReason.BOOST_SCENARIO,noHeadroom.reason)
+        assertEquals(e.recoveryMono,lost.recoveryMono)
         val first=RecoveryTracking.step(start,obs(36,RecoveryAc.PRESENT).copy(solarHeadroom=true))
         val duplicate=RecoveryTracking.step(first,first.last!!.copy(mono=39*60000))
         assertFalse(duplicate.sustainedSolar)

@@ -9,7 +9,7 @@ enum class RecoveryAc { ABSENT, PRESENT, UNKNOWN }
 enum class RecoveryPhase { WAITING, INTERRUPTED, RETURN_CHECK, RECOVERY, FINISHED }
 enum class RecoveryReason {
     NO_CONTINUOUS_INTERRUPTION, AC_UNAVAILABLE, VERIFY_RETURN, EVIDENCE_UNAVAILABLE,
-    BOOST_SCENARIO, BASE_SCENARIO, RESERVE_RECOVERED, WINDOW_ENDED, SCENARIO_LIMIT
+    BOOST_SCENARIO, BASE_SCENARIO, SOLAR_DEFERRED, RESERVE_RECOVERED, WINDOW_ENDED, SCENARIO_LIMIT
 }
 
 /** Observed inverter input interruption, NOT proof of an upstream grid outage.
@@ -85,7 +85,8 @@ object RecoveryTracking{
             solarSinceMono=if(continuous)old.solarSinceMono else o.mono)
     }
     fun finish(e:RecoveryEpisode,reason:RecoveryReason):RecoveryEpisode=
-        if(e.phase==RecoveryPhase.RECOVERY)e.copy(phase=RecoveryPhase.FINISHED,finished=reason)else e
+        if(e.phase==RecoveryPhase.RECOVERY && reason in setOf(RecoveryReason.RESERVE_RECOVERED,RecoveryReason.WINDOW_ENDED))
+            e.copy(phase=RecoveryPhase.FINISHED,finished=reason)else e
 }
 
 /** A weather reference scenario, not a measurement of battery charging or
@@ -194,9 +195,17 @@ object AdaptiveChargeRecovery{
         val conservativeBank=i.capacityAh*i.bankV/1000.0*NightBatteryPlanning.LOW_CAPACITY_FACTOR*NightBatteryPlanning.LOW_EFFICIENCY
         val requested=i.reserveFloorPct+100*(high*horizon/60_000.0)/conservativeBank
         val target=if(i.fullReferenceReviewDue)100.0 else requested.coerceIn(i.reserveFloorPct,100.0)
-        if(r.lowPct>=target && !i.fullReferenceReviewDue)
-            return RecoveryScenario(RecoveryReason.RESERVE_RECOVERED,BASE_A,target,0,horizon,solar,
+        if(r.lowPct>=target && !i.fullReferenceReviewDue){
+            // Solar-dependent reserve is provisional. Keep the original
+            // episode clock so deteriorating evidence can restore a boost
+            // scenario without extending the maximum recovery window.
+            val fallbackTarget=(i.reserveFloorPct+100*(high*RecoverySolarWindow.FALLBACK_HORIZON_MIN/60_000.0)/
+                conservativeBank).coerceIn(i.reserveFloorPct,100.0)
+            val reason=if(horizon<RecoverySolarWindow.FALLBACK_HORIZON_MIN && r.lowPct<fallbackTarget)
+                RecoveryReason.SOLAR_DEFERRED else RecoveryReason.RESERVE_RECOVERED
+            return RecoveryScenario(reason,BASE_A,target,0,horizon,solar,
                 budgetUncertainOrLow=budget,observedSolarOpportunity=observedSolar)
+        }
         // Charging-source split and net solar-to-battery current are not
         // measured. Credit weather only in the planning horizon, never as Ah.
         val deficit=(target-r.lowPct).coerceAtLeast(0.0)*i.capacityAh*1.05/70.0
