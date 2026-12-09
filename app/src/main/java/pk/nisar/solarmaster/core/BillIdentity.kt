@@ -69,7 +69,7 @@ object BillRouting {
         val free=(0..1).filter{slot->registered.none{it.slot==slot}}
         if(free.isEmpty()) return BillRoute(BillRouteStatus.FULL)
         if(explicitAssociation!=null) {
-            return if(explicitAssociation in free) BillRoute(BillRouteStatus.REGISTER,explicitAssociation,explicitAssociation in occupied)
+            return if(explicitAssociation in free) BillRoute(BillRouteStatus.REGISTER,explicitAssociation,true)
             else BillRoute(BillRouteStatus.CONFLICT)
         }
         if(free.any{it in occupied}) return BillRoute(BillRouteStatus.NEEDS_ASSOCIATION)

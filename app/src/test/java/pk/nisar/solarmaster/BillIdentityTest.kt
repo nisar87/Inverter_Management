@@ -35,6 +35,8 @@ class BillIdentityTest {
     @Test fun existingUnboundHistoryCannotBeAssignedSilently() {
         assertEquals(BillRouteStatus.NEEDS_ASSOCIATION,BillRouting.resolve(key(),emptyList(),setOf(1)).status)
         assertEquals(BillRoute(BillRouteStatus.REGISTER,1,true),BillRouting.resolve(key(),emptyList(),setOf(1),1))
+        // An explicit association to the other free slot also requires physical verification.
+        assertEquals(BillRoute(BillRouteStatus.REGISTER,0,true),BillRouting.resolve(key(),emptyList(),setOf(1),0))
     }
     @Test fun thirdAccountAndCorruptRegistryRefused() {
         val old=listOf(RegisteredBillMeter(0,key()),RegisteredBillMeter(1,key("0002234567","01002000300005","SP654321")))
