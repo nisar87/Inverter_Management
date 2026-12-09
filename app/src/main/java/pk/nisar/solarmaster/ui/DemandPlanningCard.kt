@@ -20,11 +20,11 @@ internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandCo
     var details by remember { mutableStateOf(false) }
     GCard(Modifier.fillMaxWidth().padding(vertical=8.dp)) {
         Text("Tomorrow's energy demand",color=C.text,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-        val p=demand?.profile
-        if(p==null) {
+        if(demand==null) {
             Text("Learning from at least seven sufficiently complete historical days. No demand estimate yet.",color=C.dim,fontSize=T.cap)
             return@GCard
         }
+        val p=demand.profile
         Text("${p.daily.typicalKwh.f1()} kWh",color=C.load,fontSize=26.sp,fontWeight=FontWeight.Bold)
         Text("Typical inverter-output demand · ${p.daily.lowKwh.f1()}–${p.daily.highKwh.f1()} kWh historical planning range",
             color=C.text,fontSize=T.cap)
@@ -41,9 +41,7 @@ internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandCo
                 if(sun>0f) drawRect(C.solar,Offset(i*slot+slot*0.52f,size.height-sun),Size(slot*0.38f,sun))
             }
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            listOf("00:00","06:00","12:00","18:00","24:00").forEach { Text(it,color=C.dim,fontSize=10.sp) }
-        }
+        HourlyPlanningAxis()
         Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("Demand",color=C.load,fontSize=T.cap,fontWeight=FontWeight.SemiBold)
             if(solar!=null) Text("Solar scenario",color=C.solar,fontSize=T.cap,fontWeight=FontWeight.SemiBold)

@@ -135,3 +135,15 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Forecast screen now presents automatic tomorrow demand, coverage, hourly demand/solar bars and expandable evidence. Fresh learned PV harvest may be compared using an explicitly illustrative 90% PV-to-AC conversion, no energy shifting, no grid-only loads. The sum of hourly gaps is a planning scenario, not predicted grid import, bill units, battery runtime or actual savings. Current meter outlook remains independent.
 - Analysis is cached for one hour, inside existing master/standalone weather refresh, no additional worker or network request; bounded database read, guarded configuration and authority. Master publication of this product snapshot and source-bound history remain integration requirements. No shared architecture files or control paths changed.
 - Nine new pure Kotlin tests for exact energy, sparse/invalid/duplicate data, gap uncertainty, chronological validation, future samples, real zero demand and solar comparison. CI pending. Visual and real installation acceptance pending.
+
+### Hourly planning build verified
+
+- dae558a workflow 48204379496 completed successfully, including Android unit tests, debug build/lint and release APK compile; android-device skipped. No release published.
+- c1cd4e0 workflow 48205167007 pending at this checkpoint.
+
+## Package 8 — Product design and device review foundation
+
+- Replaced the dark purple accent with the specified midnight/jade/champagne palette, retaining semantic battery/grid/load/error colors and warm light theme. The selected accent remains a darker jade for white label contrast. Removed a hardcoded purple history chip. Charts use fewer readable axis ticks at compact width or increased font scale; detailed hourly rows remain accessible.
+- Added four actual Compose instrumentation tests for populated light, dark 320 dp / 1.3x text, stale forecast and insufficient history. Tests render synthetic planning components only, exercise expandable evidence, verify empty/stale state text, and save actual emulator screenshots. This is not a complete Home/Forecast screen visual audit.
+- New branch-scoped read-only UI workflow: debug keys, synthetic data, artifact-only screenshots, no production keys, release, force-push or shared screenshot branch. Actual results and visual inspection pending. Original dev screenshot workflow is untouched.
+- Updated product branch requirements tracker with specific build/device evidence and outstanding gates; Claude's tracker edits must be reconciled at integration, preserving both sides. No shared architecture branch or live hardware changes.

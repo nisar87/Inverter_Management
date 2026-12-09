@@ -55,9 +55,10 @@ object C {
     private class Pal(val bg: Color, val bgTop: Color, val sheet: Color, val card: Color, val card2: Color, val line: Color, val glass: Color,
                       val text: Color, val dim: Color, val solar: Color, val grid: Color, val batt: Color, val load: Color,
                       val danger: Color, val warn: Color, val accent: Color, val accentSoft: Color)
-    private val night = Pal(Color(0xFF070B16), Color(0xFF0E1630), Color(0xFF111A33), Color(0xFF111A33), Color(0xFF172043), Color(0x1AFFFFFF), Color(0x0FFFFFFF),
-        Color(0xFFF2F5FF), Color(0xFF9AA6C8), Color(0xFFFFC542), Color(0xFF5B8DEF), Color(0xFF3DDC97), Color(0xFFFF7A9A),
-        Color(0xFFFF5470), Color(0xFFFFA23A), Color(0xFF7C5CFF), Color(0xFFB3A2FF))
+    // Midnight/jade/champagne: a distinct dark counterpart to the warm light palette.
+    private val night = Pal(Color(0xFF0A121C), Color(0xFF10212A), Color(0xFF14242D), Color(0xFF14242D), Color(0xFF1B3039), Color(0x24D5E7E1), Color(0x0FFFFFFF),
+        Color(0xFFF0F6F3), Color(0xFFA8BDB8), Color(0xFFF4C775), Color(0xFF8CAFF5), Color(0xFF63D9AA), Color(0xFFF38BA6),
+        Color(0xFFFF7085), Color(0xFFFFBC72), Color(0xFF087A59), Color(0xFF79E1B2))
     private val day = Pal(Color(0xFFF7F4EC), Color(0xFFFFFDF7), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFEFEADC), Color(0x1F10271C), Color(0xB3FFFFFF),
         Color(0xFF13271D), Color(0xFF52625A), Color(0xFF9A6B00), Color(0xFF2B5CC8), Color(0xFF0B7A50), Color(0xFFC72D5A),
         Color(0xFFC21F3A), Color(0xFF9C5800), Color(0xFF0E7C57), Color(0xFF0E7C57))

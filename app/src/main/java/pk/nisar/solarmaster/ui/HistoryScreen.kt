@@ -70,7 +70,7 @@ fun HistoryScreen(v: Int) {
         GCard(Modifier.fillMaxWidth()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(60 to "1 hour", 360 to "6 hours", 1440 to "24 hours").forEach { (min, label) ->
-                    Pill(label, C.accent.let { Color(0xFFB3A2FF) }) {
+                    Pill(label, C.accentSoft) {
                         if (!busy) {
                             busy = true; chartMsg = null
                             scope.launch {

@@ -60,9 +60,7 @@ internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            listOf("00:00","06:00","12:00","18:00","24:00").forEach { Text(it,color=C.dim,fontSize=10.sp) }
-        }
+        HourlyPlanningAxis()
         TextButton(onClick={expanded=!expanded}) { Text(if(expanded) "Hide hourly forecast" else "Hourly forecast details") }
         if (expanded) {
             Text("Forecast radiation, not measured panel output",color=C.dim,fontSize=T.cap)
@@ -77,5 +75,21 @@ internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
             }
         }
         Text("Hourly energy is an allocation of the daily estimate, not a separate harvest prediction or available spare power. Check live demand, battery reserve and equipment limits. No automatic switching or appliance scheduling.",color=C.dim,fontSize=T.cap)
+    }
+}
+
+
+/** Reduce tick density on compact screens and at increased font scale. The hourly list
+ * remains available as an accessible text alternative to the visual chart. */
+@Composable
+internal fun HourlyPlanningAxis() {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val ticks = if (maxWidth.value / scale >= 260f)
+            listOf("00:00","06:00","12:00","18:00","24:00")
+        else listOf("00:00","12:00","24:00")
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            ticks.forEach { Text(it,color=C.dim,fontSize=11.sp,maxLines=1) }
+        }
     }
 }
