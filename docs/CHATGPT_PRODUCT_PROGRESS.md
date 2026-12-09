@@ -50,3 +50,8 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Bill editor presents editable required fields, category, optional reading/charge details and a mandatory confirmation. New scans replace rather than merge drafts. Existing revision/duplicate guards remain. Provenance distinguishes confirmed PDF/photo/text/manual entries; no Room schema change.
 - Demo cannot read or write private bills. The importer is an explicit user action available on authorized mobiles; shared bill persistence will use Claude's synchronization path on integration.
 - Added two real PDF/PNG render-and-OCR instrumentation smoke tests using synthetic fixtures. Existing product-branch workflow skips emulator; parser/unit/build/lint CI and actual emulator checks remain to be verified. No actual customer PDFs or OCR output in Git.
+
+### Private layout verification
+
+- Ran the exact committed Kotlin parser (blob hash checked) against Latin positioned words extracted locally from both original PDFs, not against a generic description. Found one staggered-column alignment issue. The corrected parser matched all eight supported printed numeric/date fields and classification on each document (16/16 fields, both categories). This verifies the layout/parser layer, not ML Kit OCR accuracy. No bill text, customer identifiers, values or source PDFs were committed.
+- Added two synthetic regression tests for staggered meter values and missing reading date beside a due date. Scanning now clears old drafts immediately and expands extracted optional fields for review. Latest CI pending; bundled OCR render/recognition instrumentation remains unexecuted.

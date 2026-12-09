@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.BillScanException
@@ -84,10 +85,15 @@ private fun BillEditor(meter: Int, old: BillRecord?, dismiss: ()->Unit) {
         if(uri!=null && !busy && !Demo.on && old==null) {
             busy=true
             checked=false
+            fields.clear()
+            status="Unknown"
+            provenance=null
+            ambiguous=emptySet()
+            scanWarnings=emptyList()
             message="Reading the bill on this phone…"
             scope.launch {
                 try {
-                    val scan=withContext(Dispatchers.IO) { BillScanner.scan(context,uri) }
+                    val scan=runInterruptible(Dispatchers.IO) { BillScanner.scan(context,uri) }
                     if(!Demo.on) {
                         if(scan.draft.recognizedIesco) {
                             // A new scan replaces the draft, so earlier OCR values cannot fill gaps in it.
@@ -97,7 +103,7 @@ private fun BillEditor(meter: Int, old: BillRecord?, dismiss: ()->Unit) {
                             provenance=scan.source.provenance
                             ambiguous=scan.draft.ambiguous
                             scanWarnings=scan.draft.warnings
-                            optional=ambiguous.any{it in BillInput.labels.drop(3)}
+                            optional=(fields.keys+ambiguous).any{it in BillInput.labels.drop(3)}
                             message="Read ${scan.draft.fields.size} fields. Verify against the original bill."
                         } else {
                             fields.clear()

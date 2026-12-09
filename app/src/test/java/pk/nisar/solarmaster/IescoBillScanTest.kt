@@ -73,6 +73,24 @@ class IescoBillScanTest {
         assertTrue("Bill amount" in r.ambiguous)
     }
 
+    @Test fun staggeredMeterValuesStillBelongToTheirOwnColumns() {
+        val words=bill().map { w ->
+            if(w.top==290 && w.text in setOf("10000","10120")) w.copy(top=w.top+10,bottom=w.bottom+10) else w
+        }
+        val r=IescoBillScan.extract(words,today)
+        assertEquals("10000",r.fields["Previous reading"])
+        assertEquals("10120",r.fields["Current reading"])
+        assertEquals("120",r.fields["Billed units"])
+    }
+
+    @Test fun unreadableReadingDateIsNotReplacedByTheDueDate() {
+        val words=bill().filterNot{it.top==110 && it.left in 650..800}.map{
+            if(it.top in setOf(140,158)) it.copy(left=it.left-70,right=it.right-70,top=it.top-16,bottom=it.bottom-16) else it
+        }
+        val r=IescoBillScan.extract(words,today)
+        assertNull(r.fields["Reading date"])
+    }
+
     @Test fun missingCurrentUnitsAreNotInferredFromReadingsOrHistory() {
         val points=bill().filterNot{it.top==290 && it.text=="120"}
         val r=IescoBillScan.extract(points,today)

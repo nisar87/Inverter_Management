@@ -126,9 +126,9 @@ object IescoBillScan {
         }
         fun inColumn(row:Int,kind:String,lo:Double,hi:Double) =
             values(row,kind).filter { it.x in lo..hi }
-        fun below(anchor:Span,kind:String,lo:Double,hi:Double,maxHeights:Double=4.5):List<Span> {
+        fun below(anchor:Span,kind:String,lo:Double,hi:Double,maxHeights:Double=4.5,beforeY:Double=Double.MAX_VALUE):List<Span> {
             return rows.indices.asSequence().filter {
-                rows[it].y-anchor.y in (h*0.45)..(h*maxHeights)
+                rows[it].y<beforeY && rows[it].y-anchor.y in (h*0.45)..(h*maxHeights)
             }.map { inColumn(it,kind,lo,hi) }.firstOrNull { it.isNotEmpty() }.orEmpty()
         }
         fun sameRow(anchor:Span,kind:String,right:Double=Double.MAX_VALUE) =
@@ -139,8 +139,9 @@ object IescoBillScan {
             val issue=labels("ISSUE DATE").filter { abs(it.y-a.y)<=h && it.x>a.x }.minByOrNull { it.x }
             val hi=issue?.let { (it.x+a.x)/2 } ?: a.right+h*5
             val lo=a.left-h*3
+            val due=labels("DUE DATE").filter { it.y>a.y && it.x in lo..(hi+h*6) }.minOfOrNull { it.y }
             val inline=sameRow(a,"date",hi)
-            add("Reading date",if(inline.isNotEmpty()) inline else below(a,"date",lo,hi))
+            add("Reading date",if(inline.isNotEmpty()) inline else below(a,"date",lo,hi,3.6,due ?: Double.MAX_VALUE))
         }
 
         // Category on the current bill, not a tariff category or a guess from monthly units.
@@ -166,13 +167,11 @@ object IescoBillScan {
             val middle=(p.x+c.x)/2
             val next=(c.x+u.x)/2
             val right=u.x+(u.x-c.x)*0.85
-            val row=rows.indices.firstOrNull {
-                rows[it].y-maxOf(p.y,c.y,u.y) in (h*0.45)..(h*4.5) &&
-                    inColumn(it,"unsigned",left,right).isNotEmpty()
-            } ?: continue
-            add("Previous reading",inColumn(row,"unsigned",left,middle))
-            add("Current reading",inColumn(row,"unsigned",middle,next))
-            add("Billed units",inColumn(row,"unsigned",next,right))
+            // Some IESCO layouts align the units number slightly higher than the other readings.
+            // Resolve each column independently, but only in the immediate data row below its header.
+            add("Previous reading",below(p,"unsigned",left,middle-0.01,3.0))
+            add("Current reading",below(c,"unsigned",middle,next-0.01,3.0))
+            add("Billed units",below(u,"unsigned",next,right,3.0))
         }
 
         // Only the explicit current total or payable-within-due-date amount. Do not use payment,
