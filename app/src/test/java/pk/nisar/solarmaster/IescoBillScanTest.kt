@@ -44,6 +44,27 @@ class IescoBillScanTest {
         return out
     }
 
+    @Test fun extractsExactIdentityFromCurrentSectionsOnly() {
+        val words=bill().toMutableList()
+        fun line(x:Int,y:Int,t:String) {
+            var left=x
+            t.split(" ").forEach{v->
+                val w=v.length*6
+                words+=BillWord(v,left,y,left+w,y+12)
+                left+=w+4
+            }
+        }
+        line(30,110,"REFERENCE NO");line(30,130,"01 00200 0300004")
+        line(30,150,"CONSUMER ID");line(30,170,"0001234567")
+        line(185,110,"TRANSFORMER");line(185,150,"FEEDER")
+        val r=IescoBillScan.extract(words,today)
+        assertEquals("01002000300004",r.identity[BillIdentity.REFERENCE])
+        assertEquals("0001234567",r.identity[BillIdentity.CONSUMER])
+        assertEquals("SP777777",r.identity[BillIdentity.SERIAL])
+        assertNotNull(BillIdentity.key(r.identity))
+        assertFalse(r.fields.keys.any{it in BillIdentity.labels})
+    }
+
     @Test fun currentBillNotHistoryOrLatePayment() {
         val r=IescoBillScan.extract(bill(),today)
         assertTrue(r.recognizedIesco)

@@ -135,6 +135,15 @@ object HistoryMigrations {
         "CREATE TABLE IF NOT EXISTS confirmed_bill (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, meter INTEGER NOT NULL, revision INTEGER NOT NULL, previousId INTEGER, savedAt INTEGER NOT NULL, provenance TEXT NOT NULL, readingDate TEXT NOT NULL, units INTEGER NOT NULL, amount INTEGER NOT NULL, previous INTEGER, current INTEGER, classification TEXT NOT NULL, fpa INTEGER, taxes INTEGER, fees INTEGER, subsidy INTEGER)",
         "CREATE UNIQUE INDEX IF NOT EXISTS index_confirmed_bill_meter_readingDate_revision ON confirmed_bill(meter,readingDate,revision)"
     )
+    val V9_V10 = listOf(
+        "CREATE TABLE IF NOT EXISTS bill_meter_identity (slot INTEGER NOT NULL, consumerHash TEXT NOT NULL, referenceHash TEXT NOT NULL, serialHash TEXT NOT NULL, consumerSuffix TEXT NOT NULL, serialSuffix TEXT NOT NULL, registeredAt INTEGER NOT NULL, PRIMARY KEY(slot))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_bill_meter_identity_consumerHash ON bill_meter_identity(consumerHash)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_bill_meter_identity_referenceHash ON bill_meter_identity(referenceHash)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_bill_meter_identity_serialHash ON bill_meter_identity(serialHash)"
+    )
+    val MIGRATION_9_10 = object : Migration(9,10) {
+        override fun migrate(db: SupportSQLiteDatabase) { V9_V10.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_8_9 = object : Migration(8,9) {
         override fun migrate(db: SupportSQLiteDatabase) { V8_V9.forEach { db.execSQL(it) } }
     }
@@ -161,9 +170,10 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class], version = 9, exportSchema = true)
+@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class], version = 10, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
+    abstract fun billIdentities(): BillMeterIdentityDao
     abstract fun operations(): OperationDao
     abstract fun loads(): LoadSampleDao
     abstract fun days(): DayDao
@@ -182,7 +192,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db

@@ -57,3 +57,10 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Added two synthetic regression tests for staggered meter values and missing reading date beside a due date. Scanning now clears old drafts immediately and expands extracted optional fields for review. Latest CI pending; bundled OCR render/recognition instrumentation remains unexecuted.
 
 - Added a branch-scoped, read-only GitHub Actions workflow for the two synthetic OCR device tests, without editing Claude's shared build workflow or using signing secrets. Device result pending. The missing-reading-date regression now puts the due date inside the numerical search window to verify the explicit label boundary.
+
+## Package 3 follow-up — camera and meter identity
+
+- All earlier APK/unit/lint workflows completed successfully, including 48198061842. OCR emulator run 48198061929 failed at instrumentation compilation because PdfDocument is not Closeable; fixed fixture with explicit try/finally close. Actual OCR recognition still unverified.
+- Added exact account identity normalization, layout extraction and pure routing. Full consumer ID, reference number and serial are required; missing or conflicting identifiers require review. Persist only pseudonymous hashes and suffixes in Room v10. New pristine slots register in scan order; unbound legacy meter history requires an explicitly confirmed physical association. Never infer active changeover selection or create consumption anchors. Registry and bill save share a Room transaction.
+- Linked registry writes deliberately blocked until authoritative shared identity/meter allocation is integrated. Claude already modified BillRepository independently: integration must preserve OCR provenance, v10 migration, unique registry rows and server-side atomic registration plus bill idempotency. Do not silently allocate on a viewer.
+- Added synthetic identity/registration/migration tests. Camera UI wiring follows. No actual customer identifiers in repository.

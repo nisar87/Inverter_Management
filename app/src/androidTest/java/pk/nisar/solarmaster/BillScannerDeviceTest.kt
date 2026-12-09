@@ -43,11 +43,12 @@ class BillScannerDeviceTest {
     @Test fun singlePagePdfRecognizedWithoutPrivateSource() {
         val file=fixture(".pdf")
         try {
-            PdfDocument().use { pdf ->
+            val pdf=PdfDocument()
+            try {
                 val page=pdf.startPage(PdfDocument.PageInfo.Builder(1050,720,1).create())
                 draw(page.canvas); pdf.finishPage(page)
                 file.outputStream().use { pdf.writeTo(it) }
-            }
+            } finally { pdf.close() }
             val result=BillScanner.read(file)
             assertEquals(BillScanSource.PDF,result.source)
             assertTrue(result.draft.recognizedIesco)

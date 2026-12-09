@@ -16,7 +16,8 @@ data class BillScanDraft(
     val classification: String?,
     val ambiguous: Set<String>,
     val warnings: List<String>,
-    val recognizedIesco: Boolean
+    val recognizedIesco: Boolean,
+    val identity: Map<String,String> = emptyMap()
 ) {
     val needsReview: Set<String> get() =
         (listOf("Reading date", "Billed units", "Bill amount").filterNot(fields::containsKey) + ambiguous).toSet()
@@ -134,6 +135,42 @@ object IescoBillScan {
         fun sameRow(anchor:Span,kind:String,right:Double=Double.MAX_VALUE) =
             values(anchor.row,kind).filter { it.left>=anchor.right-h*0.25 && it.x<=right }
 
+        // Read account identifiers only below their own labels and inside the current account/meter
+        // column. Keep leading zeroes and prefixes; no O/0 or I/1 correction, barcode guessing or fuzzy matching.
+        fun identityBelow(a:Span,label:String,lo:Double,hi:Double,beforeY:Double):List<Span> {
+            val candidates=rows.indices.filter{
+                rows[it].y<a.y+h*3.6 && rows[it].y>a.y+h*0.45 && rows[it].y<beforeY
+            }.flatMap { index ->
+                val groups=mutableListOf<MutableList<BillWord>>()
+                for(w in rows[index].words.filter{it.left>=lo && it.right<=hi}) {
+                    val last=groups.lastOrNull()
+                    if(last!=null && w.left-last.last().right<=h*2.5) last.add(w)
+                    else groups.add(mutableListOf(w))
+                }
+                groups.mapNotNull{g->
+                    BillIdentity.normalize(label,g.joinToString(" "){it.text})?.let{Span(index,g,it)}
+                }
+            }
+            return candidates.distinctBy{it.value}
+        }
+        val meterSectionY=meterInfo.minOf{it.y}
+        val consumerLabels=labels("CONSUMER ID")
+        val referenceLabels=labels("REFERENCE NO","REFERENCE NUMBER")
+        for(a in referenceLabels.filter{it.y<meterSectionY}) {
+            val right=labels("TRANSFORMER").filter{abs(it.y-a.y)<=h && it.left>a.left}.minOfOrNull{it.left} ?: a.left+h*35
+            val next=consumerLabels.filter{it.y>a.y && abs(it.left-a.left)<=h*5}.minOfOrNull{it.y} ?: meterSectionY
+            add(BillIdentity.REFERENCE,identityBelow(a,BillIdentity.REFERENCE,a.left-h*2,right-h*0.2,next))
+        }
+        for(a in consumerLabels.filter{it.y<meterSectionY}) {
+            val right=labels("FEEDER").filter{abs(it.y-a.y)<=h && it.left>a.left}.minOfOrNull{it.left} ?: a.left+h*30
+            val next=labels("NAME","NAME ADDRESS").filter{it.y>a.y && abs(it.left-a.left)<=h*5}.minOfOrNull{it.y} ?: meterSectionY
+            add(BillIdentity.CONSUMER,identityBelow(a,BillIdentity.CONSUMER,a.left-h*2,right-h*0.2,next))
+        }
+        for(a in labels("METER NO","METER NUMBER").filter{m->meterInfo.any{m.y-it.y in 0.0..h*9}}) {
+            val mf=labels("MF").filter{abs(it.y-a.y)<=h && it.left>a.left}.minOfOrNull{it.left} ?: continue
+            add(BillIdentity.SERIAL,identityBelow(a,BillIdentity.SERIAL,a.left-h*2,mf-h*0.2,a.y+h*3.1))
+        }
+
         // The reading and issue dates are adjacent; never use the due date or the bill-history month.
         for(a in labels("READING DATE")) {
             val issue=labels("ISSUE DATE").filter { abs(it.y-a.y)<=h && it.x>a.x }.minByOrNull { it.x }
@@ -204,7 +241,8 @@ object IescoBillScan {
 
         val ambiguous=collected.filterValues{it.size>1}.keys.toSet()
         val selected=collected.mapNotNull{(k,v)->v.singleOrNull()?.let{k to it}}.toMap()
-        val fields=selected.filterKeys{it!="Classification"}
+        val fields=selected.filterKeys{it!="Classification" && it !in BillIdentity.labels}
+        val identity=selected.filterKeys{it in BillIdentity.labels}
         if(ambiguous.isNotEmpty()) warnings+="Conflicting values were left blank for manual review."
         val prev=fields["Previous reading"]?.let(BillInput::hundredths)
         val curr=fields["Current reading"]?.let(BillInput::hundredths)
@@ -214,6 +252,7 @@ object IescoBillScan {
         if(listOf("Reading date","Billed units","Bill amount").any{it !in fields})
             warnings+="Some required fields could not be read. Enter them from the original bill."
         if(selected["Classification"]==null) warnings+="Confirm the printed protected/unprotected category."
-        return BillScanDraft(fields,selected["Classification"],ambiguous,warnings,true)
+        if(identity.size<BillIdentity.labels.size) warnings+="Verify the account identifiers or retake the photo."
+        return BillScanDraft(fields,selected["Classification"],ambiguous,warnings,true,identity)
     }
 }
