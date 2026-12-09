@@ -65,6 +65,52 @@ object BillIdentityRepository {
         }.getOrNull()
     }
 
+    /** A linked registration requires the exact existing confirmed bill plus
+     * an explicitly reviewed physical slot and all three printed identifiers.
+     * No slot is allocated implicitly, no existing identity is replaced, and
+     * this path never inserts or corrects historical bill rows. */
+    internal data class AccountCandidate(val meter:Int,val key:BillIdentityKey,val bill:BillRecord,
+        val registered:List<BillMeterIdentityRow>,val route:BillRoute)
+    private fun linkedAllowed()=Store.ready && Store.secureOk && !Demo.on &&
+        pk.nisar.solarmaster.data.DeviceLinkRepository.member &&
+        pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()
+    private fun candidate(database:HistoryDatabase,meter:Int,key:BillIdentityKey,
+        bill:BillRecord):AccountCandidate?{
+        if(!linkedAllowed() || meter !in 0..1 || bill.meter!=meter ||
+            database.bills().newest(meter)!=bill)return null
+        val registered=database.billIdentities().all()
+        if(registered.any{it.registeredAt<=0})return null
+        val route=BillRouting.resolve(key,registered.map{it.model()},occupied(database),meter)
+        if(route.slot!=meter || route.status !in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER))return null
+        return AccountCandidate(meter,key,bill,registered,route)
+    }
+    internal fun linkedCandidate(meter:Int,key:BillIdentityKey,bill:BillRecord):AccountCandidate?=runCatching{
+        val database=db()
+        database.runInTransaction(Callable{candidate(database,meter,key,bill)})
+    }.getOrNull()
+
+    /** Only after the explicitly confirmed shared binding has been checked.
+     * A failure rolls back local registration, never creates a fake proof. */
+    internal fun registerReviewedLinked(expected:AccountCandidate,current:()->Boolean,now:Long):Boolean=runCatching{
+        if(!current() || !linkedAllowed())return@runCatching false
+        val database=db()
+        database.runInTransaction(Callable{
+            require(current() && candidate(database,expected.meter,expected.key,expected.bill)==expected)
+            if(expected.route.status==BillRouteStatus.REGISTER){
+                val k=expected.key
+                database.billIdentities().insert(BillMeterIdentityRow(expected.meter,k.consumerHash,k.referenceHash,
+                    k.serialHash,k.consumerSuffix,k.serialSuffix,now))
+            }
+            require(current() && linkedAllowed())
+            true
+        })
+    }.getOrDefault(false)
+
+    internal fun latestReviewedBill(meter:Int):BillRecord?=runCatching{
+        if(meter !in 0..1 || !linkedAllowed())return@runCatching null
+        db().bills().newest(meter)?.takeIf{linkedAllowed()}
+    }.getOrNull()
+
     fun preview(key:BillIdentityKey?,association:Int?=null):BillRoute {
         if(!standalone()) return BillRoute(BillRouteStatus.SHARED_PENDING)
         return try {

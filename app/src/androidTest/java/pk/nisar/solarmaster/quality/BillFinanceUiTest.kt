@@ -136,7 +136,9 @@ class BillFinanceUiTest {
                 sharedProjection=server)
         }
         compose.onNodeWithText("Shared bill forecast").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("PKR 1,800.00").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("PKR 1,800.00").assertCountEquals(2)
+        compose.onAllNodesWithText("PKR 1,800.00")[0].performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("PKR 1,800.00")[1].performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Typical modeled energy charge only").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Not established").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("PKR 3,000.00").assertDoesNotExist()

@@ -86,6 +86,12 @@ fun BillHistoryScreen(meter: Int, back: ()->Unit) {
             val examples=remember { IescoReferenceExamples.examples() }
             BillFinanceOverview(review,projection=null,reference=examples)
         } else BillFinanceOverview(null,null,sharedPending=true,sharedProjection=shared)
+        if(member && configured){
+            val master=remember(financeLink,financeVersion,tick){
+                DeviceLinkRepository.mayRunAutonomous()
+            }
+            LinkedBillingSetupCard(meter,history?.firstOrNull(),master)
+        }
         if(history==null) Text("Loading bill history…",color=C.dim)
         else if(history.isEmpty()) Text("No confirmed bills for $name.",color=C.dim)
         else history.forEach { bill ->
