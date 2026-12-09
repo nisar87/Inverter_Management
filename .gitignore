@@ -7,3 +7,7 @@ captures/
 *.apk
 server/ai-ledger.jsonl
 server/authority.jsonl
+server/shared.jsonl*
+server/minute-history.jsonl*
+server/authority.jsonl.lock*
+server/ai-ledger.jsonl.lock*

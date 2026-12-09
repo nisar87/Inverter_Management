@@ -8,6 +8,7 @@ const path = require('path');
 const { create } = require('../server');
 const { Authority } = require('../authority');
 const { SharedLog } = require('../shared');
+const { MinuteHistory } = require('../minute-history');
 const { Pairing } = require('../pairing');
 const { hashPasscode } = require('../auth');
 
@@ -16,9 +17,11 @@ const authority = new Authority({ file: path.join(dir, 'authority.jsonl') });
 const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen,
   isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
 const pairing = new Pairing({ authority });
-const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, publicUrl: null });
+const history=new MinuteHistory({file:path.join(dir,'minute-history.jsonl'),
+  isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy});
+const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, history, publicUrl: null });
 server.listen(Number(process.argv[3] || 0), '127.0.0.1', () => {
   console.log(JSON.stringify({ port: server.address().port, passcode: 'abcdef', dir }));
 });
 process.stdin.resume();
-process.stdin.on('end', () => { server.close(); authority.close(); shared.close(); process.exit(0); });
+process.stdin.on('end', () => { server.close(); authority.close(); shared.close(); history.close(); process.exit(0); });
