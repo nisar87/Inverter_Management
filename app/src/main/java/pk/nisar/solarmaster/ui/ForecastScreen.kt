@@ -76,6 +76,11 @@ fun ForecastScreen() {
                     Text(if(calibration==null) "At least 15 sufficiently complete days matched with historical weather are needed. Reference yield is a rough horizontal-radiation estimate, not expected actual harvest." else "Harvest estimates reflect previous installation and usage conditions. Actual production can differ because of weather, load, battery state and curtailment.",color=C.dim,fontSize=T.cap)
                     calibration?.validationMaeKwh?.let { Text("Retrospective fit error: ${it.f1()} kWh (${calibration.validationDays} held-out days; not future forecast error)",color=C.dim,fontSize=T.cap) }
                 }
+                val tomorrowPrediction = state.predictions.firstOrNull { it.date==today.plusDays(1) }
+                val hourlyPlan = remember(tomorrowPrediction,state.hours) {
+                    tomorrowPrediction?.let { SolarDayPlanning.plan(it,state.hours) }
+                }
+                SolarPlanningCard(hourlyPlan,WeatherPolicy.fresh(state.fetchedAt,now))
                 WeatherPolicy.dates(today).forEach { day ->
                     val p=state.predictions.firstOrNull { it.date==day }
                     GCard(Modifier.fillMaxWidth().padding(bottom=8.dp)) {

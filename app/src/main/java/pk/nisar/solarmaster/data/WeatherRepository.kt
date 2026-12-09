@@ -107,6 +107,7 @@ object WeatherRepository {
     }
     /** IO thread only. Requests are capped independently of inverter polling, including failed attempts. */
     @Synchronized fun refresh(force: Boolean = false, now: Long = System.currentTimeMillis()): WeatherSnapshot {
+        if (!ProductAnalysis.allowed()) return WeatherSnapshot(error = "Awaiting the master's forecast; local refresh is not authorized.").also { state.value = it }
         val s = site() ?: return WeatherSnapshot(error = "Confirm installation location to enable weather").also { state.value = it }
         val today = MeterAccounting.date(now)
         val signature = key(s)
@@ -121,13 +122,14 @@ object WeatherRepository {
             if (due && (attempt == 0L || now-attempt >= interval)) {
                 Store.quiet("weather_${kind}_attempt",now)
                 try {
+                    require(ProductAnalysis.allowed()) { "Master authority unavailable" }
                     val fresh = request(s,archive,today)
                     val parsed = days(fresh)
                     if (!archive) {
                         require(parsed.map { it.date } == listOf(today) + WeatherPolicy.dates(today))
                         require(hours(fresh).size == 168)
                     }
-                    require(site() == s) { "Installation settings changed" }
+                    require(site() == s && ProductAnalysis.allowed()) { "Installation settings or authority changed" }
                     Store.quiet("weather_${kind}_json",fresh)
                     Store.quiet("weather_${kind}_site",signature)
                     Store.quiet("weather_${kind}_time",now)
@@ -149,7 +151,7 @@ object WeatherRepository {
             val accuracy = if (MeterAccounting.date(completedAt)==today) runCatching {
                 ForecastAuditRepository.update(s,predictions,points,fetched,completedAt)
             }.getOrNull() else null
-            if (site() != s) WeatherSnapshot(error="Installation settings changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature,accuracy)
+            if (site() != s || !ProductAnalysis.allowed()) WeatherSnapshot(error="Installation settings or authority changed") else WeatherSnapshot(predictions, if(forecast.isBlank()) emptyList() else hours(forecast),fetched,model,warning,signature,accuracy)
         } catch (e: Exception) { WeatherSnapshot(error="Weather or calibration data unavailable") }.also { state.value = it }
     }
 }
