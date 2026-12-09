@@ -66,11 +66,11 @@ object C {
                       val danger: Color, val warn: Color, val accent: Color, val accentSoft: Color)
     // Midnight/jade/champagne: a distinct dark counterpart to the warm light palette.
     private val night = Pal(Color(0xFF0A121C), Color(0xFF10212A), Color(0xFF14242D), Color(0xFF14242D), Color(0xFF1B3039), Color(0x24D5E7E1), Color(0x0FFFFFFF),
-        Color(0xFFF0F6F3), Color(0xFFA8BDB8), Color(0xFFF4C775), Color(0xFF8CAFF5), Color(0xFF63D9AA), Color(0xFFF38BA6),
-        Color(0xFFFF7085), Color(0xFFFFBC72), Color(0xFF087A59), Color(0xFF79E1B2))
+        Color(0xFFF0F6F3), Color(0xFFA8BDB8), Color(0xFFF4C775), Color(0xFF8CAFF5), Color(0xFF63D9AA), Color(0xFFF593AD),
+        Color(0xFFFF899B), Color(0xFFFFBC72), Color(0xFF087A59), Color(0xFF79E1B2))
     private val day = Pal(Color(0xFFF7F4EC), Color(0xFFFFFDF7), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFEFEADC), Color(0x1F10271C), Color(0xB3FFFFFF),
-        Color(0xFF13271D), Color(0xFF52625A), Color(0xFF9A6B00), Color(0xFF2B5CC8), Color(0xFF0B7A50), Color(0xFFC72D5A),
-        Color(0xFFC21F3A), Color(0xFF9C5800), Color(0xFF0E7C57), Color(0xFF0B6B49))
+        Color(0xFF13271D), Color(0xFF52625A), Color(0xFF875800), Color(0xFF2B5CC8), Color(0xFF096D47), Color(0xFFB3254F),
+        Color(0xFFB91D36), Color(0xFF8D4D00), Color(0xFF0E7C57), Color(0xFF0B6B49))
     private val p: Pal get() = if (dark) night else day
     val bg get() = p.bg
     val bgTop get() = p.bgTop
@@ -240,10 +240,15 @@ fun AppIcon(icon: ImageVector, tint: Color = C.text, size: Int = 24, desc: Strin
 /** A tappable chip. At least 48 dp high so it is easy to hit. */
 @Composable
 fun Pill(text: String, color: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    Box(modifier.heightIn(min = if (onClick != null) 48.dp else 28.dp).clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.15f))
+    val shape = RoundedCornerShape(50)
+    // Tinted surfaces reduce the contrast of same-hue text. Keep the semantic
+    // tint and boundary, but use the readable neutral foreground for the label.
+    Box(modifier.heightIn(min = if (onClick != null) 48.dp else 28.dp).clip(shape)
+        .background(color.copy(alpha = 0.15f))
+        .border(1.dp, if (onClick != null) C.dim else color.copy(alpha = 0.65f), shape)
         .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
         .padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = color, fontSize = T.cap, fontWeight = FontWeight.SemiBold)
+        Text(text, color = C.text, fontSize = T.cap, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -398,6 +403,8 @@ fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.u
                 val tabWidth = maxOf(minimum, labelWidth + 32.dp)
                 Box(Modifier.width(tabWidth).heightIn(min = maxOf(48.dp, labelHeight + 12.dp))
                     .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
+                    .then(if (on) Modifier.border(1.dp, if (C.dark) C.accentSoft else C.accent,
+                        RoundedCornerShape(12.dp)) else Modifier)
                     .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
                     .padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                     Text(t, modifier = Modifier.width(labelWidth).heightIn(min = labelHeight),
