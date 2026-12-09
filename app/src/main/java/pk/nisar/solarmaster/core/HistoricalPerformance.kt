@@ -60,10 +60,21 @@ object HistoricalPerformance {
             !loadLimitW.isFinite() || loadLimitW !in 1.0..150_000.0 || bankV !in 6.0..120.0) return null
         val first = MeterAccounting.startOf(from) / 60_000
         val end = MeterAccounting.startOf(through.plusDays(1)) / 60_000
-        val readings = samples.asSequence().filter { it.minute in first..end }
-            .groupBy { it.minute }.mapValues { (_, rows) ->
-                rows.singleOrNull()?.let { values(it, pvLimitW, loadLimitW, bankV) }
+        // The date range is already limited to 60 days. A dense minute index
+        // bounds auxiliary storage regardless of input order or duplicate count.
+        // A second (or later) row permanently invalidates that endpoint.
+        val slots = (end-first+1).toInt()
+        val readings = arrayOfNulls<Values>(slots)
+        val seen = BooleanArray(slots)
+        for (sample in samples) {
+            if (sample.minute !in first..end) continue
+            val i = (sample.minute-first).toInt()
+            if (seen[i]) readings[i] = null
+            else {
+                seen[i] = true
+                readings[i] = values(sample,pvLimitW,loadLimitW,bankV)
             }
+        }
         val all = List(4) { Accumulator() }
         val days = (0L until length).map { offset ->
             val date = from.plusDays(offset)
@@ -74,10 +85,13 @@ object HistoricalPerformance {
             var peakOutput: Double? = null
             var minV: Double? = null
             for (m in start until finish) {
-                val a = readings[m]; val b = readings[m + 1]
-                val x = listOf(a?.solar, a?.output, a?.charge, a?.discharge)
-                val y = listOf(b?.solar, b?.output, b?.charge, b?.discharge)
-                for (i in 0..3) { acc[i].add(x[i], y[i]); all[i].add(x[i], y[i]) }
+                val i = (m-first).toInt()
+                val a = readings[i]; val b = readings[i+1]
+                // No per-minute temporary lists or boxed timestamp lookup.
+                acc[0].add(a?.solar,b?.solar); all[0].add(a?.solar,b?.solar)
+                acc[1].add(a?.output,b?.output); all[1].add(a?.output,b?.output)
+                acc[2].add(a?.charge,b?.charge); all[2].add(a?.charge,b?.charge)
+                acc[3].add(a?.discharge,b?.discharge); all[3].add(a?.discharge,b?.discharge)
                 a?.solar?.let { peakSolar = maxOf(peakSolar ?: it, it) }
                 a?.output?.let { peakOutput = maxOf(peakOutput ?: it, it) }
                 a?.voltage?.let { minV = minOf(minV ?: it, it) }
