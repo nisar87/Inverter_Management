@@ -123,6 +123,8 @@ class AdaptiveQualityUiTest {
         compose.onNodeWithText("Forecast").performScrollTo().assertIsNotSelected().performClick()
         compose.onNodeWithText("Forecast").assertIsSelected()
         compose.onNodeWithText("Overview").assertIsNotSelected()
+        // Capture before assertions so failure artifacts show the actual layout.
+        capture("adaptive-selected-tabs-light-360-1_5x")
         // Semantics alone can pass for a visibly clipped label. Assert the actual
         // laid-out text fits every tab, even if horizontal scrolling is needed.
         for (label in listOf("Overview", "Forecast", "History")) {
@@ -131,7 +133,10 @@ class AdaptiveQualityUiTest {
             val layouts = mutableListOf<TextLayoutResult>()
             textNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> action(layouts) }
             assertTrue("No text layout for " + label, layouts.isNotEmpty())
-            assertTrue("Clipped text: " + label, layouts.all { !it.hasVisualOverflow })
+            assertTrue("Clipped text: " + label + " layouts=" + layouts.joinToString {
+                "size=" + it.size + " constraints=" + it.layoutInput.constraints +
+                    " widthOverflow=" + it.didOverflowWidth + " heightOverflow=" + it.didOverflowHeight
+            }, layouts.all { !it.hasVisualOverflow })
         }
         compose.onNodeWithText("Forecast").performScrollTo()
         capture("adaptive-selected-tabs-light-360-1_5x")

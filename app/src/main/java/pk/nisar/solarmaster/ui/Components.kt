@@ -41,6 +41,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -351,25 +353,39 @@ fun RingGauge(fraction: Float, color: Color, big: String, small: String, size: I
 /** Swipeable tabs under an area title. The tab row scrolls when there are many. */
 @Composable
 fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.unit.Dp = 20.dp, onSelect: (Int) -> Unit) {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    // Use the exact same explicit style for measurement and rendering. A natural
+    // wrap-content size alone did not prevent overflow at large font scales.
+    val regular = TextStyle(fontFamily = Inter, fontSize = T.cap, fontWeight = FontWeight.Medium,
+        lineHeight = 18.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center)
+    val chosen = regular.copy(fontWeight = FontWeight.SemiBold)
     BoxWithConstraints(Modifier.padding(horizontal = edge).fillMaxWidth()
         .clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)) {
-        // Horizontal scroll supplies unbounded width to the content. Never give
-        // a text label a weighted fixed share of that viewport: it can clip at
-        // enlarged font sizes even when its semantics still contain all text.
         val spacing = 4.dp
         val minimum = if (tabs.size in 1..3)
             ((maxWidth - spacing * (tabs.size - 1)) / tabs.size).coerceAtLeast(72.dp)
         else 72.dp
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(spacing)) {
             tabs.forEachIndexed { i, t ->
                 val on = i == selected
-                Box(Modifier.widthIn(min = minimum).heightIn(min = 48.dp)
+                // Size for both weights so selecting a tab cannot resize/clip it.
+                // Allow extra pixels for font rasterization/rounding at large scale.
+                val normalLayout = textMeasurer.measure(AnnotatedString(t), style = regular,
+                    softWrap = false, maxLines = 1)
+                val selectedLayout = textMeasurer.measure(AnnotatedString(t), style = chosen,
+                    softWrap = false, maxLines = 1)
+                val labelWidth = with(density) { maxOf(normalLayout.size.width, selectedLayout.size.width).toDp() } + 4.dp
+                val labelHeight = with(density) { maxOf(normalLayout.size.height, selectedLayout.size.height).toDp() } + 4.dp
+                val tabWidth = maxOf(minimum, labelWidth + 32.dp)
+                Box(Modifier.width(tabWidth).heightIn(min = maxOf(48.dp, labelHeight + 12.dp))
                     .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
                     .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
                     .padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                    Text(t, color = if (on) Color.White else C.dim, fontSize = T.cap,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
+                    Text(t, modifier = Modifier.width(labelWidth).heightIn(min = labelHeight),
+                        color = if (on) Color.White else C.dim, style = if (on) chosen else regular,
+                        softWrap = false, maxLines = 1)
                 }
             }
         }
