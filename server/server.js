@@ -16,6 +16,7 @@ const { SharedLog } = require('./shared');
 const { MinuteHistory } = require('./minute-history');
 const { SolarOutlook } = require('./solar-outlook');
 const { BillingRegistry } = require('./billing-registry');
+const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
@@ -31,6 +32,12 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
   const solarOutlook=authority?new SolarOutlook({now:now||Date.now,
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&
       authority.status().controllerHealthy&&authority.status().state==='active'}):null;
+  const financeProjection=authority&&shared&&billing&&history?new FinanceProjection({
+    now:now||Date.now,
+    authorityTag:(id,g)=>authority.advisoryAuthorityTag(id,g),
+    registry:()=>history.reason()||billing.streamId!==history.streamId?null:billing.read(),
+    ledger:()=>shared.financeLedgerStamp()
+  }):null;
   const readBody=(req,limit=4096)=>new Promise((ok,fail)=>{
     let chunks=[],size=0,tooLarge=false;
     req.on('data',c=>{
@@ -120,6 +127,23 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
           if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
           const r=billing.write(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
+      if(req.url==='/api/device/finance/projection/fence'){
+        if(!financeProjection)return send(res,409,{ok:false,reason:'billing_unavailable'});
+        if(req.method!=='GET')return send(res,405,{ok:false,reason:'method'});
+        const r=financeProjection.fence(me,authority.generation);
+        return send(res,r.ok?200:r.reason==='not_controller'?403:409,r);
+      }
+      if(req.url==='/api/device/finance/projection'){
+        if(!financeProjection)return send(res,409,{ok:false,reason:'billing_unavailable'});
+        if(req.method==='GET')return send(res,200,financeProjection.read());
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=financeProjection.publish(me,b);
           return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
         }
         return send(res,405,{ok:false,reason:'method'});

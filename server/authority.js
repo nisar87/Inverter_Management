@@ -43,6 +43,7 @@ class Authority {
     this.transfer = null;                // { from, to, nonce, at }
     this.intent = { mode: 'AUTO', gen: 0, by: null, opId: null, at: null };
     this.ops = new Map();                // opId -> { fp, result }  durable: replayed from the journal, never evicted
+    this.heartbeatRun = 0;               // local advisory snapshot continuity, never persisted
     this.heartbeatState = null;          // { at (monotonic), gen } memory only: after a restart the controller is "unknown"
     this.corrupt = null;                 // reason string when the journal cannot be trusted
     this.fault = false;                  // set after an uncertain write; cleared only by restarting
@@ -197,8 +198,18 @@ class Authority {
   heartbeat(id, generation) {
     const g = this._guard(); if (g) return g;
     if (this.controllerId == null || id !== this.controllerId || generation !== this.generation) return { ok: false, reason: 'not_controller' };
+    if(!this._fresh())this.heartbeatRun++;
     this.heartbeatState = { at: this.mono(), gen: this.generation };
     return { ok: true };
+  }
+
+  /** Private, process-local identity for advisory publication. It changes
+   * after heartbeat interruption, authority transfer or credential rotation.
+   * Never include the returned tag in any response or log. */
+  advisoryAuthorityTag(id,generation){
+    if(id!==this.controllerId||generation!==this.generation||!this.status().controllerHealthy)return null;
+    const d=this.devices.get(id);
+    return d&&!d.revoked?generation+':'+this.heartbeatRun+':'+d.tokenHash:null;
   }
 
   /** Short local-work lease, independent of AUTO/manual intent. Never issued to

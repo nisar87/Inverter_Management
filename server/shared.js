@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
+const {ledgerStamp}=require('./finance-projection');
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY = /^[A-Za-z][A-Za-z0-9_.]{0,39}$/;
@@ -162,6 +163,7 @@ class SharedLog {
     this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
+    this.financeLedgerCache=null;
     this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
@@ -433,6 +435,18 @@ class SharedLog {
     return null;
   }
 
+  /** Read-only evidence stamp for an advisory cost snapshot. Cache the
+   * bounded ledger scan by relevant collection revisions; unrelated reports,
+   * preferences and heartbeats do not invalidate it. */
+  financeLedgerStamp(){
+    if(this._guard())return null;
+    const key=[this.colRev.meter,this.colRev.meterSel,this.colRev.bill].join(':');
+    if(this.financeLedgerCache?.key===key)return this.financeLedgerCache.value;
+    const value=ledgerStamp(this.events,this.colRev);
+    this.financeLedgerCache={key,value};
+    return value;
+  }
+
   /** Current confirmed revision of an actual bill, not an account attestation. */
   latestBillEvidence(meter,date){
     if(this._guard())return null;
@@ -547,7 +561,7 @@ class SharedLog {
     }
     // Rebuild derived state from what was kept.
     const keepRevs = new Set(keep.map((e) => e.rev));
-    this.events = keep; this.floors = floors; this.compactions++;
+    this.events = keep; this.floors = floors; this.compactions++; this.financeLedgerCache=null;
     this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map(); this.latestBills=new Map();
     this.opTail = opTail; for (const [o, r] of opTail) this.ops.set(o, { fp: null, result: { ok: true, rev: r } });
     const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();
