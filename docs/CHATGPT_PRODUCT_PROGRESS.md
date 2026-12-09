@@ -36,3 +36,10 @@ Integration ownership: WeatherRepository.kt, ForecastScreen.kt, HistoryScreen.kt
 - Added guarded master/standalone eligibility to new analysis, no fallback when server configuration remains but its credentials are absent, and explicit awaiting-master night-plan status. The master-sync integration must replace this temporary gate and publish snapshots.
 - Preserve the forecast ledger after clock rollback; malformed stored ledgers are not silently overwritten. Clear ledger on site change/consent withdrawal. Added a regression test for clock rollback.
 - Package 2 CI and this hardening commit still need verification; no hardware, hosting, API spend or release action.
+
+## Package 3 — IESCO bill scanning (parser)
+
+- Previous product CI runs 48195595925 and 48195802301 also succeeded; no emulator coverage under the old workflow branch filter.
+- Inspected the owner's two private single-page bill layouts, including paid and unpaid variants. No customer identifiers, source files, addresses, barcodes or private bill data added to Git.
+- Implemented conservative positioned-word extraction for current meter readings, units, reading date, payable amount, printed category, taxes, FPA and subsidies. Repeated bill history, late amounts, tax percentages and unknown fields are not substituted. Conflicts stay blank for review; reading discrepancies warn instead of being corrected.
+- Added six synthetic parser tests. Android document picker and bundled local OCR adapter follow in the next commit. Parser CI pending.
