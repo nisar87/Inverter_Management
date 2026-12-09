@@ -93,6 +93,7 @@ class ProductPlanningUiTest {
         compose.onNodeWithText("Forecast radiation, not measured panel output").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Hide hourly forecast").performScrollTo().performClick()
         compose.onNodeWithText("Tomorrow's energy demand").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Demand evidence").performScrollTo().assertIsDisplayed()
         screenshot("demand-dark-compact")
         compose.onNodeWithText("Demand evidence").performScrollTo().performClick()
         compose.onNodeWithText("23:00 – 00:00").performScrollTo().assertIsDisplayed()

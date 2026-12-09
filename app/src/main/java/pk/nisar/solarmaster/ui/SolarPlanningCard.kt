@@ -64,6 +64,7 @@ internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
         TextButton(onClick={expanded=!expanded}) { Text(if(expanded) "Hide hourly forecast" else "Hourly forecast details") }
         if (expanded) {
             Text("Forecast radiation, not measured panel output",color=C.dim,fontSize=T.cap)
+            Text("Hourly energy is allocated from the daily estimate, not a separate harvest prediction. Check live demand, battery reserve and equipment limits. No automatic switching or appliance scheduling.",color=C.dim,fontSize=T.cap)
             plan.hours.forEach { h ->
                 val label=h.startsAt.format(planningHourFormat)+" – "+h.endsAt.format(planningHourFormat)
                 val energy=h.harvestKwh ?: h.referenceKwh
@@ -74,7 +75,7 @@ internal fun SolarPlanningCard(plan: SolarDayPlan?, fresh: Boolean) {
                     (h.rainMm?.let { " · ${it.f1()} mm rain" } ?: ""))
             }
         }
-        Text("Hourly energy is an allocation of the daily estimate, not a separate harvest prediction or available spare power. Check live demand, battery reserve and equipment limits. No automatic switching or appliance scheduling.",color=C.dim,fontSize=T.cap)
+        Text("Estimated energy, not available spare power. Check live demand and reserve.",color=C.dim,fontSize=T.cap)
     }
 }
 

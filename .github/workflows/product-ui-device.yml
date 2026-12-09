@@ -12,6 +12,11 @@ on:
       - 'app/src/main/java/pk/nisar/solarmaster/ui/HomeDashboardCards.kt'
       - 'app/src/main/java/pk/nisar/solarmaster/core/HomePowerEvidence.kt'
       - 'app/src/androidTest/java/pk/nisar/solarmaster/HomeDashboardUiTest.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/ui/InsightsCard.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/ui/GridForecastCard.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/ui/SunsetAuditCard.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/core/InstallationReviewAnalysis.kt'
+      - 'app/src/androidTest/java/pk/nisar/solarmaster/ProductEvidenceUiTest.kt'
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,6 +60,10 @@ jobs:
             cat home-instrumentation.txt
             adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
             grep -Eq '^OK \(4 tests\)' home-instrumentation.txt
+            adb shell am instrument -w -e class pk.nisar.solarmaster.ProductEvidenceUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > evidence-instrumentation.txt
+            cat evidence-instrumentation.txt
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
+            grep -Eq '^OK \(5 tests\)' evidence-instrumentation.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -62,4 +71,5 @@ jobs:
           path: |
             planning-instrumentation.txt
             home-instrumentation.txt
+            evidence-instrumentation.txt
             product-review/

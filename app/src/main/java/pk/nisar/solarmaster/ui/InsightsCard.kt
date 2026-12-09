@@ -61,10 +61,10 @@ internal fun InstallationReviewCard(review:InstallationReview?,busy:Boolean=fals
             },color=C.dim,fontSize=T.cap)
         }else{
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                if(!monthly) Button(onClick={monthly=false},modifier=Modifier.weight(1f)){Text("Last 7 days")}
-                else OutlinedButton(onClick={monthly=false},modifier=Modifier.weight(1f)){Text("Last 7 days")}
-                if(monthly) Button(onClick={monthly=true},modifier=Modifier.weight(1f)){Text("Last 30 days")}
-                else OutlinedButton(onClick={monthly=true},modifier=Modifier.weight(1f)){Text("Last 30 days")}
+                if(!monthly) Button(onClick={monthly=false},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=8.dp,vertical=10.dp)){Text("7 days")}
+                else OutlinedButton(onClick={monthly=false},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=8.dp,vertical=10.dp)){Text("7 days")}
+                if(monthly) Button(onClick={monthly=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=8.dp,vertical=10.dp)){Text("30 days")}
+                else OutlinedButton(onClick={monthly=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=8.dp,vertical=10.dp)){Text("30 days")}
             }
             val period=if(monthly)review.month else review.week
             Text("${period.from} – ${period.through} · completed local dates",color=C.dim,fontSize=T.cap)

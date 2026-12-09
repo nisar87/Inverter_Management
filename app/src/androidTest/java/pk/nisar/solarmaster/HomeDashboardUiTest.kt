@@ -96,7 +96,7 @@ class HomeDashboardUiTest {
         render(fresh.copy(quality=HomeReadingQuality.PARTIAL,inverterGridW=null,batteryDcW=null),true,compact=true)
         compose.onNodeWithText("Some readings unavailable").assertIsDisplayed()
         compose.onNodeWithText("Inverter grid").performScrollTo().assertIsDisplayed()
-        compose.onAllNodesWithText("Unavailable").assertCountEquals(2)
+        compose.onAllNodesWithText("No reading").assertCountEquals(2)
         compose.onNodeWithText("0 W").assertDoesNotExist()
         screenshot("home-partial-dark-compact")
         compose.onNodeWithText("Reading details").performScrollTo().performClick()
@@ -108,7 +108,7 @@ class HomeDashboardUiTest {
     @Test fun staleAndOfflineHaveNoInventedPowerOrBreakerClaims(){
         render(HomePower(HomeReadingQuality.STALE),false)
         compose.onNodeWithText("Inverter readings are stale").assertIsDisplayed()
-        compose.onAllNodesWithText("Unavailable").assertCountEquals(4)
+        compose.onAllNodesWithText("No reading").assertCountEquals(4)
         compose.onNodeWithText("0 W").assertDoesNotExist()
         compose.onNodeWithText("OFF").assertDoesNotExist()
         screenshot("home-stale-light")

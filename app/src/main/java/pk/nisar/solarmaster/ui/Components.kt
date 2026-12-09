@@ -61,7 +61,7 @@ object C {
         Color(0xFFFF7085), Color(0xFFFFBC72), Color(0xFF087A59), Color(0xFF79E1B2))
     private val day = Pal(Color(0xFFF7F4EC), Color(0xFFFFFDF7), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFEFEADC), Color(0x1F10271C), Color(0xB3FFFFFF),
         Color(0xFF13271D), Color(0xFF52625A), Color(0xFF9A6B00), Color(0xFF2B5CC8), Color(0xFF0B7A50), Color(0xFFC72D5A),
-        Color(0xFFC21F3A), Color(0xFF9C5800), Color(0xFF0E7C57), Color(0xFF0E7C57))
+        Color(0xFFC21F3A), Color(0xFF9C5800), Color(0xFF0E7C57), Color(0xFF0B6B49))
     private val p: Pal get() = if (dark) night else day
     val bg get() = p.bg
     val bgTop get() = p.bgTop
@@ -99,7 +99,15 @@ object T {
 }
 
 private fun scheme() = (if (C.dark) darkColorScheme() else lightColorScheme()).copy(
-    primary = C.accent, onPrimary = Color.White, secondary = C.batt, tertiary = C.solar,
+    // Material text and outlined controls use a high-contrast foreground primary.
+    // Keep the darker manual-control fill C.accent with its white label separately.
+    primary = C.accentSoft, onPrimary = if (C.dark) C.bg else Color.White,
+    secondary = C.batt, onSecondary = if (C.dark) C.bg else Color.White,
+    tertiary = C.solar, onTertiary = if (C.dark) C.bg else Color.White,
+    primaryContainer = C.card2, onPrimaryContainer = C.text,
+    secondaryContainer = C.card2, onSecondaryContainer = C.text,
+    tertiaryContainer = C.card2, onTertiaryContainer = C.text,
+    surfaceTint = C.accentSoft,
     background = C.bg, surface = C.card, surfaceVariant = C.card2, onBackground = C.text,
     onSurface = C.text, onSurfaceVariant = C.dim, outline = C.line, error = C.danger,
     surfaceContainer = C.card, surfaceContainerHigh = C.card2, surfaceContainerHighest = C.card2,

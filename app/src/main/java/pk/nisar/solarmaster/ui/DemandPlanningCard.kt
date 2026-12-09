@@ -49,8 +49,7 @@ internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandCo
         if(solar!=null) {
             RowItem("Direct solar scenario gap","${solar.directSolarGapKwh.f1()} kWh",
                 "Additional energy from storage or supply in this illustrative hourly comparison")
-            Text("Not predicted grid import. Assumes 90% PV-to-AC conversion and no battery energy shifted between hours; excludes grid-only appliances and losses other than this assumption.",
-                color=C.dim,fontSize=T.cap)
+            Text("Not grid import. Illustrative 90% PV-to-AC conversion; no battery energy shifted between hours.",color=C.dim,fontSize=T.cap)
         } else Text("A fresh, learned solar estimate and complete hourly weather are needed for the comparison.",color=C.dim,fontSize=T.cap)
         TextButton(onClick={details=!details}) { Text(if(details) "Hide demand evidence" else "Demand evidence") }
         if(details) {
@@ -65,7 +64,7 @@ internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandCo
                     "${b.lowKwh.f1()}–${b.highKwh.f1()} kWh historical scenario" +
                     (solar?.hours?.get(i)?.let { " · ${it.typicalSolarAcKwh.f1()} kWh direct solar scenario" } ?: ""))
             }
-            Text("Per-hour typical values and daily percentiles are independent summaries. Small gaps widen the historical scenarios; missing data are never measured zero. Saved legacy history is not yet installation-bound. Actual meter budget and battery readiness are separate; no switching recommendation is derived here.",color=C.dim,fontSize=T.cap)
+            Text("The solar comparison excludes grid-only appliances and losses beyond the conversion assumption. Per-hour typical values and daily percentiles are independent summaries. Small gaps widen the historical scenarios; missing data are never measured zero. Saved legacy history is not yet installation-bound. Actual meter budget and battery readiness are separate; no switching recommendation is derived here.",color=C.dim,fontSize=T.cap)
         }
     }
 }

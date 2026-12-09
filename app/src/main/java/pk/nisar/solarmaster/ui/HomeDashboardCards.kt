@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,7 +34,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 
-private fun watts(w:Double?)=w?.let{"${abs(it).f0()} W"} ?: "Unavailable"
+private fun watts(w:Double?)=w?.let{"${abs(it).f0()} W"}
 private val homeClock=DateTimeFormatter.ofPattern("HH:mm",Locale.ENGLISH)
 
 @Composable
@@ -67,45 +68,53 @@ internal fun HomeEnergyCard(power:HomePower,onBattery:()->Unit={}) {
                 "Live energy will appear when the inverter reports. Meter and maintenance records remain separate.",
                 color=C.dim,fontSize=T.body)
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            EnergyNode("Solar",watts(power.solarW),Ic.Sun,C.solar,Modifier.weight(1f))
-            EnergyNode("Inverter grid",watts(power.inverterGridW),Ic.GridOn,C.grid,Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            EnergyNode("Solar",watts(power.solarW),Ic.Sun,C.solar,Modifier.weight(1f).fillMaxHeight())
+            EnergyNode("Inverter grid",watts(power.inverterGridW),Ic.GridOn,C.grid,Modifier.weight(1f).fillMaxHeight())
         }
         EnergyJunction(power)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             val batteryLabel=when{
                 power.batteryDcW==null->"Battery DC"
                 power.batteryDcW>5->"Battery charging"
                 power.batteryDcW< -5->"Battery discharging"
                 else->"Battery near idle"
             }
-            EnergyNode(batteryLabel,watts(power.batteryDcW),Ic.Battery,C.batt,Modifier.weight(1f),
+            EnergyNode(batteryLabel,watts(power.batteryDcW),Ic.Battery,C.batt,Modifier.weight(1f).fillMaxHeight(),
                 onClick=if(power.quality==HomeReadingQuality.DEMO)null else onBattery)
-            EnergyNode("Inverter output",watts(power.inverterLoadW),Ic.House,C.load,Modifier.weight(1f))
+            EnergyNode("Inverter output",watts(power.inverterLoadW),Ic.House,C.load,Modifier.weight(1f).fillMaxHeight())
         }
         Spacer(Modifier.height(8.dp))
-        Text("Inverter grid draw is not the breaker position or total household grid consumption.",color=C.dim,fontSize=T.cap)
+        Text("Inverter grid draw ≠ whole-house grid use.",color=C.dim,fontSize=T.cap)
         TextButton(onClick={details=!details}){Text(if(details)"Hide reading details" else "Reading details")}
         if(details){
             RowItem("Reported battery level",power.reportedPct?.let{"${it.f0()}%"} ?: "Unavailable",
                 "Inverter-reported, not calibrated charge")
             RowItem("Battery voltage",power.batteryV?.let{"${it.f1()} V"} ?: "Unavailable")
             RowItem("Inverter temperature",power.inverterTemperatureC?.let{"${it.f0()}°C"} ?: "Unavailable")
-            Text("DC battery watts are estimated from simultaneous voltage and currents. Missing measurements are not zero. Inverter temperature is not battery temperature.",color=C.dim,fontSize=T.cap)
+            Text("Inverter grid draw does not establish physical breaker position. DC battery watts are estimated from simultaneous voltage and currents. Missing measurements are not zero. Inverter temperature is not battery temperature.",color=C.dim,fontSize=T.cap)
         }
     }
 }
 
 @Composable
-private fun EnergyNode(label:String,value:String,icon:ImageVector,color:Color,modifier:Modifier,onClick:(()->Unit)?=null){
-    val content:@Composable ColumnScope.()->Unit={
+private fun EnergyNode(label:String,value:String?,icon:ImageVector,color:Color,modifier:Modifier,onClick:(()->Unit)?=null){
+    val shape=RoundedCornerShape(18.dp)
+    Column(modifier.clip(shape).background(C.glass)
+        .border(1.dp,C.line,shape)
+        .then(if(onClick!=null)Modifier.clickable{onClick()}else Modifier)
+        .padding(horizontal=12.dp,vertical=12.dp)){
         AppIcon(icon,color,22)
         Spacer(Modifier.height(4.dp))
-        Text(value,color=if(value=="Unavailable")C.dim else color,fontSize=if(value=="Unavailable")T.body else 18.sp,fontWeight=FontWeight.Bold)
-        Text(label,color=C.dim,fontSize=T.cap)
+        if(value==null){
+            Text("—",color=C.dim,fontSize=18.sp,fontWeight=FontWeight.Bold)
+            Text(label,color=C.text,fontSize=T.cap)
+            Text("No reading",color=C.dim,fontSize=T.cap)
+        }else{
+            Text(value,color=color,fontSize=18.sp,fontWeight=FontWeight.Bold)
+            Text(label,color=C.dim,fontSize=T.cap)
+        }
     }
-    // Use the same card interaction semantics as other navigable product surfaces.
-    GCard(modifier=modifier,onClick=onClick){content()}
 }
 
 @Composable
@@ -242,7 +251,7 @@ internal fun HomeMeterPanel(names:List<String>,active:Int?,remaining:List<Long?>
             Text(left?.let{"${(it/100.0).f1()} kWh left"} ?: "Check meter readings",
                 color=if(left==null || left==0L)C.warn else C.batt,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
             if(left!=null)LinearProgressIndicator(progress={(1.0-left/MeterLedger.TARGET_HUNDREDTHS.toDouble()).toFloat()},
-                modifier=Modifier.fillMaxWidth().padding(top=4.dp),color=if(left<3400)C.warn else C.batt)
+                modifier=Modifier.fillMaxWidth().padding(top=4.dp),color=if(left<3400)C.warn else C.batt,trackColor=C.line)
         }
         Text("Calendar and billing limits must both be known. No allowance is invented from incomplete or stale readings.",color=C.dim,fontSize=T.cap)
     }
