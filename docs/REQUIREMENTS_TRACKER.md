@@ -76,6 +76,7 @@ Handover checkpoint 3283590 passed run 48156286689. The branch then advanced (74
 - d0475cc (shared log), 5186073 (command lease), 865e5f6: the emulator job for 5186073 failed to compile one stale test reference (run 48187942865), fixed in 865e5f6.
 - df36814 (run 48189331903) failed to compile (wrong repository imports), fixed in f976cb3.
 - f976cb3 (run 48190078908): green, both jobs: P1 server shared log + Android command lease, P2 evidence correctness.
+- claude/shared-architecture, 2065e05 (run 48200931734): green; Android shared sync, pairing, request lifecycle, Switching/Changes/Phones screens, and `RealServerTest` (8 tests, skipped=0) against the real Node server including outage/restart. Details and limitations: docs/CLAUDE_ARCHITECTURE_PROGRESS.md. App-side evidence is unit/CI only; no real phones, hosting or actuator.
 - Later commits: check the commit-specific Actions run; do not infer status from this file.
 
 Needs live hardware, credentials or owner approval (nothing was done): breaker actuation and commissioning, real OpenAI key and first paid call, server host/TLS provisioning, enrolling real phones, Tuya historical-consumption access beyond current credentials, release signing.
