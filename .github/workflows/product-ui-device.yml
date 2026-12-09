@@ -8,6 +8,10 @@ on:
       - 'app/src/main/java/pk/nisar/solarmaster/ui/SolarPlanningCard.kt'
       - 'app/src/main/java/pk/nisar/solarmaster/ui/DemandPlanningCard.kt'
       - 'app/src/androidTest/java/pk/nisar/solarmaster/ProductPlanningUiTest.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/ui/Dashboard.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/ui/HomeDashboardCards.kt'
+      - 'app/src/main/java/pk/nisar/solarmaster/core/HomePowerEvidence.kt'
+      - 'app/src/androidTest/java/pk/nisar/solarmaster/HomeDashboardUiTest.kt'
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,10 +51,15 @@ jobs:
             cat planning-instrumentation.txt
             adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
             grep -Eq '^OK \(4 tests\)' planning-instrumentation.txt
+            adb shell am instrument -w -e class pk.nisar.solarmaster.HomeDashboardUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > home-instrumentation.txt
+            cat home-instrumentation.txt
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
+            grep -Eq '^OK \(4 tests\)' home-instrumentation.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: product-planning-ui-review
           path: |
             planning-instrumentation.txt
+            home-instrumentation.txt
             product-review/

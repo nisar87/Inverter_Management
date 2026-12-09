@@ -98,11 +98,10 @@ internal fun HomeEnergyCard(power:HomePower,onBattery:()->Unit={}) {
 
 @Composable
 private fun EnergyNode(label:String,value:String,icon:ImageVector,color:Color,modifier:Modifier,onClick:(()->Unit)?=null){
-    val shape=RoundedCornerShape(18.dp)
     val content:@Composable ColumnScope.()->Unit={
         AppIcon(icon,color,22)
         Spacer(Modifier.height(4.dp))
-        Text(value,color=if(value=="Unavailable")C.dim else color,fontSize=18.sp,fontWeight=FontWeight.Bold)
+        Text(value,color=if(value=="Unavailable")C.dim else color,fontSize=if(value=="Unavailable")T.body else 18.sp,fontWeight=FontWeight.Bold)
         Text(label,color=C.dim,fontSize=T.cap)
     }
     // Use the same card interaction semantics as other navigable product surfaces.
