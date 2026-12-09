@@ -87,7 +87,7 @@ const TYPES = {
   'request.authorize': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
   'request.execute': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
   'request.readback': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && str(p.observed, 40) },
-  'request.confirm': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'outcome']) && ID.test(p.requestId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) },
+  'request.confirm': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'outcome', 'reason']) && ID.test(p.requestId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) && (p.reason === undefined || str(p.reason, 80)) },
   'request.review': { col: 'request', who: () => 'controller', check: (p) => only(p, ['requestId', 'observed']) && ID.test(p.requestId) && str(p.observed, 40) },
   'request.cancel': { col: 'request', check: (p) => only(p, ['requestId']) && ID.test(p.requestId) },
   // Written only by the server itself when a request or command lapses, or when its authority ends.
@@ -163,7 +163,7 @@ class SharedLog {
     else if (e.type.startsWith('request.') || e.type === 'sys.lapse') {
       const r = this.requests.get(p.requestId) || this.commands.get(p.requestId);
       if (r) {
-        r.events.push(e.rev); r.stateAt = e.at;
+        r.events.push(e.rev); r.stateAt = e.at; if (e.type === 'request.confirm' && p.reason) r.reason = p.reason;
         const s = { 'request.authorize': 'AUTHORIZED', 'request.execute': 'EXECUTING', 'request.readback': 'READBACK', 'request.confirm': p.outcome, 'request.review': 'REVIEWED', 'request.cancel': 'CANCELLED', 'sys.lapse': p.state }[e.type];
         if (s) r.state = s;
         if (e.type === 'request.authorize') r.gen = e.gen;
@@ -293,6 +293,8 @@ class SharedLog {
     if (type === 'request.readback') return r.state === 'EXECUTING' ? (live(r) ? { gen: generation } : { ok: false, reason: 'authority_changed' }) : { ok: false, reason: 'not_executing' };
     if (type === 'request.confirm') {
       if (p.outcome === 'CONFIRMED' && r.state !== 'READBACK') return { ok: false, reason: 'readback_required' };
+      // The master may refuse a request it has not authorized (nothing was done), for example while switching is not commissioned.
+      if (r.state === 'OPEN' && p.outcome === 'REJECTED') return this.isController(deviceId, generation) && generation === this.generation() ? { gen: generation } : { ok: false, reason: 'authority_changed' };
       if (!['AUTHORIZED', 'EXECUTING', 'READBACK'].includes(r.state)) return { ok: false, reason: 'not_confirmable' };
       return live(r) ? { gen: generation } : { ok: false, reason: 'authority_changed' };
     }

@@ -155,4 +155,63 @@ class RealServerTest {
         assertEquals(1, r.applied)                                                                       // got the first bill back
         assertEquals(2, fresh.store.bills.size)
     }
+
+    private class FakeBreaker(var closed: Boolean, override val enabled: Boolean = true, val onSwitch: () -> Unit = {}, val obeys: Boolean = true) : GridActuator {
+        var sends = 0
+        override fun readState(): Boolean? = closed
+        override fun switchTo(on: Boolean): Boolean { sends++; onSwitch(); if (obeys) closed = on; return true }
+    }
+
+    private fun twoPhones(): Triple<Phone, Phone, Long> {
+        val master = pairPhone("phone-master-0001", "Master", code()) { null }
+        val gen = master.link.status().value!!.generation; master.link.heartbeat(gen)
+        val second = pairPhone("phone-second-0002", "Second", master.link.createPairingCode().value!!.code) { null }
+        return Triple(master, second, gen)
+    }
+
+    @Test fun aSecondaryPhoneRequestsAndOnlyTheMasterActsAndWhileSwitchingIsNotCommissionedEveryRequestIsRefusedHonestly() {
+        val (master, second, gen) = twoPhones()
+        val rq = GridRequests.submit(second.link, true).value!!
+        assertEquals("request_in_progress", GridRequests.submit(second.link, false).reason)
+        // The secondary cannot authorize or confirm on its own.
+        assertEquals("not_controller", second.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "x-1", gen).reason)
+        val closed = RequestExecutor(master.link, NoActuator, { gen }, { 1850.0 })
+        assertEquals(listOf("REJECTED"), closed.process().map { it.result })
+        assertTrue(second.link.sharedState(0).value!!.requests.isEmpty())
+        assertTrue(second.link.sharedState(0).value!!.events.none { it.type == "grid.switch" }, "a refused request is never shown as a switching event")
+        assertTrue(GridRequests.submit(second.link, true).ok, "the next request is allowed once the first was refused")
+    }
+
+    @Test fun anEnabledBreakerGetsTheFullAuthorizeExecuteReadBackConfirmFlowAndTheTimelineShowsTheRealChange() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        val rq = GridRequests.submit(second.link, true).value!!
+        val done = RequestExecutor(master.link, breaker, { gen }, { 1850.0 }).process()
+        assertEquals(listOf("CONFIRMED"), done.map { it.result }); assertEquals(1, breaker.sends)
+        // Running it again changes nothing: the request is finished and the command is not repeated.
+        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1850.0 }).process().isEmpty()); assertEquals(1, breaker.sends)
+        val tl = SharedProjection.timeline(second.link.sharedState(0).value!!.events)
+        assertEquals(1, tl.size); assertEquals("MANUAL", tl[0].source); assertEquals("ON", tl[0].action); assertEquals("CONFIRMED", tl[0].result); assertEquals(rq, tl[0].requestId); assertEquals(1850.0, tl[0].solarW!!, 0.0)
+        // A breaker that does not obey is recorded as unconfirmed, never as done.
+        val stubborn = FakeBreaker(closed = true, obeys = false)
+        GridRequests.submit(second.link, false)
+        assertEquals(listOf("UNCONFIRMED"), RequestExecutor(master.link, stubborn, { gen }, { null }).process().map { it.result })
+        assertEquals("UNCONFIRMED", SharedProjection.timeline(second.link.sharedState(0).value!!.events).first().result)
+    }
+
+    @Test fun ifMasterAuthorityMovesWhileACommandIsInFlightTheResultIsNeverRecordedAsDone() {
+        val (master, second, gen) = twoPhones()
+        GridRequests.submit(second.link, true)
+        val breaker = FakeBreaker(closed = false, onSwitch = {
+            val nonce = master.link.beginTransfer(second.id).value!!; assertTrue(second.link.acceptTransfer(nonce).ok)   // master changes mid-command
+        })
+        val out = RequestExecutor(master.link, breaker, { gen }, { 1000.0 }).process()
+        assertEquals("UNCONFIRMED", out.single().result)
+        val page = second.link.sharedState(0).value!!
+        assertTrue(page.requests.none { it.state == "CONFIRMED" })
+        assertTrue(page.events.none { it.type == "grid.switch" && it.payload.getString("result") == "CONFIRMED" })
+        // The old master can no longer write anything for that request, and the server shows it needs a human review.
+        assertEquals("needs_review", if (page.requests.any { it.state == "UNCONFIRMED" }) "needs_review" else "lost")
+        assertEquals("not_controller", master.link.sharedEvent("request.confirm", JSONObject().put("requestId", out.single().requestId).put("outcome", "CONFIRMED"), "late-1", gen).reason)
+    }
 }

@@ -36,6 +36,16 @@ test('a secondary phone can only request; the master authorizes, executes, reads
   assert.ok(e.token); close(s);
 });
 
+test('the master can refuse an open request with a reason, and a replaced master cannot', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
+  assert.strictEqual(w(s, B, 'request.confirm', { requestId: 'r1', outcome: 'REJECTED' }).reason, 'not_controller');
+  assert.ok(w(s, A, 'request.confirm', { requestId: 'r1', outcome: 'REJECTED', reason: 'not_commissioned' }).ok);
+  assert.strictEqual(s.shared.read(0).openRequests.length, 0);
+  assert.ok(w(s, B, 'request.submit', { requestId: 'r2', kind: 'grid', target: 'grid', value: 'ON' }).ok, 'a refused request no longer blocks the next one');
+  close(s);
+});
+
 test('an unclaimed request lapses, and an authorization that is not executed lapses', () => {
   const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
   w(s, B, 'request.submit', { requestId: 'r1', kind: 'grid', target: 'grid', value: 'ON' });
