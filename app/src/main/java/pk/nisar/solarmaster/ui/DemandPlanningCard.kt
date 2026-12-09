@@ -38,12 +38,13 @@ internal fun DemandPlanningCard(demand: DemandDayForecast?, solar: SolarDemandCo
                 else ". Filled bars show demand."
         }.drawWithCache {
             val slot=size.width/24
-            val bars=buildList {
+            val chartHeight=size.height
+            val bars=buildList<PlanningBar> {
                 p.hours.forEachIndexed { i,h ->
-                    val load=(h.typicalKwh/maximum*size.height).toFloat()
-                    val sun=(solar?.hours?.get(i)?.typicalSolarAcKwh?.div(maximum)?.times(size.height)?.toFloat()) ?: 0f
-                    if(load>0f) add(PlanningBar(i*slot+slot*0.10f,size.height-load,slot*0.38f,load,demandColor,true))
-                    if(sun>0f) add(PlanningBar(i*slot+slot*0.52f,size.height-sun,slot*0.38f,sun,solarColor,false))
+                    val load=(h.typicalKwh/maximum*chartHeight).toFloat()
+                    val sun=(solar?.hours?.get(i)?.typicalSolarAcKwh?.div(maximum)?.times(chartHeight)?.toFloat()) ?: 0f
+                    if(load>0f) add(PlanningBar(i*slot+slot*0.10f,chartHeight-load,slot*0.38f,load,demandColor,true))
+                    if(sun>0f) add(PlanningBar(i*slot+slot*0.52f,chartHeight-sun,slot*0.38f,sun,solarColor,false))
                 }
             }
             onDrawBehind { bars.forEach { drawPlanningBar(it) } }
