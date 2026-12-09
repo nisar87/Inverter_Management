@@ -78,6 +78,24 @@ object Store {
         }
     }
 
+    // Private finance proof lives only in encrypted preferences. No fallback,
+    // raw account identifiers, shared preferences export, or automatic migration.
+    @Synchronized internal fun billingProof(meter:Int):String?{
+        require(meter in 0..1)
+        return sec?.getString("billing_private_proof_v1_$meter",null)
+    }
+    @Synchronized internal fun writeBillingProof(meter:Int,value:String,expectedLoad:String,expectedScope:String):Boolean{
+        require(meter in 0..1 && value.length<=2048)
+        val s=sec ?:return false
+        if(loadGeneration()!=expectedLoad || DeviceLinkRepository.billingProofScope()!=expectedScope)return false
+        return s.edit().putString("billing_private_proof_v1_$meter",value).commit()
+    }
+    @Synchronized internal fun clearBillingProof(meter:Int):Boolean{
+        require(meter in 0..1)
+        val s=sec ?:return false
+        return s.edit().remove("billing_private_proof_v1_$meter").commit()
+    }
+
     // ---- secrets
     var apiKey: String
         get() = sec?.getString("api_key", "") ?: ""

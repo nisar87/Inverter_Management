@@ -105,6 +105,16 @@ object DeviceLinkRepository {
     /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */
     fun linkOrNull(): DeviceLink? = identity()?.let { link(it) }
 
+    /** Full local credential identity, deliberately invalidated by recovery/
+     * rotation. This digest is private and never sent to the server. */
+    internal fun billingProofScope():String?{
+        val id=identity() ?:return null
+        if(!Store.secureOk || pk.nisar.solarmaster.ui.Demo.on)return null
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("billing-proof-v1|"+id.origin+"|"+deviceId()+"|"+id.token).toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+
     /** Capture one origin/credential/epoch for the entire live exchange. */
     internal class LiveSession(val link:DeviceLink,val current:()->Boolean)
     internal fun liveSession():LiveSession?{

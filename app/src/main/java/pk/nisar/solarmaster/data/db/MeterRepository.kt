@@ -149,6 +149,37 @@ object MeterRepository {
         return shown
     }
 
+    /** Initial private account association is only available while the owner
+     * is reviewing the currently confirmed physical slot and fresh counter.
+     * The local identity registry still has to prove the reviewed bill. */
+    internal data class ReviewSource(val fingerprint:String,val selectionId:String)
+    @Synchronized internal fun billingReviewSource(meter:Int,now:Long):ReviewSource?{
+        if(meter !in 0..1 || !pk.nisar.solarmaster.data.DeviceLinkRepository.member ||
+            !pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() ||
+            Store.b("meter_selection_review",false))return null
+        val id=Store.tuyaId
+        if(id.isBlank())return null
+        val load=Store.loadGeneration()
+        val fp=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(id.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+        return runCatching{
+            val database=db()
+            database.runInTransaction(Callable{
+                val dao=database.meterJournal()
+                val s=dao.latest("source") ?:return@Callable null
+                val selection=dao.latest("selection") ?:return@Callable null
+                val observation=dao.latest("observation") ?:return@Callable null
+                if(dao.sourceIdentities()!=1 || s.periodStart!=fp || selection.meter!=meter ||
+                    !SelectionIdentity.valid(selection.periodStart) || dao.selectionsAt(selection.atMs).size!=1 ||
+                    observation.meter!=meter || observation.generation!=selection.id ||
+                    observation.atMs<maxOf(selection.atMs,s.atMs) || dao.observationsAt(observation.atMs)!=1 ||
+                    !MeterAccounting.isRecent(observation.atMs,now))return@Callable null
+                ReviewSource(fp,selection.periodStart)
+            })?.takeIf{Store.loadGeneration()==load && Store.tuyaId==id &&
+                pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous() && !Store.b("meter_selection_review",false)}
+        }.getOrNull()
+    }
+
     /** Read-only actual ledger capture for PQ-FIN-01. No save, reconciliation,
      * vendor request or physical operation. Linked viewers cannot calculate. */
     @Synchronized internal fun billingCapture(a:LocalBillingAssociation,now:Long):BillingLedgerCapture?{
