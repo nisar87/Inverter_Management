@@ -1,7 +1,7 @@
 'use strict';
 // Starts the real server (real authority, shared log, pairing) on a free local port for the Android unit tests, which talk to it
 // over HTTP exactly as a phone does. Prints one JSON line {port, passcode}; stops when stdin closes. Test use only: no vendor key,
-// no AI, journals in a throwaway directory.
+// no AI, journals in a throwaway directory (or the directory and port given as arguments, to restart the same server).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -17,7 +17,7 @@ const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), generation:
   isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
 const pairing = new Pairing({ authority });
 const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, publicUrl: null });
-server.listen(0, '127.0.0.1', () => {
+server.listen(Number(process.argv[3] || 0), '127.0.0.1', () => {
   console.log(JSON.stringify({ port: server.address().port, passcode: 'abcdef', dir }));
 });
 process.stdin.resume();

@@ -15,9 +15,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Plain HTTP to the local test server. Test only: phones use https and OkHttp; the protocol above the transport is identical. */
-private class LocalHttp(val base: String) : Transport {
+private class LocalHttp(val baseOf: () -> String) : Transport {
     override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {
-        val c = URL(base + path).openConnection() as HttpURLConnection
+        val c = URL(baseOf() + path).openConnection() as HttpURLConnection
         c.requestMethod = method; c.connectTimeout = 5000; c.readTimeout = 10000
         deviceToken?.let { c.setRequestProperty("X-Device-Token", it) }
         if (method != "GET") { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write((jsonBody ?: "{}").toByteArray()) } }
@@ -64,21 +64,34 @@ class MemStore(override val installNonce: String = java.util.UUID.randomUUID().t
 
 class RealServerTest {
     private var proc: Process? = null
-    private lateinit var base: String
+    @Volatile private lateinit var base: String
     private lateinit var passcode: String
+    private var dir = ""; private var port = 0
 
     @Before fun start() {
         val node = listOf("node", "nodejs").firstOrNull { runCatching { ProcessBuilder(it, "--version").start().waitFor() == 0 }.getOrDefault(false) }
         if (node == null) { if (System.getenv("CI") != null) fail("Node is required in CI to test against the real server"); Assume.assumeTrue("node not installed", false) }
         val harness = listOf("../server/test/harness.js", "server/test/harness.js").map { File(it) }.firstOrNull { it.exists() }
         if (harness == null) { if (System.getenv("CI") != null) fail("server harness missing"); Assume.assumeTrue("harness missing", false) }
-        proc = ProcessBuilder(node, harness!!.path).redirectErrorStream(false).start()
+        nodeBin = node!!; harnessPath = harness!!.path
+        launch(null, 0)
+    }
+    private lateinit var nodeBin: String; private lateinit var harnessPath: String
+    private fun launch(d: String?, p: Int) {
+        val cmd = mutableListOf(nodeBin, harnessPath); if (d != null) { cmd += d; cmd += p.toString() }
+        proc = ProcessBuilder(cmd).redirectErrorStream(false).start()
         val line = BufferedReader(InputStreamReader(proc!!.inputStream)).readLine() ?: fail("server did not start").let { "" }
-        val j = JSONObject(line); base = "http://127.0.0.1:${j.getInt("port")}"; passcode = j.getString("passcode")
+        val j = JSONObject(line); port = j.getInt("port"); dir = j.getString("dir"); base = "http://127.0.0.1:$port"; passcode = j.getString("passcode")
+    }
+    /** Stops the server the way a crash or a reboot would, then starts the same one again on the same address and journals. */
+    private fun restartServer(downFor: () -> Unit = {}) {
+        proc?.let { it.destroyForcibly(); it.waitFor() }
+        downFor()
+        launch(dir, port)
     }
     @After fun stop() { proc?.let { runCatching { it.outputStream.close() }; it.destroy() } }
 
-    private fun t() = LocalHttp(base)
+    private fun t() = LocalHttp { base }
     private fun owner(path: String, body: JSONObject): JSONObject {
         val login = JSONObject(t().call("POST", "/api/login", null, JSONObject().put("passcode", passcode).toString()).body)
         val c = URL(base + path).openConnection() as HttpURLConnection
@@ -237,5 +250,28 @@ class RealServerTest {
         val third = pairPhone("phone-third-00003", "Third", master.link.createPairingCode().value!!.code) { null }
         third.store.keyed = true
         assertEquals(0, engine(third) { null }.cycle().applied.let { third.store.days.size })
+    }
+
+    @Test fun aServerOutageAndRestartLosesNothingAndRepeatsNothing() {
+        val (master, second, gen) = twoPhones()
+        master.store.meter += PortableMeterRow(0, "selection", 1_790_000_000_000L, 0, 0, "", 0, master.id)
+        assertTrue(engine(master) { gen }.cycle().ok)
+        val bill = PortableBill(0, 1, "2026-12-01", 1_790_000_000_000L, "confirmed_entry", mapOf("readingDate" to "2026-12-01", "units" to 412))
+        master.store.bills += bill
+        var during: SyncReport? = null
+        restartServer(downFor = { during = engine(master) { gen }.cycle() })                     // the server is down for this whole cycle
+        assertFalse("an unreachable server is reported, not hidden", during!!.ok); assertEquals(0, during!!.pushed)
+        assertEquals(1, master.store.pendingBills(10).size)                                       // still waiting on the phone
+        // The reboot kept every credential and the journal; the master must announce itself again before it counts as healthy.
+        assertEquals(200, master.link.status().code)
+        assertTrue(master.link.heartbeat(master.link.status().value!!.generation).ok)
+        val back = engine(master) { gen }.cycle(); assertTrue(back.error, back.ok); assertEquals(1, back.pushed)
+        val again = engine(master) { gen }.cycle(); assertEquals(0, again.pushed)
+        val got = engine(second) { null }.cycle(); assertEquals(2, got.applied)                  // the selection from before the restart and the bill from after it
+        assertEquals(1, second.store.bills.size)
+        // Retrying the very same write after an uncertain outcome is answered with the original result, not a second record.
+        val dup = master.link.sharedEvent("bill.record", SharedSyncEngine.billPayload(bill), "b-" + master.store.installNonce.take(12) + "-0", gen)
+        assertTrue(dup.ok)
+        assertEquals(1, engine(second) { null }.cycle().let { second.store.bills.size })
     }
 }
