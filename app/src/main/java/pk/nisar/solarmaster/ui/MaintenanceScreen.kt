@@ -93,6 +93,7 @@ fun MaintenanceScreen() {
                     Button(onClick = { record = p }, enabled = !busy && !Demo.on, modifier = Modifier.fillMaxWidth()) { Text("Record inspection") }
                 }
             }
+            MaintenanceOutcomeCard()
             BatteryCareReviewCard()
             Section("Battery charging exposure")
             GCard(Modifier.fillMaxWidth()) {
