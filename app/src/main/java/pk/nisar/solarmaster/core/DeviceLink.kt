@@ -23,6 +23,9 @@ data class AuthorityState(val controllerId: String?, val generation: Long, val s
                           val controllerHealthy: Boolean, val intentMode: String, val intentGen: Long, val intentBy: String?,
                           val you: String?, val youAreController: Boolean)
 data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
+data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
+data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
+data class PhoneInfo(val id: String, val name: String, val revoked: Boolean, val controller: Boolean)
 data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?)
 data class AiReport(val key: String, val summary: String, val findings: List<Pair<String, String>>, val generatedAt: String, val evidenceUsed: List<String>,
                     val evidence: List<Pair<String, String>> = emptyList())
@@ -109,6 +112,22 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST", "/api/device/shared/event", b, parseAlways = true) { j -> if (j.optBoolean("ok", false)) j.getLong("rev") else null }
     }
 
+    /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
+    fun sharedState(since: Long): LinkResult<SharedPage> = call("GET", "/api/device/shared/state?since=$since", null) { SharedParse.page(it) }
+
+    /** The master's reading, sent so other phones need no inverter key. Rejected by the server unless this phone is the current controller. */
+    fun putTelemetry(generation: Long, snapshot: JSONObject): LinkResult<Boolean> =
+        call("POST", "/api/device/shared/telemetry", JSONObject().put("generation", generation).put("snapshot", snapshot), parseAlways = true) { j -> j.optBoolean("ok", false).takeIf { it } }
+
+    /** Master only: a short-lived single-use code for another phone. */
+    fun createPairingCode(name: String = ""): LinkResult<PairingCode> = call("POST", "/api/device/pair/create", JSONObject().put("name", name)) { j ->
+        PairingCode(j.getString("code"), j.getLong("expiresAt"), j.text("link"))
+    }
+
+    fun phones(): LinkResult<List<PhoneInfo>> = call("GET", "/api/device/phones", null) { j ->
+        val a = j.getJSONArray("devices"); (0 until a.length()).map { i -> a.getJSONObject(i).let { PhoneInfo(it.getString("id"), it.optString("name", ""), it.optBoolean("revoked", false), it.optBoolean("controller", false)) } }
+    }
+
     fun aiStatus(): LinkResult<AiStatus> = call("GET", "/api/device/ai/status", null) { j ->
         AiStatus(j.getBoolean("enabled"), j.getLong("capMicroUsd"), j.getLong("spentMicroUsd"), j.getLong("remainingMicroUsd"),
             j.text("suspended"))
@@ -127,6 +146,15 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     }
 
     companion object {
+        /** Unauthenticated: a single-use code is exchanged for this phone's own credential. The server never needs any vendor key from the phone. */
+        fun redeem(transport: Transport, code: String, deviceId: String, name: String): LinkResult<PairResult> {
+            val reply = try { transport.call("POST", "/api/pair/redeem", null, JSONObject().put("code", code).put("deviceId", deviceId).put("name", name.take(40)).toString()) }
+                catch (e: IOException) { return LinkResult(null, 0, "unreachable") }
+            val j = try { JSONObject(reply.body) } catch (e: Exception) { JSONObject() }
+            val v = if (reply.code == 200) try { PairResult(j.getString("deviceId"), j.getString("token"), j.optString("role", "viewer"), j.optBoolean("recovered", false)) } catch (e: Exception) { null } else null
+            return LinkResult(v, reply.code, if (v == null) j.text("reason") ?: "http_${reply.code}" else null)
+        }
+
         fun parseReport(o: JSONObject): AiReport? {
             val f = o.optJSONArray("findings") ?: JSONArray()
             val findings = (0 until f.length()).mapNotNull { i -> f.optJSONObject(i)?.let { it.optString("text") to it.optString("confidence") } }.filter { it.first.isNotBlank() }

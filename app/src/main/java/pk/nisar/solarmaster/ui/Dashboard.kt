@@ -65,7 +65,37 @@ fun Onboarding() {
             }
         }) { Text(if (busy) "Checking…" else "Connect") }
         if (msg != null) Text(msg!!, color = C.danger, modifier = Modifier.padding(top = 12.dp))
+        JoinInstallation()
     }
+}
+
+/**
+ * Another phone of the same household: one code from the master phone and nothing else. No inverter key, Tuya key or OpenAI key
+ * is asked for; the phone then receives the installation's settings, history and live readings from the server.
+ */
+@Composable
+fun JoinInstallation() {
+    val scope = rememberCoroutineScope()
+    val incoming by pk.nisar.solarmaster.data.DeviceLinkRepository.incomingPairing.collectAsState()
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(incoming) { incoming?.let { code = it.toUri() } }
+    Text("Already set up on another phone?", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 28.dp))
+    Text("On the master phone open Activity → Phones → Add a phone, then open the link or paste the code here. No keys are needed on this phone.",
+        color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+    OutlinedTextField(value = code, onValueChange = { code = it.take(400) }, label = { Text("Pairing code or link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    Button(enabled = code.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 8.dp), onClick = {
+        busy = true; msg = null
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.pair(code, name) }
+            msg = r ?: "Joined."; busy = false
+            if (r == null) { code = ""; Store.bump() }
+        }
+    }) { Text(if (busy) "Joining…" else "Join") }
+    msg?.let { Text(it, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
 }
 
 @Composable

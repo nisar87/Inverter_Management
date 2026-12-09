@@ -37,8 +37,9 @@ fun PhonesScreen() {
             }
         }
         if (!DeviceLinkRepository.configured) {
+            GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) { JoinInstallation() }
             GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-                Text("Link this phone", color = C.text, fontWeight = FontWeight.SemiBold)
+                Text("Link this phone as the owner", color = C.text, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(value = url, onValueChange = { url = it.take(200) }, label = { Text("Server address (https://…)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 OutlinedTextField(value = pass, onValueChange = { pass = it.take(100) }, label = { Text("Owner passcode (not saved)") }, singleLine = true,
@@ -63,6 +64,7 @@ fun PhonesScreen() {
                     Pill("Refresh", C.accentSoft) { scope.launch(Dispatchers.IO) { DeviceLinkRepository.sync() } }
                     Pill("Unlink this phone", C.warn) { DeviceLinkRepository.unlink(); msg = null }
                 }
+                AddPhone()
                 Text("Choosing who is the controller is done by the owner from the server, not from here.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
             }
         }
@@ -110,3 +112,25 @@ fun ReportsScreen() {
 }
 
 private fun money(micro: Long) = String.format(java.util.Locale.US, "$%.2f", micro / 1_000_000.0)
+
+/** Master phone only: a short-lived, single-use code for another phone. It carries no key of any kind. */
+@Composable
+private fun AddPhone() {
+    val scope = rememberCoroutineScope()
+    val link by DeviceLinkRepository.state.collectAsState()
+    var code by remember { mutableStateOf<pk.nisar.solarmaster.core.PairingCode?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    if (link.role(DeviceLinkRepository.monoClock()) != pk.nisar.solarmaster.core.DeviceRole.CONTROLLER) return
+    Text("Add a phone", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+    Text("Creates a code that works once for five minutes. The other phone needs nothing else.", color = C.dim, fontSize = T.cap)
+    Pill("Create code", C.accent, Modifier.padding(top = 6.dp)) {
+        scope.launch(Dispatchers.IO) {
+            val r = DeviceLinkRepository.linkOrNull()?.createPairingCode()
+            code = r?.value; msg = if (r?.value == null) "A code could not be made (${r?.reason ?: "not linked"})." else null
+        }
+    }
+    code?.let { c ->
+        androidx.compose.foundation.text.selection.SelectionContainer { Text(c.link ?: c.code, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
+    }
+    msg?.let { Text(it, color = C.warn, fontSize = T.cap) }
+}

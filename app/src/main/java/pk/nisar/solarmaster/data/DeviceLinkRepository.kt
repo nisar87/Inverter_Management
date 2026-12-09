@@ -86,6 +86,8 @@ object DeviceLinkRepository {
     }
     private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { Store.deviceToken.ifEmpty { null } })
     val configured: Boolean get() = identity() != null
+    /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */
+    fun linkOrNull(): DeviceLink? = identity()?.let { link(it) }
 
     fun saveServer(url: String): Boolean {
         val n = ServerUrl.normalize(url) ?: return false
@@ -122,6 +124,37 @@ object DeviceLinkRepository {
             }
             null
         } catch (e: IOException) { "The server could not be reached." } catch (e: Exception) { "The server gave an unexpected answer." }
+    }
+
+    /** Non-sensitive default address of this installation's server, from app resources. Never a credential. */
+    @Volatile var defaultServer: String = ""
+
+    /** The pairing link this phone was opened with, waiting for the owner to confirm it on the Phones screen. */
+    val incomingPairing = MutableStateFlow<PairingLink?>(null)
+
+    /**
+     * Joins this phone to the installation with a single-use code. Nothing else is needed: no inverter, Tuya or OpenAI key.
+     * Returns null on success or a plain-words problem. A reinstall or a lost credential uses a recovery code the same way.
+     */
+    fun pair(input: String, name: String): String? {
+        val link = PairingLinks.parse(input) ?: return "That is not a valid pairing code or link."
+        val origin = link.server ?: ServerUrl.normalize(Store.s("server_url", "")) ?: ServerUrl.normalize(defaultServer)
+            ?: return "This code does not say which server to use. Open the full link or QR from the master phone."
+        val r = DeviceLink.redeem(transportFactory(origin), link.code, deviceId(), name.ifBlank { "Phone" })
+        val v = r.value ?: return when {
+            r.unreachable -> "The server could not be reached."
+            r.code == 429 -> "Too many tries. Wait a minute and try again."
+            r.code == 403 -> "The code was not accepted. It may have expired or been used. Ask for a new one."
+            else -> "The server refused (${r.reason})."
+        }
+        synchronized(applyLock) {
+            epoch.incrementAndGet(); clearPending()
+            Store.set("device_id", v.deviceId)
+            Store.set("server_url", origin); Store.set("device_token_origin", origin); Store.deviceToken = v.token
+            state.value = LinkState()
+        }
+        incomingPairing.value = null
+        return null
     }
 
     fun unlink() {

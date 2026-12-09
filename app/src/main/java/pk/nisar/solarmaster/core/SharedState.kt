@@ -1,0 +1,91 @@
+package pk.nisar.solarmaster.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One record of the shared installation log, exactly as the server stored it. */
+data class SharedEvent(val rev: Long, val type: String, val opId: String, val by: String, val at: Long, val gen: Long?, val payload: JSONObject)
+
+/** The master phone's latest reading, in memory on the host. Absent after a host restart: phones then show "no data", never an old number as current. */
+data class SharedTelemetry(val atMs: Long, val receivedAt: Long, val by: String, val generation: Long, val status: JSONObject?, val breaker: JSONObject?)
+
+/** A manual operation asked for by any phone. Only the master authorizes and executes it. */
+data class SharedRequest(val requestId: String, val kind: String, val target: String, val value: String, val by: String, val at: Long, val state: String, val observed: String?)
+
+data class SharedPage(val rev: Long, val upTo: Long, val more: Boolean, val events: List<SharedEvent>, val requests: List<SharedRequest>,
+                      val openCommands: Int, val floors: Map<String, Long>, val telemetry: SharedTelemetry?)
+
+object SharedParse {
+    private fun JSONObject.opt(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
+    private fun objects(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+
+    fun page(j: JSONObject): SharedPage {
+        val events = objects(j.optJSONArray("events")).map {
+            SharedEvent(it.getLong("rev"), it.getString("type"), it.getString("opId"), it.getString("by"), it.getLong("at"),
+                if (it.has("gen") && !it.isNull("gen")) it.getLong("gen") else null, it.getJSONObject("payload"))
+        }
+        val requests = objects(j.optJSONArray("openRequests")).map {
+            SharedRequest(it.getString("requestId"), it.getString("kind"), it.getString("target"), it.getString("value"), it.getString("by"), it.getLong("at"), it.getString("state"), it.opt("observed"))
+        }
+        val t = j.optJSONObject("telemetry")?.let {
+            SharedTelemetry(it.getLong("atMs"), it.optLong("receivedAt", 0), it.optString("by", ""), it.optLong("generation", 0), it.optJSONObject("status"), it.optJSONObject("breaker"))
+        }
+        val floors = HashMap<String, Long>()
+        j.optJSONObject("floors")?.let { f -> f.keys().forEach { k -> floors[k] = f.optLong(k) } }
+        return SharedPage(j.getLong("rev"), j.getLong("upTo"), j.optBoolean("more", false), events, requests, objects(j.optJSONArray("openCommands")).size, floors, t)
+    }
+}
+
+/** One confirmed (or uncertain) change of the grid breaker, as recorded by the master after its own read-back. */
+data class SwitchEntry(val atMs: Long, val source: String, val action: String, val solarW: Double?, val reason: String, val result: String, val requestId: String?, val intent: String?,
+                       /** How long the breaker then stayed in this state, from the next recorded change. Null for the latest one. */
+                       val heldMs: Long? = null)
+
+object SharedProjection {
+    /** Actual switching only. Simulated decisions are never in the shared log, so they cannot appear here. Newest first, de-duplicated by time and action. */
+    fun timeline(events: List<SharedEvent>): List<SwitchEntry> {
+        val raw = events.filter { it.type == "grid.switch" }.map {
+            val p = it.payload
+            SwitchEntry(p.getLong("atMs"), p.getString("source"), p.getString("action"), if (p.isNull("solarW")) null else p.getDouble("solarW"),
+                p.getString("reason"), p.getString("result"), p.opt("requestId"), p.opt("intent"))
+        }.distinctBy { it.atMs to it.action }.sortedBy { it.atMs }
+        // A period is measured only between two CONFIRMED changes. An uncertain one never becomes a known duration.
+        val out = ArrayList<SwitchEntry>()
+        for (i in raw.indices) {
+            val e = raw[i]
+            val next = raw.drop(i + 1).firstOrNull { it.result == "CONFIRMED" }
+            out += if (e.result == "CONFIRMED" && next != null) e.copy(heldMs = next.atMs - e.atMs) else e
+        }
+        return out.reversed()
+    }
+    private fun JSONObject.opt(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
+
+    /** Shared preferences: the latest write per key wins. */
+    fun preferences(events: List<SharedEvent>): Map<String, String> {
+        val m = LinkedHashMap<String, String>()
+        events.filter { it.type == "pref.set" }.sortedBy { it.rev }.forEach { m[it.payload.getString("key")] = it.payload.getString("value") }
+        return m
+    }
+
+    /** The newest state of each request the phone has seen, from the events it holds plus the open list the server sends. */
+    fun openFor(requests: List<SharedRequest>, mine: String): List<SharedRequest> = requests.filter { it.by == mine }.sortedByDescending { it.at }
+}
+
+/** The QR/deep link a new phone opens: `solarmaster://pair?s=<origin>&c=<code>`. The code is the only secret in it. */
+data class PairingLink(val server: String?, val code: String) {
+    fun toUri(): String = if (server == null) code else "solarmaster://pair?s=" + java.net.URLEncoder.encode(server, "UTF-8") + "&c=" + code
+}
+
+object PairingLinks {
+    private val CODE = Regex("^[A-Za-z0-9_-]{22,64}$")
+    /** Accepts the full link or a bare code. Returns null for anything else. A server in the link must be https. */
+    fun parse(text: String): PairingLink? {
+        val t = text.trim()
+        if (CODE.matches(t)) return PairingLink(null, t)
+        if (!t.startsWith("solarmaster://pair?")) return null
+        val q = t.substringAfter('?').split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
+        val code = q["c"]?.takeIf { CODE.matches(it) } ?: return null
+        val server = q["s"]?.let { ServerUrl.normalize(it) ?: return null }
+        return PairingLink(server, code)
+    }
+}

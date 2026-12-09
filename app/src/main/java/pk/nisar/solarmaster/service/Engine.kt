@@ -37,13 +37,27 @@ object Engine {
             // Observe the LAN breaker independently of vendor cloud availability.
             try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
             val loadGeneration = Store.loadGeneration()
-            val s = if (Store.apiKey.isNotEmpty()) pollOnce(ctx) else null
+            val s = when {
+                Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also { try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { } }
+                // A phone without an inverter key shows the master's reading. It makes no vendor request and runs no calculations of its own.
+                pk.nisar.solarmaster.data.DeviceLinkRepository.configured -> pollShared(ctx)
+                else -> null
+            }
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
             try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
             try { SimController.evaluate() } catch (e: Exception) { }
             s
         }
+    }
+
+    private fun pollShared(ctx: Context): Status? {
+        val s = pk.nisar.solarmaster.data.SharedSync.pullLive()
+        if (s == null) { error.value = "Waiting for the master phone's reading."; return null }
+        status.value = s; error.value = null
+        try { AlertEngine.evaluate(ctx, s) } catch (e: Exception) { }
+        try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { }
+        return s
     }
 
     private suspend fun pollOnce(ctx: Context): Status? {
