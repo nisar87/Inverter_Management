@@ -9,6 +9,7 @@ const { create } = require('../server');
 const { Authority } = require('../authority');
 const { SharedLog } = require('../shared');
 const { MinuteHistory } = require('../minute-history');
+const { BillingRegistry } = require('../billing-registry');
 const { Pairing } = require('../pairing');
 const { hashPasscode } = require('../auth');
 
@@ -19,9 +20,12 @@ const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), generation:
 const pairing = new Pairing({ authority });
 const history=new MinuteHistory({file:path.join(dir,'minute-history.jsonl'),
   isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy});
-const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, history, publicUrl: null });
+const billing=new BillingRegistry({file:path.join(dir,'billing-evidence.jsonl'),streamId:history.streamId,
+  isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
+  lookupBill:(meter,date)=>shared.latestBillEvidence(meter,date)});
+const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, history, billing, publicUrl: null });
 server.listen(Number(process.argv[3] || 0), '127.0.0.1', () => {
   console.log(JSON.stringify({ port: server.address().port, passcode: 'abcdef', dir }));
 });
 process.stdin.resume();
-process.stdin.on('end', () => { server.close(); authority.close(); shared.close(); history.close(); process.exit(0); });
+process.stdin.on('end', () => { server.close(); authority.close(); shared.close(); history.close(); billing.close(); process.exit(0); });

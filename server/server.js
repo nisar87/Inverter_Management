@@ -15,10 +15,11 @@ const { Authority } = require('./authority');
 const { SharedLog } = require('./shared');
 const { MinuteHistory } = require('./minute-history');
 const { SolarOutlook } = require('./solar-outlook');
+const { BillingRegistry } = require('./billing-registry');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, publicUrl = null, tuya = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -109,6 +110,20 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         return send(res, r.ok ? 200 : 409, linkFor(r));
       }
       if (req.method === 'GET' && req.url === '/api/device/phones') return send(res, 200, { devices: authority.listDevices(), you: me });
+      if(req.url==='/api/device/finance/evidence'){
+        if(!billing||!history||history.reason()||billing.streamId!==history.streamId)
+          return send(res,409,{ok:false,reason:'billing_unavailable'});
+        if(req.method==='GET'){
+          const r=billing.read();return send(res,r.ok?200:409,r);
+        }
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=billing.write(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
       if(req.url==='/api/device/product/solar'){
         if(!solarOutlook)return send(res,404,{ok:false,reason:'unavailable'});
         if(req.method==='GET')return send(res,200,solarOutlook.read());
@@ -273,8 +288,12 @@ if (require.main === module) {
   const pairing = new Pairing({ authority });
   const history = new MinuteHistory({file:e.MINUTE_HISTORY_FILE || path.join(__dirname,'minute-history.jsonl'),
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy});
+  const billing=history.reason()?null:new BillingRegistry({
+    file:e.BILLING_EVIDENCE_FILE||path.join(__dirname,'billing-evidence.jsonl'),streamId:history.streamId,
+    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
+    lookupBill:(meter,date)=>shared.latestBillEvidence(meter,date)});
   const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, publicUrl: e.PUBLIC_URL || null, tuya });
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl: e.PUBLIC_URL || null, tuya });
   setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
   server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));

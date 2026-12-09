@@ -161,7 +161,7 @@ class SharedLog {
     this.dispatchGrant = null;
     this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
-    this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map();
+    this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
     this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
@@ -214,6 +214,10 @@ class SharedLog {
     const n = spec.natural && spec.natural(p); if (n) this.naturals.set(`${e.type}|${n}`, canon(p));
     const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
     if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation, selectionId:p.selectionId });
+    if(e.type==='bill.record'){
+      const key=p.meter+'|'+p.readingDate,old=this.latestBills.get(key);
+      if(!old||p.revision>old.revision)this.latestBills.set(key,{revision:p.revision,units:p.details.units});
+    }
     if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
     else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') c.state = 'REVIEWED'; } }
     if (e.type === 'request.submit') this.requests.set(p.requestId, { ...p, by: e.by, at: e.at, state: 'OPEN', stateAt: e.at, gen: null, events: [e.rev] });
@@ -429,6 +433,13 @@ class SharedLog {
     return null;
   }
 
+  /** Current confirmed revision of an actual bill, not an account attestation. */
+  latestBillEvidence(meter,date){
+    if(this._guard())return null;
+    const b=this.latestBills.get(meter+'|'+date);
+    return b?{...b}:null;
+  }
+
   /** Records after [since], at most one page, in order; the caller continues from `upTo` until `more` is false. */
   read(since = 0, types = null) {
     const g = this._guard(); if (g) return g;
@@ -537,7 +548,7 @@ class SharedLog {
     // Rebuild derived state from what was kept.
     const keepRevs = new Set(keep.map((e) => e.rev));
     this.events = keep; this.floors = floors; this.compactions++;
-    this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map();
+    this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map(); this.latestBills=new Map();
     this.opTail = opTail; for (const [o, r] of opTail) this.ops.set(o, { fp: null, result: { ok: true, rev: r } });
     const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();
     const rev = this.rev, colRev = { ...this.colRev };
