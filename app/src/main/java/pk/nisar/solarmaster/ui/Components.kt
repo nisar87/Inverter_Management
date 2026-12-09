@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +36,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -238,18 +243,44 @@ fun Pill(text: String, color: Color, modifier: Modifier = Modifier, onClick: (()
     }
 }
 
-/** A settings row: title, one line of help, and the value on the right. */
+/** Keep labels, values and evidence readable without sacrificing the original row action.
+ * Width is the actual card content constraint, not the device's nominal display width.
+ * The scaled-width breakpoint is deliberately conservative for enlarged text. */
 @Composable
 fun RowItem(label: String, value: String, sub: String? = null, onClick: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, color = C.text, fontSize = T.body)
-            if (sub != null) Text(sub, color = C.dim, fontSize = T.cap)
+    val valueColor = if (onClick != null) C.accentSoft else C.dim
+    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .padding(vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth.value / LocalDensity.current.fontScale.coerceAtLeast(1f) < 280f
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (compact) {
+                    Text(label, color = C.text, fontSize = T.body)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(value, color = valueColor, fontSize = T.body, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f))
+                        if (onClick != null) {
+                            Spacer(Modifier.width(4.dp))
+                            AppIcon(Ic.Chevron, C.dim, 18)
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = C.text, fontSize = T.body, modifier = Modifier.weight(1.2f))
+                        Spacer(Modifier.width(12.dp))
+                        Text(value, color = valueColor, fontSize = T.body, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+                        if (onClick != null) {
+                            Spacer(Modifier.width(4.dp))
+                            AppIcon(Ic.Chevron, C.dim, 18)
+                        }
+                    }
+                }
+                // Evidence/qualifiers get the complete row width at every size.
+                if (sub != null) Text(sub, color = C.dim, fontSize = T.cap)
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Text(value, color = if (onClick != null) C.accentSoft else C.dim, fontSize = T.body, fontWeight = FontWeight.Medium)
-        if (onClick != null) { Spacer(Modifier.width(4.dp)); AppIcon(Ic.Chevron, C.dim, 18) }
     }
 }
 
@@ -321,12 +352,13 @@ fun RingGauge(fraction: Float, color: Color, big: String, small: String, size: I
 @Composable
 fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.unit.Dp = 20.dp, onSelect: (Int) -> Unit) {
     Row(Modifier.padding(horizontal = edge).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)
-        .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        .horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         tabs.forEachIndexed { i, t ->
             val on = i == selected
             Box(Modifier.heightIn(min = 48.dp).then(if (tabs.size <= 3) Modifier.weight(1f, fill = true).widthIn(min = 72.dp) else Modifier)
                 .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
-                .clickable { onSelect(i) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
+                .padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
                 Text(t, color = if (on) Color.White else C.dim, fontSize = T.cap, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
             }
         }

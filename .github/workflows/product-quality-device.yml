@@ -44,16 +44,24 @@ jobs:
             git rev-parse HEAD >> device-profile.txt
             adb shell am instrument -w -e class pk.nisar.solarmaster.ProductPlanningUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > planning-instrumentation.txt
             cat planning-instrumentation.txt
-            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review/planning
+            adb shell rm -rf /sdcard/Android/data/pk.nisar.solarmaster/files/product-review
             grep -Eq '^OK \(4 tests\)' planning-instrumentation.txt
             adb shell am instrument -w -e class pk.nisar.solarmaster.HomeDashboardUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > home-instrumentation.txt
             cat home-instrumentation.txt
-            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review/home
+            adb shell rm -rf /sdcard/Android/data/pk.nisar.solarmaster/files/product-review
             grep -Eq '^OK \(4 tests\)' home-instrumentation.txt
             adb shell am instrument -w -e class pk.nisar.solarmaster.ProductEvidenceUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > evidence-instrumentation.txt
             cat evidence-instrumentation.txt
-            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review/ product-review/ || true
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review/evidence
+            adb shell rm -rf /sdcard/Android/data/pk.nisar.solarmaster/files/product-review
             grep -Eq '^OK \(5 tests\)' evidence-instrumentation.txt
+            adb shell am instrument -w -e class pk.nisar.solarmaster.quality.AdaptiveQualityUiTest pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > adaptive-instrumentation.txt
+            cat adaptive-instrumentation.txt
+            adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review/adaptive
+            grep -Eq '^OK \(4 tests\)' adaptive-instrumentation.txt
+            test "$(find product-review/adaptive -name '*.png' -size +0c | wc -l)" -eq 6
             # Also execute all existing instrumentation, including OCR and migrations.
             adb shell am instrument -w pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner > full-instrumentation.txt
             cat full-instrumentation.txt
@@ -68,4 +76,5 @@ jobs:
             planning-instrumentation.txt
             home-instrumentation.txt
             evidence-instrumentation.txt
+            adaptive-instrumentation.txt
             product-review/
