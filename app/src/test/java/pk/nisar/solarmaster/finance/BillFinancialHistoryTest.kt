@@ -91,7 +91,7 @@ class BillFinancialHistoryTest {
         val current = row("2026-11-28")
         val window = BillingWindow(LocalDate.parse(previous.details.readingDate), LocalDate.parse(current.details.readingDate), true)
         val supply = ResidentialSupply(true, 150, true)
-        val c = BillBaseReconciliation.compare(previous, current, true, today, window, supply)!!
+        val c = BillBaseReconciliation.compare(previous, current, true, today, window, supply, IescoTariff2026.VERSION)!!
         assertEquals(300_000L, c.actual.details.amount)
         assertEquals(241_470L, c.base.modelledBasePaisa)
         assertEquals(58_530L, c.actualMinusBasePaisa)
@@ -99,13 +99,49 @@ class BillFinancialHistoryTest {
         assertEquals(-1_500L, c.actual.details.fpa)
         assertEquals(0L, c.actual.details.fees)
         assertNull(BillBaseReconciliation.compare(previous, current, true, today, window,
-            supply.copy(sanctionedLoadHundredthsKw = null))!!.actualMinusBasePaisa)
-        assertNull(BillBaseReconciliation.compare(previous, current, false, today, window, supply))
-        assertNull(BillBaseReconciliation.compare(previous.copy(meter = 1), current, true, today, window, supply))
+            supply.copy(sanctionedLoadHundredthsKw = null), IescoTariff2026.VERSION)!!.actualMinusBasePaisa)
+        assertNull(BillBaseReconciliation.compare(previous, current, false, today, window, supply, IescoTariff2026.VERSION))
+        assertNull(BillBaseReconciliation.compare(previous.copy(meter = 1), current, true, today, window, supply, IescoTariff2026.VERSION))
         assertNull(BillBaseReconciliation.compare(previous, current.copy(details = current.details.copy(classification = "Unknown")),
-            true, today, window, supply))
+            true, today, window, supply, IescoTariff2026.VERSION))
         assertNull(BillBaseReconciliation.compare(previous, current, true, today,
-            window.copy(normalMonthlyTreatmentConfirmed = false), supply))
+            window.copy(normalMonthlyTreatmentConfirmed = false), supply, IescoTariff2026.VERSION))
+    }
+
+    @Test fun lifelineHistoryNeedsTwelvePriorExplicitMonthsNotSix() {
+        val twelve = (12L downTo 1L).map { n ->
+            val month = target.minusMonths(n)
+            ConfirmedBillingMonth(month, "synthetic-account-generation",
+                row(month.atDay(28).toString(), units = 10_000), true)
+        }
+        fun check(rows: List<ConfirmedBillingMonth>) = BillingHistoryEvidence.twelvePriorMonths(
+            0, "synthetic-account-generation", target, today, rows)
+        assertEquals(TwelveMonthEvidence.ALL_AT_OR_BELOW_100_KWH, check(twelve))
+        assertEquals(TwelveMonthEvidence.INSUFFICIENT, check(twelve.takeLast(6)))
+        val last = twelve.last()
+        val over = last.copy(bill = last.bill.copy(revision = 2,
+            details = last.bill.details.copy(units = 10_001)))
+        assertEquals(TwelveMonthEvidence.ABOVE_100_KWH, check(twelve + over))
+        assertEquals(TwelveMonthEvidence.ALL_AT_OR_BELOW_100_KWH, check(twelve +
+            over.copy(bill = over.bill.copy(revision = 3, details = over.bill.details.copy(units = 10_000)))))
+        assertEquals(TwelveMonthEvidence.CONTRADICTORY, check(twelve +
+            last.copy(bill = last.bill.copy(details = last.bill.details.copy(amount = 1)))))
+        assertEquals(TwelveMonthEvidence.INSUFFICIENT, check(twelve.dropLast(1) +
+            last.copy(accountEpoch = "other-generation")))
+    }
+
+    @Test fun historicalComparisonRequiresExplicitMatchingTariffVersion() {
+        val previous = row("2026-10-28")
+        val current = row("2026-11-28")
+        val window = BillingWindow(LocalDate.parse(previous.details.readingDate),
+            LocalDate.parse(current.details.readingDate), true)
+        val supply = ResidentialSupply(true, 150, true)
+        for (version in listOf(null, "", "other-schedule", " " + IescoTariff2026.VERSION))
+            assertNull(BillBaseReconciliation.compare(previous, current, true, today, window, supply, version))
+        assertNotNull(BillBaseReconciliation.compare(previous, current, true, today, window, supply,
+            IescoTariff2026.VERSION))
+        assertNull(BillBaseReconciliation.compare(previous, current, true, today, window, supply,
+            IescoTariff2026.VERSION, TariffCatalog(emptyList())))
     }
 
     @Test fun referenceExamplesAreEnergyOnlyAndNeverPretend201IsProtected() {

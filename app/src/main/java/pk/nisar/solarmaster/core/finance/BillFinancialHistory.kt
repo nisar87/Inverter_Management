@@ -62,36 +62,57 @@ internal data class ConfirmedBillingMonth(
 )
 
 internal enum class SixMonthEvidence { INSUFFICIENT, CONTRADICTORY, ABOVE_200_KWH, ALL_AT_OR_BELOW_200_KWH }
+internal enum class TwelveMonthEvidence { INSUFFICIENT, CONTRADICTORY, ABOVE_100_KWH, ALL_AT_OR_BELOW_100_KWH }
 
-/** Checks historical evidence only. The official applicable eligibility rule,
- * lifeline classification, account continuity, future current-month treatment
- * and the actual utility's classification are separate requirements. */
+/** Checks historical consumption evidence only, never the actual tariff status.
+ * Lifeline evidence requires the preceding twelve explicitly confirmed billed
+ * months. The current month's use and confirmed single-phase <=1 kW supply
+ * remain separate conditions; neither history check grants legal eligibility. */
 internal object BillingHistoryEvidence {
+    private enum class PriorEvidence { INSUFFICIENT, CONTRADICTORY, ABOVE_LIMIT, WITHIN_LIMIT }
+
     fun sixPriorMonths(meter: Int, accountEpoch: String?, target: YearMonth,
-                       today: LocalDate, rows: List<ConfirmedBillingMonth>): SixMonthEvidence {
+                       today: LocalDate, rows: List<ConfirmedBillingMonth>): SixMonthEvidence =
+        when (priorMonths(meter, accountEpoch, target, today, rows, 6, 20_000L)) {
+            PriorEvidence.INSUFFICIENT -> SixMonthEvidence.INSUFFICIENT
+            PriorEvidence.CONTRADICTORY -> SixMonthEvidence.CONTRADICTORY
+            PriorEvidence.ABOVE_LIMIT -> SixMonthEvidence.ABOVE_200_KWH
+            PriorEvidence.WITHIN_LIMIT -> SixMonthEvidence.ALL_AT_OR_BELOW_200_KWH
+        }
+
+    fun twelvePriorMonths(meter: Int, accountEpoch: String?, target: YearMonth,
+                          today: LocalDate, rows: List<ConfirmedBillingMonth>): TwelveMonthEvidence =
+        when (priorMonths(meter, accountEpoch, target, today, rows, 12, 10_000L)) {
+            PriorEvidence.INSUFFICIENT -> TwelveMonthEvidence.INSUFFICIENT
+            PriorEvidence.CONTRADICTORY -> TwelveMonthEvidence.CONTRADICTORY
+            PriorEvidence.ABOVE_LIMIT -> TwelveMonthEvidence.ABOVE_100_KWH
+            PriorEvidence.WITHIN_LIMIT -> TwelveMonthEvidence.ALL_AT_OR_BELOW_100_KWH
+        }
+
+    private fun priorMonths(meter: Int, accountEpoch: String?, target: YearMonth, today: LocalDate,
+                            rows: List<ConfirmedBillingMonth>, count: Int, limit: Long): PriorEvidence {
         if (meter !in 0..1 || accountEpoch.isNullOrBlank() ||
             target.year !in 2001..2100 || rows.size > BillFinancialHistory.MAX_RECORDS)
-            return SixMonthEvidence.INSUFFICIENT
-        val expected = (6L downTo 1L).map { target.minusMonths(it) }
-        val periods = rows.filter { it.month in expected && it.bill.meter == meter }
+            return PriorEvidence.INSUFFICIENT
+        val expected = (count.toLong() downTo 1L).map { target.minusMonths(it) }
+        val periods = rows.filter { it.month in expected && it.bill.meter == meter }.groupBy { it.month }
         val latest = mutableListOf<RecordedBill>()
         for (month in expected) {
-            val candidates = periods.filter { it.month == month }
-            if (candidates.isEmpty()) return SixMonthEvidence.INSUFFICIENT
+            val candidates = periods[month] ?: return PriorEvidence.INSUFFICIENT
             if (candidates.any { it.accountEpoch != accountEpoch || !it.normalMonthlyTreatmentConfirmed })
-                return SixMonthEvidence.INSUFFICIENT
+                return PriorEvidence.INSUFFICIENT
             if (candidates.any { !BillFinancialHistory.valid(it.bill, meter, today) })
-                return SixMonthEvidence.CONTRADICTORY
+                return PriorEvidence.CONTRADICTORY
             if (candidates.map { it.bill.details.readingDate }.distinct().size != 1 ||
                 candidates.groupBy { it.bill.revision }.values.any { it.distinct().size != 1 })
-                return SixMonthEvidence.CONTRADICTORY
+                return PriorEvidence.CONTRADICTORY
             latest.add(candidates.maxByOrNull { it.bill.revision }!!.bill)
         }
         val dates = latest.map { LocalDate.parse(it.details.readingDate) }
         if (dates.zipWithNext().any { (a, b) -> ChronoUnit.DAYS.between(a, b) !in 28L..31L })
-            return SixMonthEvidence.CONTRADICTORY
-        return if (latest.any { it.details.units > 20_000L }) SixMonthEvidence.ABOVE_200_KWH
-            else SixMonthEvidence.ALL_AT_OR_BELOW_200_KWH
+            return PriorEvidence.CONTRADICTORY
+        return if (latest.any { it.details.units > limit }) PriorEvidence.ABOVE_LIMIT
+            else PriorEvidence.WITHIN_LIMIT
     }
 }
 
@@ -108,11 +129,15 @@ internal data class HistoricalBaseComparison(
 internal object BillBaseReconciliation {
     fun compare(previous: RecordedBill, current: RecordedBill, identityContinuityConfirmed: Boolean,
                 today: LocalDate, window: BillingWindow, supply: ResidentialSupply,
+                confirmedTariffVersion: String?,
                 catalog: TariffCatalog = IescoTariff2026.catalog): HistoricalBaseComparison? {
         if (!identityContinuityConfirmed || !BillFinancialHistory.valid(previous, current.meter, today) ||
             !BillFinancialHistory.valid(current, current.meter, today)) return null
         if (window.previousReading.toString() != previous.details.readingDate ||
             window.reading.toString() != current.details.readingDate) return null
+        val schedule = catalog.forWindow(window) ?: return null
+        if (confirmedTariffVersion == null || !confirmedTariffVersion.matches(Regex("[A-Za-z0-9_.-]{1,64}")) ||
+            schedule.version != confirmedTariffVersion) return null
         val category = when (current.details.classification) {
             "Protected" -> DomesticClass.PROTECTED
             "Unprotected" -> DomesticClass.UNPROTECTED

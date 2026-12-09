@@ -62,7 +62,8 @@ class MeterBillForecastTest {
     @Test fun calendarOnlySparseAndStaleForecastsRefused() {
         for (f in listOf(null, outlook.copy(billing = null, scope = OutlookScope.CALENDAR_ONLY),
             outlook.copy(quality = DataQuality.STALE), outlook.copy(quality = DataQuality.SPARSE),
-            outlook.copy(qualifiedDays = 6)))
+            outlook.copy(qualifiedDays = 6), outlook.copy(qualifiedDays = MeterOutlook.LOOKBACK_DAYS + 1),
+            outlook.copy(qualifiedDays = Int.MAX_VALUE)))
             assertEquals(ProjectionUnavailable.FORECAST_UNAVAILABLE_OR_STALE, reason(input.copy(outlook = f)))
         for (issued in listOf(null, now + 1, now - 30_001))
             assertEquals(ProjectionUnavailable.FORECAST_UNAVAILABLE_OR_STALE,

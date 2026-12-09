@@ -97,6 +97,32 @@ class BillFinanceUiTest {
         compose.onNodeWithText("PKR 6,653.10").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun historicalComparisonIsExplicitAndOnlyForMatchingRevision() {
+        val previous = latest.copy(revision = 1, details = latest.details.copy(
+            readingDate = "2026-10-28", amount = 270_000))
+        val comparison = BillBaseReconciliation.compare(previous, latest, true, today,
+            BillingWindow(LocalDate.parse(previous.details.readingDate), start, true),
+            ResidentialSupply(true, 150, true), IescoTariff2026.VERSION)!!
+        val corrected = latest.copy(revision = 3, details = latest.details.copy(amount = 305_000))
+        val correctedHistory = BillFinancialHistory.review(0, today, listOf(corrected, previous))
+        render(true, compact = true) {
+            BillFinanceOverview(review, null, reconciliation = comparison)
+            BillFinanceOverview(correctedHistory, null, reconciliation = comparison)
+        }
+        // The first is matched; the second contains a newer bill revision.
+        compose.onAllNodesWithText("Recorded bill evidence")[0].performScrollTo().performClick()
+        compose.onNodeWithText("Historical base-charge comparison").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Actual minus modeled base").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("PKR 585.30").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Difference includes unmodeled adjustments and possible model error; it is not a billing discrepancy.")
+            .performScrollTo().assertIsDisplayed()
+        capture("finance-historical-comparison-dark-320-2x")
+        // Expand the remaining disclosure; old comparison must not be repeated.
+        compose.onNodeWithText("Recorded bill evidence").performScrollTo().performClick()
+        compose.onAllNodesWithText("Historical base-charge comparison").assertCountEquals(1)
+        compose.onAllNodesWithText("PKR 585.30").assertCountEquals(1)
+    }
+
     @Test fun sharedPendingNeverDisplaysLocalActualOrEstimatedAmounts() {
         render(true) { BillFinanceOverview(review, projection, IescoReferenceExamples.examples(), sharedPending = true) }
         compose.onNodeWithText("Awaiting the master's shared financial evidence.").assertIsDisplayed()

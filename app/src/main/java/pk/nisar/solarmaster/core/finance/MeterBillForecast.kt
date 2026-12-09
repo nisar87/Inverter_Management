@@ -86,7 +86,7 @@ internal object MeterBillForecast {
         if (forecast == null || billing == null || issued == null || issued !in observed..input.nowMs ||
             forecast.quality != DataQuality.GOOD ||
             forecast.scope != OutlookScope.CALENDAR_AND_BILLING ||
-            forecast.qualifiedDays < MeterOutlook.MIN_RELIABLE_DAYS)
+            forecast.qualifiedDays !in MeterOutlook.MIN_RELIABLE_DAYS..MeterOutlook.LOOKBACK_DAYS)
             return no(ProjectionUnavailable.FORECAST_UNAVAILABLE_OR_STALE)
         val window = input.window
         if (window == null || !window.supportedShape() || input.billStart == null)

@@ -26,7 +26,8 @@ private fun units(value: Long) = BillInput.display(value) + " kWh"
  * Linked phones await a validated shared result; a local ledger must not be treated as authority. */
 @Composable
 internal fun BillFinanceOverview(history: RecordedBillHistory?, projection: MeterBillProjectionResult?,
-                                 reference: List<ReferenceEnergyComparison> = emptyList(), sharedPending: Boolean = false) {
+                                 reference: List<ReferenceEnergyComparison> = emptyList(), sharedPending: Boolean = false,
+                                 reconciliation: HistoricalBaseComparison? = null) {
     var historyDetails by rememberSaveable { mutableStateOf(false) }
     var referenceDetails by rememberSaveable { mutableStateOf(false) }
     GCard(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -50,6 +51,11 @@ internal fun BillFinanceOverview(history: RecordedBillHistory?, projection: Mete
                 RowItem("Taxes", last.taxes?.let(::financePkr) ?: "Not recorded")
                 RowItem("Fees", last.fees?.let(::financePkr) ?: "Not recorded")
                 RowItem("Subsidy", last.subsidy?.let(::financePkr) ?: "Not recorded")
+                // Never attach a stale comparison to a corrected or different bill.
+                // The caller also owns the current identity/authority gate.
+                if (reconciliation?.actual == history.recent.first()) {
+                    HistoricalBillComparison(reconciliation)
+                }
                 Text("Recent confirmed reading dates", color = C.text, fontWeight = FontWeight.SemiBold)
                 history.recent.forEach { row ->
                     RowItem(row.details.readingDate, financePkr(row.details.amount),
@@ -84,6 +90,22 @@ internal fun BillFinanceOverview(history: RecordedBillHistory?, projection: Mete
             }
         }
     }
+}
+
+// Only an already-qualified comparison of the same recorded revision reaches this leaf.
+@Composable
+private fun HistoricalBillComparison(comparison: HistoricalBaseComparison) {
+    val base = comparison.base
+    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = C.line)
+    Text("Historical base-charge comparison", color = C.text, fontWeight = FontWeight.SemiBold)
+    RowItem("Confirmed billed amount", financePkr(comparison.actual.details.amount))
+    RowItem("Modeled energy charge", financePkr(base.energyChargePaisa))
+    RowItem("Modeled fixed charge", base.fixedChargePaisa?.let(::financePkr) ?: "Not established")
+    RowItem("Modeled base charges", base.modelledBasePaisa?.let(::financePkr) ?: "Not established")
+    RowItem("Actual minus modeled base", comparison.actualMinusBasePaisa?.let(::financePkr) ?: "Not established")
+    Text("Difference includes unmodeled adjustments and possible model error; it is not a billing discrepancy.",
+        color = C.dim, fontSize = T.cap)
+    Text("Tariff: " + base.version + " · reading " + base.window.reading, color = C.dim, fontSize = T.cap)
 }
 
 @Composable
