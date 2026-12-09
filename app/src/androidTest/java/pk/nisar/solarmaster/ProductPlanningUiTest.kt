@@ -121,17 +121,30 @@ class ProductPlanningUiTest {
         screenshot("forecast-learning-dark")
     }
 
+    private fun assertStackedLegend(first:String,second:String) {
+        val a=compose.onNodeWithText(first,useUnmergedTree=true)
+        val b=compose.onNodeWithText(second,useUnmergedTree=true)
+        a.performScrollTo().assertIsDisplayed()
+        b.performScrollTo().assertIsDisplayed()
+        a.assertIsDisplayed()
+        val one=a.fetchSemanticsNode().boundsInRoot
+        val two=b.fetchSemanticsNode().boundsInRoot
+        assertTrue("Compact legend labels must stack: "+first+" / "+second,two.top>=one.bottom-1f)
+    }
+
     @Test fun twoTimesTextKeepsChartAxesLegendsAndExactEvidence() {
         render(true,compact=true,scale=2f)
         compose.onNodeWithContentDescription("Filled bars mark that window",substring=true)
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Higher-radiation window").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Other forecast hours").performScrollTo().assertIsDisplayed()
+        assertStackedLegend("Higher-radiation window","Other forecast hours")
         screenshot("forecast-chart-dark-320-2x")
         compose.onNodeWithContentDescription("Filled left bars show demand",substring=true)
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Demand").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Solar scenario").performScrollTo().assertIsDisplayed()
+        assertStackedLegend("Demand","Solar scenario")
         val ticks=compose.onAllNodesWithTag("hourly-axis-tick",useUnmergedTree=true)
         val nodes=ticks.fetchSemanticsNodes()
         assertTrue("Both charts need readable endpoints",nodes.size>=4)

@@ -80,7 +80,12 @@ internal fun MaintenanceOutcomeEvidence(outcomes:List<ServiceOutcome>?,expanded:
         EvidenceDisclosure(expanded,"Comparison evidence","Hide comparison evidence",onToggle)
         if(expanded){
             outcomes.forEach{r->
-                r.window?.let{Text("${r.area.name.lowercase()} · ${it.beforeFrom}–${it.beforeThrough} vs ${it.afterFrom}–${it.afterThrough}",color=C.dim,fontSize=T.cap)}
+                r.window?.let {
+                    Text(if(r.area==ServiceArea.PANELS)"Panel comparison period" else "Cooling comparison period",
+                        color=C.text,fontWeight=FontWeight.Medium,fontSize=T.cap)
+                    RowItem("Before period", "${it.beforeFrom} – ${it.beforeThrough}")
+                    RowItem("After period", "${it.afterFrom} – ${it.afterThrough}")
+                }
                 val beforeMedian=r.beforeMedian
                 val afterMedian=r.afterMedian
                 if(r.state==OutcomeState.READY && beforeMedian!=null && afterMedian!=null) {

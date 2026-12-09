@@ -7,10 +7,10 @@ Read [PRODUCT_QUALITY_HANDOVER.md](PRODUCT_QUALITY_HANDOVER.md) before writing c
 | Package | Requirements | State | Evidence / remaining |
 |---|---|---|---|
 | Q0 baseline and CI | U03/R01 | Verified baseline | Exact Q0 33/33 Android device tests, APK and scope passed. Inherited artifact hash and visual review documented. |
-| Q1 premium UI and accessibility | U01/U02/U03 | Device verified in part | 37/37 earlier full suite; strengthened tab regression exposed residual overflow. Measured-label fix pending device retest. |
-| Q2 IESCO financial intelligence | M03/M04 | Unit verified | 26/26 finance JVM tests passed; actual bill history UI and single-meter forecast presentation implemented. New device suite pending; live projection and shared publication remain gated. |
-| Q3 resource profiling and optimization | U03/R01 | Measured; optimization in progress | First comparison succeeded; targeted RowItem measurement-pass optimization added; immediate-parent/control retest pending. |
-| Q4 QA and handback | R01 | Not started | Freeze SHA, exact evidence, integration requests and unresolved gates |
+| Q1 premium UI and accessibility | U01/U02/U03 | Device verified in part | 40/40 earlier verified; 45/46 later, actual 2x row overflow correction pending. 34 distinct later captures inspected; legend corrections pending. |
+| Q2 IESCO financial intelligence | M03/M04 | Unit and component-device verified | 26/26 earlier JVM and 3/3 finance device cases passed. Explicit tariff-version regression pending. Live authoritative publication/integration remains gated. |
+| Q3 resource profiling and optimization | U03/R01 | Measured; stabilization | First comparison succeeded; experimental RowItem optimization withdrawn after accessibility regression. Exact comparative retest remains pending. |
+| Q4 QA and handback | R01 | In progress | Scope, visual review and actual suite evidence documented. Freeze only after exact-head build/device checks, profiling review and unresolved integration gates. |
 
 ## Scope and integration
 
@@ -124,3 +124,8 @@ See [baseline review](product-quality/BASELINE_REVIEW.md) for exact inherited SH
 
 - Read current lead-owned shared-architecture head 4b98194fcb6e1dc82ffc8f422734bdcfd3168942, its BillingInputPolicy/BillingEvidenceCodec and BILLING_INTEGRATION_CONTRACT. Lead now implements typed billing registry/owner attestation, local capture and authority checks; still needs identity proof setup, publication fencing and combined tests. No protected file/branch modified. Updated [INTEGRATION_REQUESTS.md](product-quality/INTEGRATION_REQUESTS.md) with exact revised mapping.
 - MeterBillProjectionInput requires explicit confirmedTariffVersion; missing/malformed is unknown evidence, version mismatch has its own typed unavailable reason, no whole-window supported schedule yields unsupported period. No substitution of current catalog or altered tariff amounts. Updated synthetic test constructor and new UI explanation. Added one JVM regression covering missing/malformed/wrong version, no supported schedule and matched version in all three scenarios. Expected JVM total 507 (503 previously verified + 3 palette + 1 version); device test count remains 50, no prior assertions removed. No live UI input, publication or protected change. Exact-head CI pending. This is integration hardening, not a scope expansion.
+
+### Q4 screenshot-driven correction and verification checkpoint
+
+- Reviewed actual fb769435 device artifact 16247025302, independently verified digest, 34/34 available PNGs distinct. 45/46 full instrumentation: only compact row overflow; planning 5/5, Home 4/4, evidence 5/5, finance 3/3, extended 5/5 passed. APK and scope passed. Detailed [visual review](product-quality/VERIFIED_UI_REVIEW_FB76943.md). Not exact-head acceptance.
+- PlanningChartLegend now measures matching text style before deciding layout: if both full labels + swatches + gap cannot fit, use vertically stacked full-width legend rows. Maintain filled/outlined shapes, full labels and actual forecast inputs. ProductPlanningUiTest adds stacked-position checks at 320dp/2x within the existing case; prior axis/interaction assertions retained. Maintenance evidence separates exact before/after date ranges rather than concatenating ISO dates. Host eligibility and refresh unchanged. No test count change, 50 device cases expected. Current corrective CI not yet verified. Retain earlier completed and failed evidence; avoid additional feature work or redundant commits while latest run is queued.
