@@ -167,6 +167,18 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
 
     /** One page of the shared log after [since]. The caller keeps asking from `upTo` until `more` is false. */
     /** Bounded private minute history, independent of the shared event cursor. */
+    /** Read explicit owner-reviewed billing evidence. No tariff arithmetic or
+     * meter change is performed by this transport. */
+    fun billingEvidence(expectedStream:String?=null):LinkResult<BillingRegistryView>{
+        if(expectedStream!=null && !BillingEvidenceCodec.validEpoch(expectedStream))return LinkResult(null,400,"invalid")
+        return call("GET","/api/device/finance/evidence",null){BillingEvidenceCodec.read(it,expectedStream)}
+    }
+    fun confirmBillingEvidence(streamId:String,generation:Long,expectedRev:Long,opId:String,change:BillingChange):LinkResult<BillingWriteAck>{
+        val body=runCatching{BillingEvidenceCodec.request(streamId,generation,expectedRev,opId,change)}.getOrNull()
+            ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/finance/evidence",body){BillingEvidenceCodec.ack(it,expectedRev)}
+    }
+
     fun solarOutlook():LinkResult<SharedSolarRead> =
         call("GET","/api/device/product/solar",null){SharedSolarCodec.read(it)}
     fun publishSolarOutlook(generation:Long,issuedAt:Long,outlook:SharedSolarOutlook?):LinkResult<Boolean>{

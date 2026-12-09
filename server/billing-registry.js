@@ -54,7 +54,7 @@ class BillingRegistry{
     if(typeof file!=='string'||!file||!epoch(streamId)||typeof isController!=='function'||
       typeof lookupBill!=='function'||!integer(maxEvents,1,MAX_EVENTS))throw Error('Invalid billing registry configuration');
     Object.assign(this,{file,streamId,isController,lookupBill,now,maxEvents});
-    this.rev=0;this.bytes=0;this.slots=[null,null];this.used=new Set();this.ops=new Map();
+    this.rev=0;this.bytes=0;this.lastAt=0;this.slots=[null,null];this.used=new Set();this.ops=new Map();
     this.fault=null;this.lock=acquireLock(file);
     try{
       if(fs.existsSync(file)&&fs.statSync(file).size>MAX_BYTES){this.fault='billing_corrupt';return;}
@@ -115,7 +115,7 @@ class BillingRegistry{
   }
   replay(e){
     if(!exact(e,['type','rev','by','generation','at','opId','change','digest'])||e.type!=='billing-change-v1'||
-      e.rev!==this.rev+1||!op(e.by)||!integer(e.generation,1,Number.MAX_SAFE_INTEGER)||!time(e.at)||
+      e.rev!==this.rev+1||!op(e.by)||!integer(e.generation,1,Number.MAX_SAFE_INTEGER)||!time(e.at)||e.at<this.lastAt||
       !op(e.opId)||this.ops.has(e.opId)||!shape(e.change)||this.transition(e.change,e.at))return false;
     const {digest:hash,...content}=e;
     if(hash!==digest(content)||e.rev>this.maxEvents)return false;
@@ -128,7 +128,7 @@ class BillingRegistry{
     else if(c.kind==='clear-period')this.slots[c.meter].period=null;
     else if(c.kind==='period')this.slots[c.meter].period={change:c,confirmedAt:e.at,rev:e.rev};
     else this.slots[c.meter].months.set(c.billingMonth,{change:c,confirmedAt:e.at,rev:e.rev});
-    this.rev=e.rev;
+    this.rev=e.rev;this.lastAt=e.at;
     this.ops.set(e.opId,{rev:e.rev,by:e.by,generation:e.generation,change:canon(c)});
     return true;
   }
@@ -143,7 +143,7 @@ class BillingRegistry{
     if(prior)return prior.by===by&&prior.generation===p.generation&&prior.rev===p.expectedRev+1&&
       prior.change===canon(p.change)?{ok:true,rev:prior.rev,duplicate:true}:{ok:false,reason:'op_conflict'};
     if(p.expectedRev!==this.rev)return {ok:false,reason:'billing_revision_changed'};
-    const at=this.now();if(!time(at))return {ok:false,reason:'invalid_clock'};
+    const at=this.now();if(!time(at)||at<this.lastAt)return {ok:false,reason:'invalid_clock'};
     const bad=this.transition(p.change,at);if(bad)return {ok:false,reason:bad};
     if(!this.references(p.change))return {ok:false,reason:'bill_reference_changed'};
     const content={type:'billing-change-v1',rev:this.rev+1,by,generation:p.generation,at,opId:p.opId,change:clone(p.change)};
@@ -158,7 +158,7 @@ class BillingRegistry{
   }
   read(){
     const reason=this.reason();if(reason)return {ok:false,reason};
-    const now=this.now();if(!time(now))return {ok:false,reason:'invalid_clock'};
+    const now=this.now();if(!time(now)||now<this.lastAt)return {ok:false,reason:'invalid_clock'};
     const today=localDate(now);
     return {ok:true,schema:1,streamId:this.streamId,rev:this.rev,meters:this.slots.map((s,m)=>{
       if(!s)return {meter:m,binding:null,period:null,months:[]};

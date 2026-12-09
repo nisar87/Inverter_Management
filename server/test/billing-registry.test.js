@@ -70,6 +70,12 @@ test('CAS and exact retries survive restart and transfer, old controller cannot 
   assert.ok(f.write(period()).ok);
   f.advance(25*86400000);assert.equal(f.reg.read().meters[0].period.usable,false);
 });
+test('wall clock rollback refuses both new confirmations and live evidence',t=>{
+  const f=fixture(t);assert.ok(f.write(bind()).ok);assert.ok(f.write(period()).ok);
+  f.advance(-1);assert.equal(f.reg.read().reason,'invalid_clock');
+  assert.equal(f.write({kind:'clear-period',meter:0,accountEpoch:account}).reason,'invalid_clock');
+  f.restart();assert.equal(f.reg.read().reason,'invalid_clock');
+});
 test('journal is tied to one stream and refuses corrupt durable records',t=>{
   const f=fixture(t);f.write(bind());
   assert.equal(f.restart({streamId:'9'.repeat(32)}).read().reason,'billing_stream_changed');
