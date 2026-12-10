@@ -92,7 +92,7 @@ fun ChangesScreen(v: Int) {
                     Text(when (c.state) { "CONFIRMED" -> "Confirmed by the inverter"; "REJECTED" -> "Not sent, or refused by the inverter"; "REVIEWED" -> "Checked by the owner afterwards"; "UNCONFIRMED" -> "Sent, but not confirmed. Check the inverter."; else -> "Sent, no result recorded yet" },
                         color = if (c.state == "CONFIRMED") C.batt else C.warn, fontSize = T.cap)
                     if (c.state == "UNCONFIRMED" && journal.none { it.opId == c.commandId })
-                        ReviewButton(c.commandId, null, c.commandId, c.key, c.to) { message = it }
+                        ReviewButton(c.commandId, null, c.commandId, c.key, c.to, c.equipment) { message = it }
                 }
             }
         }
@@ -117,7 +117,7 @@ fun ChangesScreen(v: Int) {
                     CmdState.REVIEWED -> "Reviewed by the owner (not counted as confirmed)" to C.dim
                 }
                 Text(txt + " · " + c.source.name.lowercase() + (if (c.note.isNotBlank() && c.state in listOf(CmdState.BLOCKED, CmdState.REJECTED, CmdState.NOT_SENT, CmdState.REVIEWED)) " · ${c.note}" else ""), color = col, fontSize = T.cap)
-                if (c.state == CmdState.UNCONFIRMED) ReviewButton("local-${c.id}", c.id, c.opId, c.key, c.to) { message = it; reload++ }
+                if (c.state == CmdState.UNCONFIRMED) ReviewButton("local-${c.id}", c.id, c.opId, c.key, c.to, null) { message = it; reload++ }
             }
         }
     }
@@ -129,13 +129,13 @@ fun ChangesScreen(v: Int) {
  * as confirmed. Only the controller phone (or a standalone phone) can do it.
  */
 @Composable
-private fun ReviewButton(tag: String, localId: Long?, commandId: String?, key: String, requested: String, done: (String) -> Unit) {
+private fun ReviewButton(tag: String, localId: Long?, commandId: String?, key: String, requested: String, aimedAt: String?, done: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember(tag) { mutableStateOf(false) }
     TextButton(enabled = !busy && !pk.nisar.solarmaster.ui.Demo.on, onClick = {
         busy = true
         scope.launch {
-            val result = runCatching { Commands.review(localId, commandId, key, requested, pk.nisar.solarmaster.data.Store.loadGeneration()) }
+            val result = runCatching { Commands.review(localId, commandId, key, requested, pk.nisar.solarmaster.data.Store.loadGeneration(), aimedAt) }
             done(result.getOrElse { it.message ?: "The review could not be recorded." })
             busy = false
         }

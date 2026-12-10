@@ -13,6 +13,13 @@ import pk.nisar.solarmaster.data.db.*
  * progress. A run that started for one scope keeps writing only to that scope.
  */
 class RoomSyncStore(private val deviceId: String, private val scope: String = "x") : SyncStore {
+    companion object {
+        /** The installation's current equipment identity for [kind], as last read from the server under [scope]; null when unknown. */
+        fun equipment(scope: String, kind: String): String? = Store.s("sync_${scope}_equip_$kind", "").ifEmpty { null }
+    }
+    override fun applyEquipment(current: Map<String, String>) {
+        for ((kind, id) in current) if (kind in setOf("inverter", "breaker")) Store.quiet(ns + "equip_$kind", id)
+    }
     private fun db() = History.meterDatabase() ?: error("History is not ready")
     private val ns = "sync_${scope}_"
     init { migrateLegacy() }

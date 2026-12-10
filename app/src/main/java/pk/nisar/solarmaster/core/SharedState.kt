@@ -16,7 +16,9 @@ data class SharedRequest(val requestId: String, val kind: String, val target: St
                          val grantId: String? = null, val controllerGeneration: Long? = null, val intentGen: Long? = null)
 
 data class SharedPage(val rev: Long, val upTo: Long, val more: Boolean, val events: List<SharedEvent>, val requests: List<SharedRequest>,
-                      val openCommands: Int, val floors: Map<String, Long>, val telemetry: SharedTelemetry?)
+                      val openCommands: Int, val floors: Map<String, Long>, val telemetry: SharedTelemetry?,
+                      /** Installation-wide equipment identity per kind (inverter, breaker): the server's current epoch id. */
+                      val equipment: Map<String, String> = emptyMap())
 
 object SharedParse {
     private fun JSONObject.optText(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
@@ -49,7 +51,12 @@ object SharedParse {
         }
         val floors = HashMap<String, Long>()
         j.optJSONObject("floors")?.let { f -> f.keys().forEach { k -> floors[k] = f.optLong(k) } }
-        return SharedPage(j.getLong("rev"), j.getLong("upTo"), j.optBoolean("more", false), events, requests, objects(j.optJSONArray("openCommands")).size, floors, t)
+        val equipment = HashMap<String, String>()
+        j.optJSONObject("equipment")?.let { eq -> eq.keys().forEach { k ->
+            val id = eq.optJSONObject(k)?.optString("epochId", "").orEmpty()
+            if (k in setOf("inverter", "breaker") && Regex("^[a-f0-9]{32}$").matches(id)) equipment[k] = id
+        } }
+        return SharedPage(j.getLong("rev"), j.getLong("upTo"), j.optBoolean("more", false), events, requests, objects(j.optJSONArray("openCommands")).size, floors, t, equipment)
     }
 }
 
@@ -61,7 +68,9 @@ data class SwitchEntry(val atMs: Long, val source: String, val action: String, v
                        val changed: Boolean = true)
 
 /** An inverter-setting change as the master recorded it (the lease, then the result). Same on every phone. */
-data class SharedChange(val commandId: String, val key: String, val from: String, val to: String, val atMs: Long, val by: String, val state: String)
+data class SharedChange(val commandId: String, val key: String, val from: String, val to: String, val atMs: Long, val by: String, val state: String,
+                        /** The equipment identity the write was aimed at, when the phone recorded it. */
+                        val equipment: String? = null)
 
 object SharedProjection {
     /** Inverter-setting changes, newest first. A change with no recorded result stays "SENT": it is never shown as done. */
@@ -75,7 +84,8 @@ object SharedProjection {
             "sys.lapse" -> e.payload.optString("requestId").takeIf { it in begin && state[it] == null }?.let { state[it] = e.payload.optString("state") }
         }
         return begin.values.map { e -> val p = e.payload
-            SharedChange(p.getString("commandId"), p.getString("key"), p.getString("from"), p.getString("to"), e.at, e.by, state[p.getString("commandId")] ?: "SENT") }.sortedByDescending { it.atMs }
+            SharedChange(p.getString("commandId"), p.getString("key"), p.getString("from"), p.getString("to"), e.at, e.by, state[p.getString("commandId")] ?: "SENT",
+                p.optString("equipment", "").ifEmpty { null }) }.sortedByDescending { it.atMs }
     }
 
     /** Actual switching only. Simulated decisions are never in the shared log, so they cannot appear here. Newest first, de-duplicated by time and action. */

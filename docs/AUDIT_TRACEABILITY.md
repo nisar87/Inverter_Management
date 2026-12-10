@@ -1,7 +1,7 @@
 # Audit traceability (current)
 
 Started 10 December 2026 from audited checkpoint `8e48a0052729db17c6b0da53771f67c982e8192d`.
-Sources: the independent audit (GAP-01 … GAP-22), the reviewer's amendments (AUD-01 … AUD-12), the Revision 4 specification and later owner requirements.
+Sources: the independent audit (GAP-01 … GAP-22), the reviewer's amendments (AUD-01 … AUD-12), the checkpoint-1 findings (CP1-01 … CP1-08), the Revision 4 specification and later owner requirements.
 This file is the single current status list. Older trackers remain as history; where they disagree, this file and the source win.
 
 Status values: `OPEN`, `IN PROGRESS`, `IMPLEMENTED` (code + tests on this branch, awaiting review), `CI VERIFIED` (exact-SHA run cited), `REVIEWED` (external reviewer accepted), `OWNER/PHYSICAL GATE`.
@@ -57,6 +57,19 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-21 | Incomplete local test discovery, unverified lint, stale docs | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: JVM 606/606 by name; emulator 72/72 by name (64 main + 8 Room↔Node); lint Error 0 / Fatal 0 / Warning 28 / Information 1; `npm test` 152/152 |
 | GAP-22 | Physical facts unverified (breaker duty, fault bits, restore, pump restart, battery limits) | 16 | OWNER/PHYSICAL GATE | |
 | AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | OPEN | |
+
+## Checkpoint-1 findings (review of `41c5a5d`)
+
+| Item | Summary | Status | Evidence |
+|---|---|---|---|
+| CP1-01 | Server refused `command.review` from any phone but the original; cross-controller recovery claimed but not possible | IMPLEMENTED | Current controller may review; original requester, operation id, equipment kept; viewer/revoked/stale refused; `server/test/command-recovery.test.js` (7), `RealServerTest#aNewControllerReviews…` |
+| CP1-02 | Command lifecycle not bound to one captured installation/authority/equipment session | IMPLEMENTED | `CommandRunner` + `OperationSession`; Room 13→14 `equipmentId`; lease/send/read-back/finish/review/recovery bound to the session; `CommandRunnerTest` (13) through the production door |
+| CP1-03 | Interlock evidence gaps (unknown dwell, missing transition history, executor page snapshot, scoped evidence, persisted open cause, reserve/essential supply) | OPEN | |
+| CP1-04 | History binding incomplete (daily totals, models, epochs transactional, stale pointers, cross-phone, equal-priority conflicts, selective confirmation, schema history) | IN PROGRESS | Shared `equipment.epoch` (controller-only, initial once, replacement only); book-driven durable reconciliation; stale-pointer fix |
+| CP1-05 | Re-import duplicates readings (new source per import) | OPEN | |
+| CP1-06 | Rate window still reconstructed from wall time; server/phone accounting; longer cooldowns across transfer | OPEN | |
+| CP1-07 | Linked billing lifecycle incomplete (account identity, epochs, predecessor, pending/rejected, replacement, reconciliation) | OPEN | |
+| CP1-08 | Intermittent `AuthorityGateTest`; no lint error gate; warnings untriaged | OPEN | |
 
 ## Corrections to the audit accepted from review
 

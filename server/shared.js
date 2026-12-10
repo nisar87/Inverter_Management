@@ -88,9 +88,18 @@ const TYPES = {
   'meter.bill': { col: 'meter', natural: (p) => `${p.meterId}#${p.periodEnd}`, check: (p) => only(p, ['meterId', 'periodStart', 'periodEnd', 'units', 'protectedUnits']) && ID.test(p.meterId) && ms(p.periodStart) && ms(p.periodEnd) && p.periodEnd > p.periodStart && units(p.units) && (p.protectedUnits === undefined || units(p.protectedUnits)) },
   'maintenance.task': { col: 'maintenance', lww: true, check: (p) => only(p, ['taskId', 'title', 'dueMs']) && ID.test(p.taskId) && str(p.title, 120) && ms(p.dueMs) },
   'maintenance.complete': { col: 'maintenance', natural: (p) => `${p.taskId}@${p.doneAtMs}`, check: (p) => only(p, ['taskId', 'doneAtMs', 'note']) && ID.test(p.taskId) && ms(p.doneAtMs) && (p.note === undefined || str(p.note, 300)) },
-  'command.begin': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'key', 'from', 'to']) && ID.test(p.commandId) && str(p.key, 64) && str(p.from, 64) && str(p.to, 64) },
+  // `equipment` is the opaque installation-wide identity of the equipment epoch the write was aimed at (CP1-02). Optional for old clients.
+  'command.begin': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'key', 'from', 'to', 'equipment']) && ID.test(p.commandId) && str(p.key, 64) && str(p.from, 64) && str(p.to, 64) && (p.equipment === undefined || ID.test(p.equipment)) },
   'command.finish': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'outcome']) && ID.test(p.commandId) && ['CONFIRMED', 'UNCONFIRMED', 'REJECTED'].includes(p.outcome) },
-  'command.review': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'observed']) && ID.test(p.commandId) && str(p.observed, 64) },
+  // Evidence-based recovery of an uncertain write by the CURRENT controller, which need not be the phone that began it (CP1-01):
+  // the original requester, operation identity and uncertainty are kept; the review records only what a fresh reading showed.
+  'command.review': { col: 'command', who: () => 'controller', check: (p) => only(p, ['commandId', 'observed', 'equipment']) && ID.test(p.commandId) && str(p.observed, 64) && (p.equipment === undefined || ID.test(p.equipment)) },
+
+  // Installation-wide equipment identity (CP1-04): a new epoch begins only with the first identity or a recorded physical
+  // replacement, never with a credential rotation or a controller transfer. Recorded by the controller only.
+  'equipment.epoch': { col: 'equipment', who: () => 'controller', natural: (p) => `${p.kind}|${p.epochId}`,
+    check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
+      ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
 
   // ---- full-fidelity rows mirroring the phone's own tables (source, generation, quality, billing dates, original values)
   'meter.row': {
@@ -163,7 +172,7 @@ class SharedLog {
     // Grid requests are exclusive; at most one live dispatch permission is needed.
     this.dispatchGrant = null;
     this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
-    this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map();
+    this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.equipment = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
     this.financeLedgerCache=null;
     this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
@@ -222,8 +231,10 @@ class SharedLog {
       const key=p.meter+'|'+p.readingDate,old=this.latestBills.get(key);
       if(!old||p.revision>old.revision)this.latestBills.set(key,{revision:p.revision,units:p.details.units});
     }
-    if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
-    else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') c.state = 'REVIEWED'; } }
+    // stateAt keeps compaction from dropping a command's evidence (including its review) before the retention period.
+    if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, stateAt: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
+    else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); c.stateAt = e.at; if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') { c.state = 'REVIEWED'; c.reviewedBy = e.by; c.observed = p.observed; } } }
+    if (e.type === 'equipment.epoch') { const old = this.equipment.get(p.kind); if (!old || e.rev > old.rev) this.equipment.set(p.kind, { ...p, rev: e.rev, by: e.by }); }
     if (e.type === 'request.submit') this.requests.set(p.requestId, { ...p, by: e.by, at: e.at, state: 'OPEN', stateAt: e.at, gen: null, events: [e.rev] });
     else if (e.type.startsWith('request.') || e.type === 'sys.lapse') {
       const r = this.requests.get(p.requestId) || this.commands.get(p.requestId);
@@ -317,6 +328,12 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
+    if (type === 'equipment.epoch') {
+      // 'initial' only when the kind has no identity yet; a replacement must follow the identity the phone last saw.
+      const cur = this.equipment.get(payload.kind);
+      if (payload.reason === 'initial' && cur) return { ok: false, reason: 'equipment_exists', epochId: cur.epochId };
+      if (payload.reason === 'replacement' && !cur) return { ok: false, reason: 'equipment_unknown' };
+    }
     if (type === 'bill.record') {
       // Exact predecessor: revision 1 only when no bill exists for this meter and reading date, otherwise the next revision.
       const prev = this.latestBills.get(payload.meter + '|' + payload.readingDate);
@@ -339,9 +356,12 @@ class SharedLog {
       } else {
         const c = this.commands.get(payload.commandId);
         if (!c) return { ok: false, reason: 'unknown_command' };
-        if (c.by !== deviceId) return { ok: false, reason: 'not_command_owner' };
+        // Only the phone that began a command may report its result; any current controller may review an uncertain one.
+        if (type === 'command.finish' && c.by !== deviceId) return { ok: false, reason: 'not_command_owner' };
         if (type === 'command.finish' && c.state !== 'OPEN' && c.state !== NEEDS_REVIEW) return { ok: false, reason: 'already_finished' };
         if (type === 'command.review' && c.state !== NEEDS_REVIEW) return { ok: false, reason: 'not_reviewable' };
+        // A write aimed at earlier equipment is never reviewed against replacement equipment.
+        if (type === 'command.review' && c.equipment !== undefined && payload.equipment !== c.equipment) return { ok: false, reason: 'equipment_changed' };
         if (type === 'command.finish' && c.state === 'OPEN' && c.gen !== this.generation()) return { ok: false, reason: 'authority_changed' };
       }
     } else if (col === 'request') {
@@ -477,7 +497,8 @@ class SharedLog {
     return { ok: true, rev: this.rev, upTo, more, colRev: { ...this.colRev }, events,
       openCommands: [...this.commands.values()].filter((c) => c.state === 'OPEN' || c.state === NEEDS_REVIEW).map(({ events: ev, ...c }) => c),
       openRequests: [...this.requests.values()].filter((r) => !TERMINAL.has(r.state)).map(({ events: ev, ...r }) => r),
-      floors: { ...this.floors }, telemetry: this.currentTelemetry() };
+      floors: { ...this.floors }, telemetry: this.currentTelemetry(),
+      equipment: Object.fromEntries([...this.equipment.entries()].map(([k, v]) => [k, { epochId: v.epochId, reason: v.reason, atMs: v.atMs, rev: v.rev }])) };
   }
 
   /** The master's latest reading and the breaker's. In memory only: after a restart phones see "no data", never an old number as current. */

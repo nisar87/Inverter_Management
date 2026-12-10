@@ -190,6 +190,11 @@ object HistoryMigrations {
         "DROP TABLE breaker",
         "ALTER TABLE breaker_v13 RENAME TO breaker"
     )
+    /** The equipment identity each inverter operation was aimed at (CP1-02). Earlier operations keep NULL: unknown, never guessed. */
+    val V13_V14 = listOf("ALTER TABLE inverter_operation ADD COLUMN equipmentId TEXT")
+    val MIGRATION_13_14 = object : Migration(13,14) {
+        override fun migrate(db: SupportSQLiteDatabase) { V13_V14.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_12_13 = object : Migration(12,13) {
         override fun migrate(db: SupportSQLiteDatabase) { V12_V13.forEach { db.execSQL(it) } }
     }
@@ -228,7 +233,7 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class], version = 13, exportSchema = true)
+@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class], version = 14, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
     abstract fun billIdentities(): BillMeterIdentityDao
@@ -252,7 +257,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db

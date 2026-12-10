@@ -46,6 +46,8 @@ interface SyncStore {
     fun pendingDays(limit: Int): List<PortableDay> = emptyList()
     fun markDayPushed(d: PortableDay) {}
     fun applyDay(d: PortableDay): Applied = Applied.EXISTS
+    /** The server's current installation-wide equipment identity per kind, as of the page just read. */
+    fun applyEquipment(current: Map<String, String>) {}
 }
 
 data class SyncReport(val pushed: Int = 0, val applied: Int = 0, val deferred: Int = 0, val skipped: Int = 0, val conflicts: List<String> = emptyList(), val error: String? = null,
@@ -198,6 +200,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
             val next = if (firstHeld != null) minOf(page.upTo, firstHeld - 1) else page.upTo
             if (!valid()) return SyncReport(pushed, applied, deferredCount, skipped, conflicts, null, partial = true)
             store.commitPage(pagePrefs, maxOf(store.cursor, next))
+            if (page.equipment.isNotEmpty()) store.applyEquipment(page.equipment)
             since = maxOf(since, next)
             if (firstHeld != null || !page.more) break
             if (clock() >= deadline) return SyncReport(pushed, applied, deferredCount, skipped, conflicts, null, partial = true)

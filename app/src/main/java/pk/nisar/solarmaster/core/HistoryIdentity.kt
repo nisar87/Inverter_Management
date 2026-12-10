@@ -26,10 +26,11 @@ object HistoryIdentity {
      * after the owner confirms them.
      */
     fun trusted(all: List<HistorySource>, kind: String, currentKey: String?, currentEpoch: Long): List<String> {
-        val current = all.firstOrNull { it.key == currentKey && it.kind == kind }
+        // A stale pointer to a source of earlier equipment never admits its readings (CP1-04).
+        val current = all.firstOrNull { it.key == currentKey && it.kind == kind && it.equipmentEpoch == currentEpoch }
         // A provisional current source (new credential, not yet confirmed) stands alone: it is not mixed with earlier readings.
         if (current != null && current.continuity != Continuity.VERIFIED) return listOf(current.key)
-        return all.filter { it.kind == kind && (it.key == currentKey || (it.equipmentEpoch == currentEpoch && it.continuity == Continuity.VERIFIED)) }
+        return all.filter { it.kind == kind && it.equipmentEpoch == currentEpoch && (it.key == current?.key || it.continuity == Continuity.VERIFIED) }
             .map { it.key }
     }
 

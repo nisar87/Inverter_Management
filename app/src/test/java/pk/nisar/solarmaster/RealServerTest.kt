@@ -353,6 +353,29 @@ class RealServerTest {
         assertEquals(0, breaker.sends)
     }
 
+    @Test fun aNewControllerReviewsAnUncertainChangeLeftByALostControllerThroughTheRealClientAndServer() {
+        val (master, second, gen) = twoPhones()
+        val eq = "e".repeat(32)
+        assertTrue(master.link.sharedEvent("equipment.epoch", JSONObject().put("kind", "inverter").put("epochId", eq).put("reason", "initial").put("atMs", System.currentTimeMillis()), "eq-1", gen).ok)
+        assertTrue(master.link.sharedEvent("command.begin", JSONObject().put("commandId", "cLost").put("key", "ac_charging_current").put("from", "10").put("to", "20").put("equipment", eq), "begin-cLost", gen).ok)
+        // The master is lost for good mid-write: the owner moves authority to the second phone.
+        val nonce = master.link.beginTransfer(second.id).value!!
+        val g2 = second.link.acceptTransfer(nonce).value!!; assertTrue(second.link.heartbeat(g2).ok)
+        val page = second.link.sharedState(0).value!!
+        assertEquals(eq, page.equipment["inverter"])
+        assertEquals("UNCONFIRMED", SharedProjection.changes(page.events).single { it.commandId == "cLost" }.state)
+        assertEquals(eq, SharedProjection.changes(page.events).single { it.commandId == "cLost" }.equipment)
+        // The viewer (old master) and a stale generation are refused; the current controller's review is recorded once.
+        assertEquals("not_controller", master.link.sharedEvent("command.review", JSONObject().put("commandId", "cLost").put("observed", "20").put("equipment", eq), "rv-old", gen).reason)
+        assertEquals("equipment_changed", second.link.sharedEvent("command.review", JSONObject().put("commandId", "cLost").put("observed", "20").put("equipment", "f".repeat(32)), "rv-wrong", g2).reason)
+        val review = JSONObject().put("commandId", "cLost").put("observed", "20").put("equipment", eq)
+        assertTrue(second.link.sharedEvent("command.review", review, "review-cLost", g2).ok)
+        assertTrue("a lost acknowledgement retried with the same id is a duplicate", second.link.sharedEvent("command.review", JSONObject(review.toString()), "review-cLost", g2).ok)
+        assertEquals("not_reviewable", second.link.sharedEvent("command.review", JSONObject(review.toString()), "review-cLost-2", g2).reason)
+        val after = SharedProjection.changes(second.link.sharedState(0).value!!.events).single { it.commandId == "cLost" }
+        assertEquals("REVIEWED", after.state); assertEquals("the original requester stays on record", master.id, after.by)
+    }
+
     @Test fun ifMasterAuthorityMovesWhileACommandIsInFlightTheResultIsNeverRecordedAsDone() {
         val (master, second, gen) = twoPhones()
         GridRequests.submit(second.link, true)

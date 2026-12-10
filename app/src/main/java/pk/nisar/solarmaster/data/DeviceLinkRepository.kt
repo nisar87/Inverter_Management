@@ -525,16 +525,16 @@ object DeviceLinkRepository {
      * Cross-phone arbitration for a manual inverter-setting write. Linked phones must be the confirmed controller and must
      * win the server's single command lease; the result is a plain-words refusal or null (go ahead). Unlinked phones are standalone.
      */
-    fun beginCommand(commandId: String, key: String, from: String, to: String): String? {
-        val id = identity() ?: return if (member) "This phone belongs to an installation but has no valid credential, so it may not change the inverter. Ask the owner for a recovery code." else null
+    fun beginCommand(session: CommandSession, commandId: String, key: String, from: String, to: String): String? {
+        if (session.standalone) return if (member) "This phone joined an installation; it cannot act as a standalone phone." else null
+        val id = identity() ?: return "This phone belongs to an installation but has no valid credential, so it may not change the inverter. Ask the owner for a recovery code."
         if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change the inverter."
         sync()
-        val s = state.value
-        val gen = s.status?.generation
-        if (!vendorAllowed() || gen == null || identity()!=id)
+        val gen = session.generation
+        if (!vendorAllowed() || gen == null || !session.current() || session.equipment == null)
             return "This phone is linked to a server and is not the confirmed controller right now. Change inverter settings from the controller phone, or unlink this phone."
-        val r = link(id).sharedEvent("command.begin", JSONObject().put("commandId", commandId).put("key", key).put("from", from).put("to", to),
-            opId = "begin-$commandId".take(64), generation = gen)
+        val r = link(id).sharedEvent("command.begin", JSONObject().put("commandId", commandId).put("key", key).put("from", from).put("to", to)
+            .put("equipment", session.equipment), opId = "begin-$commandId".take(64), generation = gen)
         return when {
             r.ok -> null
             r.unreachable -> "The server could not be reached, so the change was not started."
@@ -553,28 +553,74 @@ object DeviceLinkRepository {
      * controller may do this. Returns null when recorded, or a plain refusal. [alreadyReviewedIsOk] lets a phone finish its own
      * local record when an earlier attempt reached the server but the reply was lost.
      */
-    fun reviewCommand(commandId: String, observed: String, alreadyReviewedIsOk: Boolean = false): String? {
+    fun reviewCommand(session: CommandSession, commandId: String, observed: String, alreadyReviewedIsOk: Boolean = false): String? {
         val id = identity() ?: return "This phone belongs to an installation but has no valid credential. Ask the owner for a recovery code."
         if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change anything."
-        sync()
-        if (!mayDecide() || identity() != id) return "This phone is not the confirmed controller right now."
-        val gen = state.value.status?.generation ?: return "The server has not confirmed this phone's authority."
-        val r = link(id).sharedEvent("command.review", JSONObject().put("commandId", commandId).put("observed", observed.take(64)),
-            opId = "review-$commandId".take(64), generation = gen)
+        if (session.standalone || !session.current()) return "This phone is not the confirmed controller right now."
+        val gen = session.generation ?: return "The server has not confirmed this phone's authority."
+        val body = JSONObject().put("commandId", commandId).put("observed", observed.take(64))
+        session.equipment?.let { body.put("equipment", it) }
+        val r = link(id).sharedEvent("command.review", body, opId = "review-$commandId".take(64), generation = gen)
         return when {
             r.ok -> null
             r.reason == "not_reviewable" && alreadyReviewedIsOk -> null
             r.unreachable -> "The server could not be reached, so the review was not recorded."
             r.reason == "not_reviewable" -> "The server does not list this change as needing review."
             r.reason == "not_controller" -> "This phone is no longer the controller."
+            r.reason == "equipment_changed" -> "This change was aimed at equipment that has since been replaced. It cannot be checked against the new equipment."
             else -> "The server did not accept the review."
         }
     }
 
     /** Best effort: if this cannot be sent the server records the command as unconfirmed after a few minutes, never as done. */
-    fun finishCommand(commandId: String, outcome: String) {
+    fun finishCommand(session: CommandSession, commandId: String, outcome: String) {
+        // Never publish an old operation's result under another installation, credential or authority generation.
+        if (session.standalone || !session.current()) return
         val id = identity() ?: return
-        try { link(id).sharedEvent("command.finish", JSONObject().put("commandId", commandId).put("outcome", outcome), opId = "finish-$commandId".take(64), generation = state.value.status?.generation) } catch (e: Exception) { }
+        try { link(id).sharedEvent("command.finish", JSONObject().put("commandId", commandId).put("outcome", outcome), opId = "finish-$commandId".take(64), generation = session.generation) } catch (e: Exception) { }
+    }
+
+    /**
+     * Everything one inverter operation is bound to, captured once (CP1-02): installation (origin and credential), this phone's
+     * sync epoch, the controller generation, the installation scope and the equipment identity. If any of them changes, [current]
+     * turns false and the operation may not be leased, sent, finished or reviewed under the new identity.
+     */
+    class CommandSession internal constructor(override val standalone: Boolean, private val identityKey: String?, private val epochAt: Long,
+                                              override val generation: Long?, override val scope: String, override val equipment: String?) : OperationSession {
+        override fun current(): Boolean = if (standalone) !member && Store.secureOk else
+            epoch.get() == epochAt && identity()?.let { it.origin + "|" + it.credential } == identityKey &&
+                state.value.status?.generation == generation && mayDecide()
+    }
+
+    /** Captures the session for one operation now; null when this phone may not decide (a member that is not the confirmed controller). */
+    fun commandSession(equipment: String?): CommandSession? {
+        if (!mayDecide()) return null
+        if (!member) return CommandSession(true, null, epoch.get(), null, "standalone", equipment)
+        val id = identity() ?: return null
+        val gen = state.value.status?.generation ?: return null
+        return CommandSession(false, id.origin + "|" + id.credential, epoch.get(), gen, "linked:" + scopeOf(id), equipment)
+    }
+
+    /** The installation's current equipment identity for [kind], as this member last read it from the server; null when unknown. */
+    fun sharedEquipment(kind: String): String? = identity()?.let { RoomSyncStore.equipment(scopeOf(it), kind) }
+
+    /**
+     * Records the installation's equipment identity on the server (controller only). An 'initial' write that loses a race adopts
+     * the identity the server already has. Returns the identity now in force, or null with nothing changed.
+     */
+    fun publishEquipment(kind: String, epochId: String, reason: String): String? {
+        val id = identity() ?: return null
+        if (!mayDecide()) return null
+        val gen = state.value.status?.generation ?: return null
+        val r = link(id).sharedEvent("equipment.epoch", JSONObject().put("kind", kind).put("epochId", epochId).put("reason", reason)
+            .put("atMs", wallClock()), opId = "equip-$kind-$epochId".take(64), generation = gen)
+        val adopted = when {
+            r.ok -> epochId
+            r.reason == "equipment_exists" -> runCatching { syncShared(0) }.let { sharedEquipment(kind) }
+            else -> null
+        }
+        if (adopted != null && identity() == id) Store.quiet("sync_" + scopeOf(id) + "_equip_$kind", adopted)
+        return adopted
     }
 
     private var loops: List<kotlinx.coroutines.Job> = emptyList()

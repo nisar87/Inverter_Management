@@ -34,6 +34,21 @@ object HistorySources {
 
     fun epoch(kind: String): Long = Store.l(epochKey(kind), 1).coerceAtLeast(1)
 
+    /**
+     * Follows the installation's equipment identity (CP1-04): when it differs from the one this phone's epoch was bound to, the next
+     * local epoch begins and the live pointer is cleared, so nothing recorded for earlier equipment can count for the new one. An
+     * unknown identity changes nothing. Recoverable: it is re-evaluated on every call.
+     */
+    @Synchronized fun syncEpoch(kind: String): Long {
+        val eq = pk.nisar.solarmaster.data.EquipmentIdentity.current(kind) ?: return epoch(kind)
+        val bound = Store.s("history_epoch_eq_$kind", "")
+        if (bound != eq) {
+            if (bound.isNotEmpty()) { Store.quiet(epochKey(kind), epoch(kind) + 1); Store.quiet(currentKey(kind), "") }
+            Store.quiet("history_epoch_eq_$kind", eq)
+        }
+        return epoch(kind)
+    }
+
     /** A local salted digest of the identifier the readings are fetched with. Local only; never logged or shared. */
     fun credentialRef(kind: String): String {
         var salt = Store.s("history_ref_salt", "")
@@ -47,7 +62,8 @@ object HistorySources {
     @Synchronized fun liveKey(db: HistoryDatabase, kind: String, now: Long = System.currentTimeMillis()): String {
         val all = db.sources().all().map { it.model() }
         val ref = credentialRef(kind)
-        return when (val d = HistoryIdentity.forLiveWrite(all, kind, Store.s(currentKey(kind), ""), ref, epoch(kind))) {
+        val epochNow = syncEpoch(kind)
+        return when (val d = HistoryIdentity.forLiveWrite(all, kind, Store.s(currentKey(kind), ""), ref, epochNow)) {
             is HistoryIdentity.Decision.Use -> d.key
             is HistoryIdentity.Decision.Create -> {
                 val key = "$kind-" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
@@ -67,8 +83,10 @@ object HistorySources {
         return key
     }
 
-    fun trusted(db: HistoryDatabase, kind: String): List<String> =
-        HistoryIdentity.trusted(db.sources().all().map { it.model() }, kind, Store.s(currentKey(kind), "").ifEmpty { null }, epoch(kind))
+    fun trusted(db: HistoryDatabase, kind: String): List<String> {
+        val epochNow = syncEpoch(kind)
+        return HistoryIdentity.trusted(db.sources().all().map { it.model() }, kind, Store.s(currentKey(kind), "").ifEmpty { null }, epochNow)
+    }
 
     fun unverified(db: HistoryDatabase, kind: String): List<HistorySourceRow> =
         db.sources().all().filter { it.kind == kind && it.model().continuity == Continuity.UNVERIFIED }
@@ -77,12 +95,4 @@ object HistorySources {
     fun confirmSameEquipment(db: HistoryDatabase, kind: String, keys: List<String>): Int =
         if (keys.isEmpty()) 0 else db.sources().confirm(keys, kind, epoch(kind), "Owner confirmed: same equipment")
 
-    /**
-     * The owner recorded a physical replacement: a new epoch begins. Earlier sources stay as history and never count for the new
-     * equipment; the next live reading starts a new, verified source.
-     */
-    @Synchronized fun recordReplacement(kind: String) {
-        Store.quiet(epochKey(kind), epoch(kind) + 1)
-        Store.quiet(currentKey(kind), "")
-    }
 }

@@ -16,7 +16,9 @@ import androidx.room.*
 data class InverterOperation(@PrimaryKey(autoGenerate=true) val id: Long = 0, val generation: String,
     val time: Long, val source: String, val setting: String, val oldValue: String,
     val requested: String, val dataAge: Long, val state: String, val note: String,
-    val opId: String? = null, val scope: String? = null, val authorityGen: Long? = null)
+    val opId: String? = null, val scope: String? = null, val authorityGen: Long? = null,
+    /** The installation-wide equipment identity the write was aimed at (CP1-02). */
+    val equipmentId: String? = null)
 
 const val OPERATION_TRANSITION = "UPDATE inverter_operation SET state=:next, note=:note WHERE id=:id AND state=:expected"
 /** After a restart: an operation that never reached REQUESTED was definitively not sent; anything later is uncertain. */

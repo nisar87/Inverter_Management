@@ -112,10 +112,14 @@ object EquipmentBookRepository {
                 replacedById=next.assetId,revision=old.revision+1))==1)
             dao.insertAsset(next)
         }
-        // A recorded physical replacement starts a new equipment epoch for the readings history (AUD-04).
-        when(replacedKind){
-            EquipmentKind.INVERTER.name->HistorySources.recordReplacement(pk.nisar.solarmaster.core.HistoryIdentity.INVERTER)
-            EquipmentKind.BREAKER.name->HistorySources.recordReplacement(pk.nisar.solarmaster.core.HistoryIdentity.BREAKER)
-        }
+        // The book is committed first and is the source of truth; the equipment identity follows it now and again on every
+        // reconciliation, so a crash here cannot leave new equipment under the old identity (CP1-04).
+        if(replacedKind==EquipmentKind.INVERTER.name || replacedKind==EquipmentKind.BREAKER.name) reconcileIdentity()
+    }
+
+    /** Brings the installation's equipment identity in line with the book's active inverter and breaker (see [EquipmentIdentity]). */
+    fun reconcileIdentity() {
+        val database=History.meterDatabase() ?: return
+        runCatching { pk.nisar.solarmaster.data.EquipmentIdentity.reconcileWithBook { k -> database.equipmentBook().active(k.name)?.assetId } }
     }
 }
