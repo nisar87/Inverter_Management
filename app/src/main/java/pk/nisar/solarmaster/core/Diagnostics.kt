@@ -144,7 +144,7 @@ object Diag {
     }
 
     /** Times [block]; a run slower than [slowMs] is logged as PERF. A failure is rethrown unchanged (the caller reports it once). */
-    fun <T> timed(cat: DiagCat, name: String, slowMs: Long, block: () -> T): T {
+    inline fun <T> timed(cat: DiagCat, name: String, slowMs: Long, block: () -> T): T {   // inline: also wraps suspending work
         val t0 = System.nanoTime()
         try { return block() }
         finally { val ms = (System.nanoTime() - t0) / 1_000_000; if (ms >= slowMs) event(DiagLevel.WARN, DiagCat.PERF, "$name.slow", "", mapOf("ms" to ms, "limitMs" to slowMs, "area" to cat.name)) }

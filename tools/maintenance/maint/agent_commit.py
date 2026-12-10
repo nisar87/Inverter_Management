@@ -11,7 +11,8 @@ DERIVED = ["ledger/issues.json", "ledger/queue.md", "ledger/history.md"]
 
 
 def git(repo, *args, check=True):
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=check)
+    ident = ["-c", "user.name=maintenance-agent", "-c", "user.email=maintenance@users.noreply.github.com"]
+    return subprocess.run(["git", *ident, "-C", repo, *args], capture_output=True, text=True, check=check)
 
 
 def commit(repo, message, attempts=5, sleep=time.sleep):
@@ -23,7 +24,7 @@ def commit(repo, message, attempts=5, sleep=time.sleep):
         git(repo, "add", "--", *mine)
     if git(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return "nothing to commit"
-    git(repo, "-c", "user.name=maintenance-agent", "-c", "user.email=maintenance@users.noreply.github.com", "commit", "-q", "-m", message)
+    git(repo, "commit", "-q", "-m", message)
     for k in range(attempts):
         if git(repo, "push", "-q", check=False).returncode == 0:
             return "pushed"
