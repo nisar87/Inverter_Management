@@ -39,7 +39,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | OPEN | |
 | GAP-04 / AUD-08 | Secondary phones receive no alerts; shared product completeness | 8 | OPEN | |
 | GAP-05 / AUD-12 | Integrated screenshots discarded by CI | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: 42 product-review files pulled and uploaded (emulator-review 5.7 MB) |
-| GAP-06 / AUD-04 | History not bound to installation, equipment, counter and source identity | 5 | IN PROGRESS | Room v13: `history_source`, (source, time) keys, legacy UNVERIFIED, owner confirmation, replacement epochs |
+| GAP-06 / AUD-04 | History not bound to installation, equipment, counter and source identity | 5 | CI VERIFIED | `de9e588` + `9873448`, run 48443803437: Room v13 `history_source`, (source, time) keys, legacy UNVERIFIED, owner confirmation, replacement epochs; `HistoryIdentityTest`; device v12→13 identity test. Not yet bound: `day_usage` daily totals (vendor account aggregate) and viewer-side replacement events |
 | GAP-07 / AUD-10 | No explicit, audited budget exception | 10 | OPEN | |
 | GAP-08 / AUD-10 | Tariff catalog evidence ends 31 Dec 2026 | 11 | OPEN | |
 | GAP-09 / AUD-09 | No unified, time-consistent decision context | 9 | OPEN | |
@@ -49,7 +49,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-13 / AUD-05 | Bill corrections bypass authority | 6 | IN PROGRESS | Corrections need `mayRecord()`; viewer corrections stay pending locally and are never forced onto the server |
 | GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | CI VERIFIED | `5d48516`, run 48439517794: JVM 642/642, emulator 72/72 (device `UpgradeTest` validates 11→12 against Room). Room v12 operation identity; PREPARED → lease → REQUESTED; NOT_SENT vs UNCONFIRMED; review from a fresh reading, recorded as REVIEWED, never CONFIRMED |
 | GAP-15 / AUD-12 | Backup is plaintext and limited; needs encrypted, versioned recovery | 13 | OPEN | |
-| GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | IN PROGRESS | Device test v1→13 added; schemas 11–13 committed; 1–10 to be regenerated from history |
+| GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | CI VERIFIED | run 48443803437: device `releasedV1DatabaseUpgradesThroughEveryMigrationAndKeepsItsHistory` passed; schemas 11–13 committed; 1–10 still to be regenerated from their commits |
 | GAP-17 | Automatic whole-subnet breaker rediscovery | 5 | OPEN | |
 | GAP-18 / AUD-08 | Verify existing maintenance/equipment synchronization | 8 | OPEN | |
 | GAP-19 | Energy has 5 and Activity 7 sub-tabs | 14 | OPEN | |
@@ -68,3 +68,9 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 
 - Lint: 0 Error, 0 Fatal, 28 Warning (15 GradleDependency, 3 HardcodedText in the widget layout, and one each of BatteryLife, DataExtractionRules, ExifInterface, GetInstance (ECB in the Tuya 3.4 protocol, required by the device), ModifierParameter, ObsoleteSdkInt, OldTargetApi, Overdraw, UnsafeProtectedBroadcastReceiver, UnusedResources), 1 Information. The lint step reports only; a gate on new errors is added once warnings are triaged.
 - Room schema history: versions exported by the current build are now committed (`HistoryDatabase/11.json`, `SharedMinuteDatabase/1.json`). Earlier versions 1–10 will be regenerated from their historical commits in step 5.
+
+## Open test-health items
+
+- `AuthorityGateTest#theMasterMayWorkOnlyWhileTheServerKeepsConfirmingIt` failed once on the emulator (run 48443088978, `9873448`) and
+  passed on the next run with identical production code (run 48443803437). Treated as intermittent until proven otherwise; the
+  manifest now prints failure stacks to the job log so the next occurrence can be diagnosed. Not to be suppressed or retried away.

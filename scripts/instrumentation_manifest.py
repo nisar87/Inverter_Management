@@ -10,6 +10,7 @@ reported as such and never counted as passes.
 """
 import sys
 
+stacks = {}
 CODES = {"0": "PASSED", "-1": "ERROR", "-2": "FAILED", "-3": "IGNORED", "-4": "ASSUMPTION_FAILED"}
 
 
@@ -21,6 +22,7 @@ def parse(text):
     finished = False
     crashed = False
     declared = None
+    global stacks
     for raw in text.splitlines():
         if raw.startswith("INSTRUMENTATION_STATUS: "):
             body = raw[len("INSTRUMENTATION_STATUS: "):]
@@ -40,6 +42,8 @@ def parse(text):
                 if name not in results:
                     order.append(name)
                 results[name] = CODES.get(code, "UNKNOWN_" + code)
+                if code in ("-1", "-2") and current.get("stack"):
+                    stacks[name] = current["stack"]
             current = {}
             last_key = None
         elif raw.startswith("INSTRUMENTATION_RESULT: "):
@@ -74,6 +78,9 @@ def main():
     for (cls, test) in order:
         if results[(cls, test)] not in ("PASSED",):
             print(f"[{label}] {results[(cls, test)]}: {cls}#{test}")
+            # The first lines of the failure, so the reason is in the job log without downloading artifacts.
+            for line in stacks.get((cls, test), "").splitlines()[:12]:
+                print(f"[{label}]     {line}")
     sys.exit(0 if ok else 1)
 
 
