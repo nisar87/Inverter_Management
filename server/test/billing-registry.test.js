@@ -36,8 +36,14 @@ test('binding is explicit, opaque, unique and never reuses old account history',
   assert.equal(f.write(bind(1,other,'e'.repeat(32))).reason,'source_epoch_mismatch');
   assert.ok(f.write(bind(1,other)).ok);
   assert.ok(f.write(period()).ok);assert.ok(f.write(priorMonth).ok);
-  assert.ok(f.write(bind(0,'f'.repeat(32))).ok);
+  // CP1-07: a bound slot is never silently re-bound; a replacement names the exact binding it ends.
+  assert.equal(f.write(bind(0,'f'.repeat(32))).reason,'slot_bound');
+  const replace=(predecessorEpoch)=>({kind:'replace',meter:0,accountEpoch:'f'.repeat(32),predecessorEpoch,sourceEpoch:source,
+    accountDigest:'9'.repeat(64),physicalAssociationConfirmed:true});
+  assert.equal(f.write(replace(other)).reason,'predecessor_mismatch');
+  assert.ok(f.write(replace(account)).ok);
   const m=f.reg.read().meters[0];assert.equal(m.period,null);assert.deepEqual(m.months,[]);
+  assert.equal(m.binding.accountDigest,'9'.repeat(64));
   assert.equal(f.write(period()).reason,'account_changed');
   assert.equal(f.write(bind()).reason,'account_epoch_used');
 });
@@ -135,4 +141,21 @@ test('real HTTP viewer can read evidence but only healthy master may confirm it'
   const nonce=a.beginTransfer(A,B).nonce;a.acceptTransfer(B,nonce);a.heartbeat(B,a.generation);
   assert.equal((await call(m.token,p)).code,403);
   assert.equal((await call(v.token)).body.rev,1);
+});
+
+test('CP1-07: the account digest lets any controller match the bound account; it is unique across slots and attached once',t=>{
+  const f=fixture(t),d1='1'.repeat(64),d2='2'.repeat(64);
+  assert.ok(f.write({...bind(),accountDigest:d1}).ok);
+  assert.equal(f.write({...bind(1,other),accountDigest:d1}).reason,'account_bound_elsewhere','the same account never occupies both meters');
+  assert.equal(f.write({...bind(1,other),accountDigest:'x'}).reason,'invalid');
+  assert.ok(f.write(bind(1,other)).ok,'an older client may still bind without a digest');
+  const identify=(accountDigest,accountEpoch=other)=>({kind:'identify',meter:1,accountEpoch,accountDigest});
+  assert.equal(f.write(identify(d1)).reason,'account_bound_elsewhere');
+  assert.equal(f.write(identify(d2,account)).reason,'account_changed');
+  assert.ok(f.write(identify(d2)).ok);
+  assert.equal(f.write(identify(d2)).reason,'already_identified');
+  assert.equal(f.write(identify('3'.repeat(64))).reason,'account_conflict');
+  f.transfer();
+  const r=f.reg.read();assert.equal(r.meters[0].binding.accountDigest,d1);assert.equal(r.meters[1].binding.accountDigest,d2);
+  assert.equal(f.restart().read().meters[1].binding.accountDigest,d2,'survives a restart');
 });

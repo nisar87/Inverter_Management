@@ -19,6 +19,7 @@ interface BillMeterIdentityDao {
     @Query("SELECT * FROM bill_meter_identity ORDER BY slot")
     fun all():List<BillMeterIdentityRow>
     @Insert fun insert(row:BillMeterIdentityRow)
+    @Query("DELETE FROM bill_meter_identity WHERE slot=:slot") fun remove(slot:Int):Int
     @Query("SELECT EXISTS(SELECT 1 FROM confirmed_bill WHERE meter=:slot) OR EXISTS(SELECT 1 FROM meter_journal WHERE meter=:slot)")
     fun hasExistingHistory(slot:Int):Boolean
 }
@@ -89,6 +90,35 @@ object BillIdentityRepository {
         if(route.slot!=meter || route.status !in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER))return null
         return AccountCandidate(meter,key,bill,registered,route)
     }
+    /** CP1-07: an explicit replacement of the account registered for [meter]: routed as if that slot were free. */
+    internal fun replacementCandidate(meter:Int,key:BillIdentityKey,bill:BillRecord):AccountCandidate?=runCatching{
+        val database=db()
+        database.runInTransaction(Callable{
+            if(!linkedAllowed() || meter !in 0..1 || bill.meter!=meter || database.bills().newest(meter)!=bill)return@Callable null
+            val registered=database.billIdentities().all()
+            if(registered.any{it.registeredAt<=0} || registered.none{it.slot==meter})return@Callable null
+            val others=registered.filter{it.slot!=meter}
+            val route=BillRouting.resolve(key,others.map{it.model()},emptySet(),meter)
+            if(route.slot!=meter || route.status!=BillRouteStatus.REGISTER)return@Callable null
+            AccountCandidate(meter,key,bill,registered,route)
+        })
+    }.getOrNull()
+
+    /** Replaces the slot's local identity in one transaction, only after the server recorded the replacement. */
+    internal fun replaceReviewedLinked(expected:AccountCandidate,current:()->Boolean,now:Long):Boolean=runCatching{
+        if(!current() || !linkedAllowed())return@runCatching false
+        val database=db()
+        database.runInTransaction(Callable{
+            require(current() && replacementCandidate(expected.meter,expected.key,expected.bill)==expected)
+            database.billIdentities().remove(expected.meter)
+            val k=expected.key
+            database.billIdentities().insert(BillMeterIdentityRow(expected.meter,k.consumerHash,k.referenceHash,
+                k.serialHash,k.consumerSuffix,k.serialSuffix,now))
+            require(current() && linkedAllowed())
+            true
+        })
+    }.getOrDefault(false)
+
     internal fun linkedCandidate(meter:Int,key:BillIdentityKey,bill:BillRecord):AccountCandidate?=runCatching{
         val database=db()
         database.runInTransaction(Callable{candidate(database,meter,key,bill)})

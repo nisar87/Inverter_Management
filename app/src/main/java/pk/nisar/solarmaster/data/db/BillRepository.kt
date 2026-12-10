@@ -44,8 +44,12 @@ object BillRepository {
             val old = dao.latest(meter,details.readingDate)
             if (old?.details==details) return@Callable old.id
             require(old?.id==expectedId) { "A bill already exists or has changed. Open it and review the correction." }
-            dao.add(BillRecord(meter=meter,revision=(old?.revision ?: 0)+1,previousId=old?.id,
+            val id=dao.add(BillRecord(meter=meter,revision=(old?.revision ?: 0)+1,previousId=old?.id,
                 savedAt=now,provenance=source,details=details))
+            // CP1-07: the authority that confirmed this bill; it is uploaded only under the same authority.
+            require(BillIdentityRepository.mayRecord()){"This phone's role changed. Review the bill again on the controller phone."}
+            pk.nisar.solarmaster.data.BillAuthority.capture(id)
+            id
         })
     }
 }

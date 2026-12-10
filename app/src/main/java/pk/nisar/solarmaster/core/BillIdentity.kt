@@ -90,3 +90,17 @@ object BillRouting {
         return BillRoute(BillRouteStatus.REGISTER,free.first())
     }
 }
+
+/**
+ * CP1-07: the account's authoritative, opaque identity on the installation's server. A salted digest of the three printed-identifier
+ * hashes, salted with the installation's billing stream id, so a later controller can tell whether a bill belongs to the bound account
+ * without the identifiers themselves or another phone's private table. Pseudonymous, not anonymous: kept off logs and exports.
+ */
+object BillAccountDigest {
+    fun valid(v:String)=v.matches(Regex("[0-9a-f]{64}"))
+    fun of(streamId:String,key:BillIdentityKey):String? {
+        if(!streamId.matches(Regex("[0-9a-f]{32}")) || !key.valid()) return null
+        return MessageDigest.getInstance("SHA-256").digest(("solar-master:account:v2|$streamId|${key.consumerHash}|${key.referenceHash}|${key.serialHash}")
+            .toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+}

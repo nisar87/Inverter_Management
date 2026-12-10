@@ -22,6 +22,7 @@ const date=v=>{
   const n=Date.parse(v+'T00:00:00Z');
   return Number.isFinite(n)&&new Date(n).toISOString().slice(0,10)===v;
 };
+const digest64=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const month=v=>typeof v==='string'&&/^(20\d\d|2100)-(0[1-9]|1[0-2])$/.test(v);
 const localDate=t=>new Date(t+5*3600000).toISOString().slice(0,10);
 const lengthOK=(a,b)=>date(a)&&date(b)&&
@@ -31,8 +32,16 @@ const tariff=v=>typeof v==='string'&&/^[A-Za-z0-9_.-]{1,64}$/.test(v);
 function shape(c){
   if(!c||!meter(c.meter)||!epoch(c.accountEpoch))return false;
   switch(c.kind){
-    case 'bind':return exact(c,['kind','meter','accountEpoch','sourceEpoch','physicalAssociationConfirmed'])&&
+    // accountDigest (CP1-07): an opaque salted digest of the account's printed identifiers, so any later controller can tell whether a
+    // bill belongs to the bound account without the identifiers or another phone's private table. Optional only for older journals.
+    case 'bind':return (exact(c,['kind','meter','accountEpoch','sourceEpoch','physicalAssociationConfirmed'])||
+        exact(c,['kind','meter','accountEpoch','sourceEpoch','physicalAssociationConfirmed','accountDigest'])&&digest64(c.accountDigest))&&
       epoch(c.sourceEpoch)&&c.physicalAssociationConfirmed===true;
+    // Attaches the digest to a binding recorded before digests existed; only the phone that holds the identity can produce it.
+    case 'identify':return exact(c,['kind','meter','accountEpoch','accountDigest'])&&digest64(c.accountDigest);
+    // An explicit account or meter replacement: the exact predecessor binding ends and a new account epoch begins. Never inferred.
+    case 'replace':return exact(c,['kind','meter','accountEpoch','predecessorEpoch','sourceEpoch','accountDigest','physicalAssociationConfirmed'])&&
+      epoch(c.predecessorEpoch)&&epoch(c.sourceEpoch)&&digest64(c.accountDigest)&&c.physicalAssociationConfirmed===true;
     case 'unbind':case 'clear-period':return exact(c,['kind','meter','accountEpoch']);
     case 'period':return exact(c,['kind','meter','accountEpoch','sourceEpoch','billingMonth',
       'previousReading','reading','startBillRevision','normalMonthlyTreatmentConfirmed',
@@ -78,14 +87,25 @@ class BillingRegistry{
   }
   close(){if(this.lock){this.lock.release();this.lock=null;}}
   reason(){return this.lock?this.fault:'billing_closed';}
-  transition(c,at){
+  transition(c,at,live=false){
     const s=this.slots[c.meter];
-    if(c.kind==='bind'){
+    const other=this.slots[1-c.meter];
+    if(c.kind==='bind'||c.kind==='replace'){
       // Replacement/reassociation is an explicit new epoch, never a silent
       // migration of old bills or an alias for the other physical meter.
       if(this.used.has(c.accountEpoch))return 'account_epoch_used';
-      const other=this.slots[1-c.meter];
       if(other&&other.binding.sourceEpoch!==c.sourceEpoch)return 'source_epoch_mismatch';
+      // CP1-07 (new writes only; older journals replay as recorded): a bound slot is never re-bound, the same account never
+      // occupies both slots, and a replacement names the exact binding it ends.
+      if(live&&c.kind==='bind'&&s)return 'slot_bound';
+      if(c.kind==='replace'&&(!s||s.binding.accountEpoch!==c.predecessorEpoch))return 'predecessor_mismatch';
+      if(live&&c.accountDigest&&other&&other.binding.accountDigest===c.accountDigest)return 'account_bound_elsewhere';
+      return null;
+    }
+    if(c.kind==='identify'){
+      if(!s||s.binding.accountEpoch!==c.accountEpoch)return 'account_changed';
+      if(s.binding.accountDigest)return s.binding.accountDigest===c.accountDigest?'already_identified':'account_conflict';
+      if(other&&other.binding.accountDigest===c.accountDigest)return 'account_bound_elsewhere';
       return null;
     }
     if(!s||s.binding.accountEpoch!==c.accountEpoch)return 'account_changed';
@@ -120,10 +140,12 @@ class BillingRegistry{
     const {digest:hash,...content}=e;
     if(hash!==digest(content)||e.rev>this.maxEvents)return false;
     const c=clone(e.change);
-    if(c.kind==='bind'){
+    if(c.kind==='bind'||c.kind==='replace'){
       this.used.add(c.accountEpoch);
-      this.slots[c.meter]={binding:{accountEpoch:c.accountEpoch,sourceEpoch:c.sourceEpoch,confirmedAt:e.at,rev:e.rev},
-        period:null,months:new Map()};
+      this.slots[c.meter]={binding:{accountEpoch:c.accountEpoch,sourceEpoch:c.sourceEpoch,confirmedAt:e.at,rev:e.rev,
+        ...(c.accountDigest?{accountDigest:c.accountDigest}:{})},period:null,months:new Map()};
+    }else if(c.kind==='identify'){
+      this.slots[c.meter].binding={...this.slots[c.meter].binding,accountDigest:c.accountDigest};
     }else if(c.kind==='unbind')this.slots[c.meter]=null;
     else if(c.kind==='clear-period')this.slots[c.meter].period=null;
     else if(c.kind==='period')this.slots[c.meter].period={change:c,confirmedAt:e.at,rev:e.rev};
@@ -149,7 +171,7 @@ class BillingRegistry{
       prior.change===canon(p.change)?{ok:true,rev:prior.rev,duplicate:true}:{ok:false,reason:'op_conflict'};
     if(p.expectedRev!==this.rev)return {ok:false,reason:'billing_revision_changed'};
     const at=this.checkedNow();if(at===null)return {ok:false,reason:'invalid_clock'};
-    const bad=this.transition(p.change,at);if(bad)return {ok:false,reason:bad};
+    const bad=this.transition(p.change,at,true);if(bad)return {ok:false,reason:bad};
     if(!this.references(p.change))return {ok:false,reason:'bill_reference_changed'};
     const content={type:'billing-change-v1',rev:this.rev+1,by,generation:p.generation,at,opId:p.opId,change:clone(p.change)};
     const e={...content,digest:digest(content)};

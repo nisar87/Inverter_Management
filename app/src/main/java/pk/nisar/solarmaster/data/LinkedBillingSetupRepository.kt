@@ -17,7 +17,7 @@ internal object LinkedBillingSetupRepository{
         val source:MeterRepository.ReviewSource,val scope:String,val load:String)
     internal data class AccountReview(val context:ReviewContext,
         val candidate:BillIdentityRepository.AccountCandidate,val privateIdentity:String,
-        val priorProof:String?,val binding:BillingChange.Bind?)
+        val priorProof:String?,val binding:BillingChange?)
     internal data class PeriodReview(val context:ReviewContext,val bill:BillRecord,
         val privateIdentity:String,val privateProof:String,val terms:BillingChange.Period)
     private val accounts=SetupReviewGate<AccountReview>()
@@ -69,9 +69,14 @@ internal object LinkedBillingSetupRepository{
     private fun identity(meter:Int)=LinkedFinanceCoordinator.identity(meter)
 
     private fun captureAccount(s:Session,meter:Int,key:BillIdentityKey,bill:BillRecord,
-        newAccount:String,newSource:String):AccountReview?{
+        newAccount:String,newSource:String,replace:Boolean=false):AccountReview?{
         val c=context(s,meter) ?:return null
-        val candidate=BillIdentityRepository.linkedCandidate(meter,key,bill) ?:return null
+        // CP1-07: the account's authoritative identity on the server. A bound slot only ever accepts its own account.
+        val accountDigest=BillAccountDigest.of(c.registry.streamId,key) ?:return null
+        val bound=c.registry.meters[meter].binding
+        if(c.registry.meters.getOrNull(1-meter)?.binding?.accountDigest==accountDigest)return null
+        val candidate=(if(replace)BillIdentityRepository.replacementCandidate(meter,key,bill)
+            else BillIdentityRepository.linkedCandidate(meter,key,bill)) ?:return null
         val proposed=candidate.registered.map{it.model()}.let{rows->
             if(candidate.route.status==BillRouteStatus.REGISTER)rows+RegisteredBillMeter(meter,key) else rows
         }
@@ -80,19 +85,28 @@ internal object LinkedBillingSetupRepository{
         val proof=prior?.let(BillingProofPolicy::decode)
         if(prior!=null && proof==null)return null
         if(!BillingSetupPolicy.compatiblePrior(proof,c.registry,meter,digest,c.source.fingerprint,c.load))return null
-        val b=c.registry.meters[meter].binding
-        val change=if(b==null){
-            BillingSetupPolicy.bindingChange(c.registry,meter,c.source.fingerprint,c.load,
+        val b=bound
+        val change:BillingChange?=when{
+            replace->{
+                // An explicit replacement of the exact binding in force, with a new account epoch. Never inferred.
+                if(b==null || b.accountDigest==accountDigest)return null
+                BillingChange.Replace(meter,newAccount,b.accountEpoch,b.sourceEpoch,accountDigest)
+            }
+            b==null->BillingSetupPolicy.bindingChange(c.registry,meter,c.source.fingerprint,c.load,
                 Store.billingProof(1-meter)?.let(BillingProofPolicy::decode),identity(1-meter),
-                c.scope,System.currentTimeMillis(),newAccount,newSource) ?:return null
-        }else null
+                c.scope,System.currentTimeMillis(),newAccount,newSource)?.copy(accountDigest=accountDigest) ?:return null
+            b.accountDigest!=null->if(b.accountDigest==accountDigest)null else return null
+            // A binding recorded before digests: only the phone that already holds this account for the slot may identify it.
+            candidate.route.status==BillRouteStatus.MATCHED->BillingChange.Identify(meter,b.accountEpoch,accountDigest)
+            else->return null
+        }
         return AccountReview(c,candidate,digest,prior,change).takeIf{sourceCurrent(s,c)}
     }
 
-    @Synchronized fun beginAccount(meter:Int,key:BillIdentityKey,bill:BillRecord):SetupTicket<AccountReview>?{
+    @Synchronized fun beginAccount(meter:Int,key:BillIdentityKey,bill:BillRecord,replace:Boolean=false):SetupTicket<AccountReview>?{
         accounts.invalidate();periods.invalidate()
         val s=session() ?:return null
-        val r=captureAccount(s,meter,key,bill,BillingEvidenceCodec.newEpoch(),BillingEvidenceCodec.newEpoch()) ?:return null
+        val r=captureAccount(s,meter,key,bill,BillingEvidenceCodec.newEpoch(),BillingEvidenceCodec.newEpoch(),replace) ?:return null
         return accounts.issue(r,s.generation,DeviceLinkRepository.monoClock())
     }
     @Synchronized fun cancelAccount(ticket:SetupTicket<AccountReview>)=accounts.cancel(ticket)
@@ -108,8 +122,10 @@ internal object LinkedBillingSetupRepository{
         val change=expected.binding
         fun current()=s.current() && ticket.fresh(s.generation,DeviceLinkRepository.monoClock()) &&
             Store.billingProof(c.meter)==expected.priorProof
+        val replace=change is BillingChange.Replace
         val reread=captureAccount(s,c.meter,expected.candidate.key,expected.candidate.bill,
-            change?.accountEpoch ?:BillingEvidenceCodec.newEpoch(),change?.sourceEpoch ?:BillingEvidenceCodec.newEpoch())
+            when(change){is BillingChange.Bind->change.accountEpoch;is BillingChange.Replace->change.accountEpoch;else->BillingEvidenceCodec.newEpoch()},
+            (change as? BillingChange.Bind)?.sourceEpoch ?:BillingEvidenceCodec.newEpoch(),replace)
         if(reread!=expected || !current() || !sourceCurrent(s,c))return false
         if(change!=null){
             val result=s.link.link.confirmBillingEvidence(c.registry.streamId,s.generation,c.registry.rev,
@@ -120,13 +136,19 @@ internal object LinkedBillingSetupRepository{
         val registry=result.value ?:return false
         val b=registry.meters[c.meter].binding ?:return false
         if(!result.ok || !current() || !sourceCurrent(s,c))return false
-        if(change==null){
-            if(registry!=c.registry)return false
-        }else{
-            if(registry.rev!=c.registry.rev+1 || b.rev!=registry.rev ||
-                b.accountEpoch!=change.accountEpoch || b.sourceEpoch!=change.sourceEpoch ||
-                registry.meters[1-c.meter]!=c.registry.meters[1-c.meter] ||
-                registry.meters[c.meter].period!=null || registry.meters[c.meter].months.isNotEmpty())return false
+        when(change){
+            null->if(registry!=c.registry)return false
+            is BillingChange.Identify->if(registry.rev!=c.registry.rev+1 || b.accountEpoch!=change.accountEpoch ||
+                b.accountDigest!=change.accountDigest || registry.meters[1-c.meter]!=c.registry.meters[1-c.meter])return false
+            is BillingChange.Bind,is BillingChange.Replace->{
+                val source=if(change is BillingChange.Bind)change.sourceEpoch else (change as BillingChange.Replace).sourceEpoch
+                val digest=if(change is BillingChange.Bind)change.accountDigest else (change as BillingChange.Replace).accountDigest
+                if(registry.rev!=c.registry.rev+1 || b.rev!=registry.rev ||
+                    b.accountEpoch!=change.accountEpoch || b.sourceEpoch!=source || b.accountDigest!=digest ||
+                    registry.meters[1-c.meter]!=c.registry.meters[1-c.meter] ||
+                    registry.meters[c.meter].period!=null || registry.meters[c.meter].months.isNotEmpty())return false
+            }
+            else->return false
         }
         // Repeated review of a still-valid proof must not reset its original
         // timestamp, invalidate good baselines, or restart the learning window.
@@ -136,7 +158,8 @@ internal object LinkedBillingSetupRepository{
             BillingProofPolicy.matches(prior,registry,expected.privateIdentity,s.scope,s.load,now) &&
             prior.review.counterFingerprint==c.source.fingerprint && identity(c.meter)==expected.privateIdentity)
             return current() && sourceCurrent(s,c)
-        if(!BillIdentityRepository.registerReviewedLinked(expected.candidate,{current()},now))return false
+        if(!(if(replace)BillIdentityRepository.replaceReviewedLinked(expected.candidate,{current()},now)
+            else BillIdentityRepository.registerReviewedLinked(expected.candidate,{current()},now)))return false
         if(!current() || !sourceCurrent(s,c) || identity(c.meter)!=expected.privateIdentity)return false
         val review=BillingReviewContext(registry.streamId,registry.rev,c.meter,b.accountEpoch,b.sourceEpoch,
             b.rev,b.confirmedAt,expected.privateIdentity,s.scope,c.source.fingerprint,s.load,c.source.selectionId)

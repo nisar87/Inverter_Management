@@ -611,6 +611,10 @@ object DeviceLinkRepository {
     }
 
     /** The installation's current equipment identity for [kind], as this member last read it from the server; null when unknown. */
+    /** CP1-07: what became of a local bill (sent, refused, waiting, or held for review under another authority). */
+    fun billStatus(id: Long): BillAuthority.Status =
+        identity()?.let { RoomSyncStore(deviceId(), scopeOf(it)).billStatus(id) } ?: BillAuthority.status(id, false, null, false)
+
     fun sharedEquipment(kind: String): String? = identity()?.let { RoomSyncStore.equipment(scopeOf(it), kind) }
     fun sharedEquipmentSince(kind: String): Long? = identity()?.let { RoomSyncStore.equipmentSince(scopeOf(it), kind) }
 

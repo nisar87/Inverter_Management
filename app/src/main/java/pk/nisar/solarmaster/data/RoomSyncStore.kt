@@ -96,8 +96,18 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
         }
     }
 
+    // CP1-07: a bill goes up only under the authority that confirmed it; others wait for the owner's review on this controller.
     override fun pendingBills(limit: Int): List<Pair<Long, PortableBill>> = unsent("bill", limit) { after, n ->
-        db().bills().pendingAfter(after, n).map { it.id to PortableBill(it.meter, it.revision, it.details.readingDate, it.savedAt, it.provenance, detailsOf(it.details)) }
+        db().bills().pendingAfter(after, n).filter { BillAuthority.uploadable(it.id) }
+            .map { it.id to PortableBill(it.meter, it.revision, it.details.readingDate, it.savedAt, it.provenance, detailsOf(it.details)) }
+    }
+
+    /** CP1-07: what became of a local bill in this installation's outbox. */
+    fun billStatus(id: Long): BillAuthority.Status {
+        val refusal = conflicts().lastOrNull { it.table == "bill" && it.key == "local#$id" }?.reason
+        // Acknowledged by the server, or arrived from it: both are part of the installation's record.
+        val sent = refusal == null && (id <= high("bill") || id in appliedIds("bill"))
+        return BillAuthority.status(id, sent, refusal, fromServer = false)
     }
 
     override fun pendingMaint(limit: Int): List<Pair<Long, PortableMaint>> = unsent("maint", limit) { after, n ->
