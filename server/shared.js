@@ -101,6 +101,15 @@ const TYPES = {
     check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
       ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
 
+  // The owner's explicit, audited budget exception (GAP-07, AUD-10): one meter, a short time, a ceiling no higher than 200 kWh.
+  // Any of the owner's phones may open or close it; it changes only the budget check of the owner's own manual ON.
+  'budget.exception': { col: 'budget', natural: (p) => p.exceptionId,
+    check: (p) => only(p, ['exceptionId', 'meter', 'upToHundredths', 'reason', 'openedAtMs', 'expiresAtMs']) && /^[A-Za-z0-9_-]{8,64}$/.test(p.exceptionId) &&
+      (p.meter === 0 || p.meter === 1) && Number.isSafeInteger(p.upToHundredths) && p.upToHundredths > 17_000 && p.upToHundredths <= 20_000 &&
+      str(p.reason, 200) && ms(p.openedAtMs) && ms(p.expiresAtMs) && p.expiresAtMs > p.openedAtMs && p.expiresAtMs - p.openedAtMs <= 48 * 3_600_000 },
+  'budget.exception.close': { col: 'budget', natural: (p) => p.exceptionId,
+    check: (p) => only(p, ['exceptionId']) && /^[A-Za-z0-9_-]{8,64}$/.test(p.exceptionId) },
+
   // An alert the master raised or cleared (GAP-04, AUD-08): every phone of the installation shows the same alert, not only the master.
   // First-hand: recorded by the controller only; one fact per alert id.
   'alert.event': { col: 'alert', who: () => 'controller', natural: (p) => p.alertId,

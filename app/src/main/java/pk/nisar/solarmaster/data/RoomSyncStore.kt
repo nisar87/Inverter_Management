@@ -21,6 +21,13 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
             since[kind]?.let { Store.quiet(ns + "equip_${kind}_at", it) }
         }
     }
+    override fun applyBudget(type: String, payload: org.json.JSONObject) {
+        runCatching {
+            if (type == "budget.exception.close") BudgetExceptionRepository.recordClose(payload.getString("exceptionId"))
+            else BudgetExceptionRepository.record(pk.nisar.solarmaster.core.BudgetException(payload.getString("exceptionId"), payload.getInt("meter"),
+                payload.getLong("upToHundredths"), payload.getString("reason"), payload.getLong("openedAtMs"), payload.getLong("expiresAtMs")))
+        }
+    }
     override fun applyAlert(payload: org.json.JSONObject) { SharedAlerts.Alert.parse(payload)?.let { SharedAlerts.receive(it) } }
     override fun applyConfirmation(kind: String, equipment: String, range: pk.nisar.solarmaster.core.DayBinding.Range) =
         HistoryConfirmations.record(kind, equipment, range)

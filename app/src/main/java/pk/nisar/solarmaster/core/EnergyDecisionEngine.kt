@@ -22,7 +22,9 @@ data class Snapshot(
     val reserveUncertaintyPct: Double? = null,
     val reserveRequiredPct: Double? = null,      // dynamic requirement (night demand, forecast, battery condition); never below the policy level
     val pumpEvidence: PumpEvidence = PumpEvidence.UNKNOWN,  // disconnection needs CLEAR; the default is deliberately not
-    val openCause: OpenCause = OpenCause.UNKNOWN            // why an open breaker is open; only a confirmed controller opening is ordinary
+    val openCause: OpenCause = OpenCause.UNKNOWN,            // why an open breaker is open; only a confirmed controller opening is ordinary
+    /** GAP-07: remaining allowance under the owner's budget exception for the active meter; null when none is in force. */
+    val exceptionRemainingHundredths: Long? = null
 )
 
 data class Policy(
@@ -64,6 +66,7 @@ object EnergyDecisionEngine {
             // Keep ON is the owner's standing wish, not permission to close a breaker that opened for an unexplained reason.
             Intent.KEEP_ON -> return if (closed) d(Action.HOLD, "MANUAL_ON")
                 else if (!reclosable(s.openCause)) d(Action.ALERT_ONLY, "MANUAL_ON", "OPEN_CAUSE_" + s.openCause.name)
+                else if (!budgetOk && s.baselineKnown && (s.exceptionRemainingHundredths ?: 0L) > 0L) d(Action.REQUEST_ON, "MANUAL_ON", "BUDGET_EXCEPTION")
                 else if (!budgetOk) d(Action.ALERT_ONLY, "MANUAL_ON", "METER_LOCKED")
                 else d(Action.REQUEST_ON, "MANUAL_ON")
             Intent.KEEP_OFF -> return if (!closed) d(Action.HOLD, "MANUAL_OFF")

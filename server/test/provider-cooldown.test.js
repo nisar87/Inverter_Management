@@ -108,3 +108,21 @@ test('GAP-04: an alert the master raised is one shared fact every phone can read
   assert.ok(s.shared.read(0).events.some((e) => e.type === 'alert.event' && e.payload.alertId === a.alertId));
   close(s);
 });
+
+test('GAP-07: a budget exception is an audited owner fact: one meter, at most 200 kWh and 48 hours; closing is a fact too', () => {
+  const s = installation();
+  const e = { exceptionId: 'bx-00000001', meter: 1, upToHundredths: 19_000, reason: 'Pump repair test', openedAtMs: T, expiresAtMs: T + 3_600_000 };
+  const w2 = (id, type, payload) => s.shared.write({ deviceId: id, generation: s.authority.generation, opId: op(), type, payload });
+  assert.strictEqual(w2(B, 'budget.exception', { ...e, upToHundredths: 20_001 }).reason, 'invalid', 'never above the 200 kWh ceiling');
+  assert.strictEqual(w2(B, 'budget.exception', { ...e, upToHundredths: 17_000 }).reason, 'invalid', 'must exceed the operational target');
+  assert.strictEqual(w2(B, 'budget.exception', { ...e, expiresAtMs: T + 49 * 3_600_000 }).reason, 'invalid', 'at most 48 hours');
+  assert.strictEqual(w2(B, 'budget.exception', { ...e, meter: 2 }).reason, 'invalid');
+  assert.strictEqual(w2(B, 'budget.exception', { ...e, reason: '' }).reason, 'invalid', 'a reason is required');
+  assert.ok(w2(B, 'budget.exception', e).ok, 'any of the owner\'s phones may open it');
+  assert.ok(w2(A, 'budget.exception', { ...e }).duplicate);
+  assert.strictEqual(w2(A, 'budget.exception', { ...e, upToHundredths: 19_500 }).reason, 'fact_conflict', 'an exception is never silently widened');
+  assert.ok(w2(A, 'budget.exception.close', { exceptionId: e.exceptionId }).ok);
+  const ev = s.shared.read(0).events.filter((x) => x.type.startsWith('budget.'));
+  assert.deepStrictEqual(ev.map((x) => [x.type, x.by]), [['budget.exception', B], ['budget.exception.close', A]], 'the audit trail names who did what');
+  close(s);
+});

@@ -17,6 +17,7 @@ object Reasons {
         "DWELL" to "The grid changed a few minutes ago. Waiting before changing again.",
         "TRANSITION_LIMIT" to "Too many grid changes in the last hour. Waiting.",
         "DWELL_UNKNOWN" to "When the grid last changed is not known yet. Waiting until it has been watched long enough.",
+        "BUDGET_EXCEPTION" to "Allowed by your budget exception for this meter, up to its ceiling and until it expires.",
         "TRANSITION_STATE_UNKNOWN" to "Recent grid changes could not be counted. Waiting.",
         "SOLAR_NOT_SUFFICIENT" to "Solar is not enough to carry the house yet.",
         "RESERVE_LOW" to "The battery reserve is below the level you set.",

@@ -670,6 +670,13 @@ object DeviceLinkRepository {
         return r.ok
     }
 
+    /** An owner fact any of the installation's phones may record (no controller authority needed). Null when recorded, else why not. */
+    fun publishOwnerFact(type: String, payload: JSONObject, opId: String): String? {
+        val id = identity() ?: return "This phone is not connected to its installation's server."
+        val r = link(id).sharedEvent(type, payload, opId = opId.take(64))
+        return if (r.ok) null else "The server did not record it (${r.reason ?: "no answer"}); nothing was changed."
+    }
+
     /** GAP-04: records one alert this master raised or cleared; true when recorded (or already there). Controller only. */
     fun publishAlert(a: SharedAlerts.Alert): Boolean {
         val id = identity() ?: return false

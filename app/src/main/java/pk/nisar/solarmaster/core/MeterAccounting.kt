@@ -11,10 +11,12 @@ data class WindowUsage(val assigned: Long, val uncertain: Long, val complete: Bo
     val upper: Long get() = assigned + uncertain
 }
 data class MeterAllowance(val calendar: WindowUsage?, val billing: WindowUsage?, val billStart: LocalDate?) {
-    val remaining: Long? get() {
+    val remaining: Long? get() = remaining(MeterLedger.TARGET_HUNDREDTHS)
+    /** Remaining below [target]; the budget exception (GAP-07) uses its own ceiling, never above [MeterLedger.CEILING_HUNDREDTHS]. */
+    fun remaining(target: Long): Long? {
         val plan = calendar?.takeIf { it.complete } ?: return null
         val bill = billing?.takeIf { it.complete } ?: return null
-        return (MeterLedger.TARGET_HUNDREDTHS - maxOf(plan.upper, bill.upper)).coerceAtLeast(0)
+        return (target.coerceAtMost(MeterLedger.CEILING_HUNDREDTHS) - maxOf(plan.upper, bill.upper)).coerceAtLeast(0)
     }
 }
 

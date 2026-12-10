@@ -50,6 +50,8 @@ interface SyncStore {
     fun applyDay(d: PortableDay): Applied = Applied.EXISTS
     /** The server's current installation-wide equipment identity per kind, as of the page just read. */
     fun applyEquipment(current: Map<String, String>, since: Map<String, Long> = emptyMap()) {}
+    /** GAP-07: the owner's budget exception opened or closed. */
+    fun applyBudget(type: String, payload: JSONObject) {}
     /** GAP-04: an alert the master raised or cleared. */
     fun applyAlert(payload: JSONObject) {}
     /** CP1-04: the owner's shared history confirmation. */
@@ -189,6 +191,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                         "maint.row" -> store.applyMaint(parseMaint(e.payload))
                         "day.row" -> { val q = e.payload; store.applyDay(PortableDay(q.getString("date"), q.getDouble("pv"), q.getDouble("pvBatt"), q.getDouble("gridBatt"), q.getDouble("battLoad"), q.getDouble("gridLoad"), q.getDouble("outLoad"), q.getDouble("peakPv"), q.getDouble("peakLoad"), q.optString("equipment", "").ifEmpty { null })) }
                         "alert.event" -> { store.applyAlert(e.payload); Applied.EXISTS }
+                        "budget.exception", "budget.exception.close" -> { store.applyBudget(e.type, e.payload); Applied.EXISTS }
                         "history.confirm" -> { val q = e.payload
                             DayBinding.Range.parse(q.optString("from") + ".." + q.optString("to"))?.let { store.applyConfirmation(q.optString("kind"), q.optString("equipment"), it) }
                             Applied.EXISTS }

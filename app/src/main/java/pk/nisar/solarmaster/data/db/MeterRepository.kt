@@ -54,8 +54,8 @@ data class MeterSnapshot(
     val outlooks: List<Outlook?> = listOf(null,null)
 ) {
     fun allowance(meter: Int): MeterAllowance = allowances.getOrNull(meter) ?: MeterAllowance(null, null, null)
-    fun current(meter: Int, now: Long = System.currentTimeMillis()): Long? =
-        allowance(meter).remaining.takeIf {
+    fun current(meter: Int, now: Long = System.currentTimeMillis(), target: Long = pk.nisar.solarmaster.core.MeterLedger.TARGET_HUNDREDTHS): Long? =
+        allowance(meter).remaining(target).takeIf {
             error == null && (!Store.ready || (!Store.b("meter_selection_review",false) &&
                 Store.l("meter_allocation_review_at",0)==0L)) &&
                 MeterAccounting.isRecent(lastCounterAt, now) && selectedAt != null &&

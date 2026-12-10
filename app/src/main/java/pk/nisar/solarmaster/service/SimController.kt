@@ -102,7 +102,8 @@ object SimController {
             commissioning = Commissioning.SIMULATION, deficitSustainedMin = deficitMin,
             batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
             reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence,
-            openCause = rec.openCauseNow(now)
+            openCause = rec.openCauseNow(now),
+            exceptionRemainingHundredths = exceptionRemaining(now)
         )
         lastRequiredPct = required.pct
         lastLoadW = liveLoad?.let { maxOf(it, loadAvgW ?: it) }
@@ -122,7 +123,7 @@ object SimController {
                 shared == null -> Decision(Action.HOLD, listOf("LINK_NOT_CONFIRMED"), false)
                 !repo.mayDecide(mono) -> Decision(Action.HOLD, listOf("NOT_CONTROLLER"), false)
                 else -> CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, shared, policy),
-                    scopedEvidence(now, mono, otherUnresolved = repo.gridCommandsUnresolved(mono)), policy).let { e ->
+                    scopedEvidence(now, mono, otherUnresolved = repo.gridCommandsUnresolved(mono), manual = shared == Intent.KEEP_ON), policy).let { e ->
                     // A request needs a live approval for this exact operation; the cached cycle approval is not enough.
                     if ((e.action == Action.REQUEST_ON || e.action == Action.REQUEST_OFF) && !repo.authorizeFor("sim:${now}:${e.action}", mono))
                         Decision(Action.HOLD, listOf("SERVER_APPROVAL_REFUSED") + e.reasons, false) else e
@@ -132,7 +133,7 @@ object SimController {
             mode = repo.decisionIntent(mono) ?: Intent.AUTO; roleText = "STANDALONE"
             // A standalone phone has no grid request path at all (no server, no actuator), so no other command can be unresolved.
             d = CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, mode, policy),
-                scopedEvidence(now, mono, otherUnresolved = false), policy)
+                scopedEvidence(now, mono, otherUnresolved = false, manual = mode == Intent.KEEP_ON), policy)
         }
         record(now, d, snap, mode, roleText)
         latest.value = d
@@ -160,7 +161,15 @@ object SimController {
      * read live for the current controller generation; breaker history comes from the scope-bound record; reserve and runway from the
      * battery's lower-bound estimate. Commissioning facts are all false in this build, so closing is always held.
      */
-    private fun scopedEvidence(now: Long, mono: Long, otherUnresolved: Boolean?): InterlockEvidence {
+    /** GAP-07: remaining allowance on the active meter under the owner's budget exception in force, if any. */
+    private fun exceptionRemaining(now: Long): Long? {
+        val meterState = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val active = meterState.active ?: return null
+        val e = pk.nisar.solarmaster.data.BudgetExceptionRepository.inForce(active, now) ?: return null
+        return meterState.current(active, now, e.upToHundredths)
+    }
+
+    private fun scopedEvidence(now: Long, mono: Long, otherUnresolved: Boolean?, manual: Boolean = false): InterlockEvidence {
         val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
         val b = TuyaMonitor.state.value
         val r = b.reading
@@ -191,7 +200,9 @@ object SimController {
             minutesSinceSwitch = rec.minutesSinceSwitch(now, policy.dwellMin), transitionsLastHour = rec.transitionsLastHour(now), clockTrusted = clockOk,
             measuredW = if (fresh) r?.watts else null, commissioning = CommissioningFacts.NONE,
             reserveLowPct = low, reserveRequiredPct = lastRequiredPct,
-            runwayMin = Runway.minutes(low, policy.runwayFloorPct, profile.bankWh.takeIf { it > 0 }, load))
+            runwayMin = Runway.minutes(low, policy.runwayFloorPct, profile.bankWh.takeIf { it > 0 }, load),
+            // The exception counts only for the owner's own manual ON, never for an automatic decision.
+            exceptionRemainingHundredths = if (manual) exceptionRemaining(now) else null)
     }
 
     /** For a breaker request from any phone, evaluated by the master immediately before acting. Empty means no interlock objects. */
@@ -200,7 +211,8 @@ object SimController {
         val now = System.currentTimeMillis()
         val mono = pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock()
         clockOk = clock.observe(now, mono)
-        return CommandInterlocks.check(on, scopedEvidence(now, mono, otherUnresolved), Policy(reservePct = SystemProfile.current().reservePct))
+        // Requests reach this from an owner's phone: they are manual by construction.
+        return CommandInterlocks.check(on, scopedEvidence(now, mono, otherUnresolved, manual = true), Policy(reservePct = SystemProfile.current().reservePct))
     }
 
     /** The current open cause for the current scope; UNKNOWN once observation has lapsed. */

@@ -206,6 +206,7 @@ fun GridControl() {
             pk.nisar.solarmaster.core.Intent.KEEP_ON -> "Requested mode: keep grid on. Switching is not enabled."
             pk.nisar.solarmaster.core.Intent.KEEP_OFF -> "Requested mode: keep grid off. Switching is not enabled."
         }, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 10.dp))
+        if (intent == pk.nisar.solarmaster.core.Intent.KEEP_ON) BudgetExceptionRow()
         val member = pk.nisar.solarmaster.data.DeviceLinkRepository.member
         val localAuthority = pk.nisar.solarmaster.data.ProductAnalysis.allowed()
         val r = br.reading.takeIf { localAuthority }
@@ -237,4 +238,49 @@ fun roleText(r: pk.nisar.solarmaster.core.DeviceRole) = when (r) {
     pk.nisar.solarmaster.core.DeviceRole.NO_CONTROLLER -> "No phone is the controller right now, so nothing runs automatically."
     pk.nisar.solarmaster.core.DeviceRole.OFFLINE -> "The server cannot be reached. This phone is not acting as the controller."
     pk.nisar.solarmaster.core.DeviceRole.UNLINKED -> "Not linked to a server."
+}
+
+
+/**
+ * GAP-07: the owner's audited budget exception for Keep ON on the active meter. Shown only with Keep ON; it lifts nothing but the
+ * meter budget, up to its ceiling (at most 200 kWh) and until it expires, and is recorded for every phone.
+ */
+@Composable
+private fun BudgetExceptionRow() {
+    val scope = rememberCoroutineScope()
+    val version by Store.version.collectAsState()
+    val meter = pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState().value.active
+    val current = remember(version, meter) { meter?.let { pk.nisar.solarmaster.data.BudgetExceptionRepository.inForce(it) } }
+    var ask by remember { mutableStateOf(false) }
+    var reason by remember { mutableStateOf("") }
+    var ceiling by remember { mutableStateOf("190") }
+    var hours by remember { mutableStateOf("4") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    if (meter == null) return
+    Column(Modifier.padding(top = 8.dp)) {
+        if (current != null) {
+            Text("Budget exception in force: up to ${current.upToHundredths / 100} kWh on ${Store.meterName(meter)} until " +
+                java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.ENGLISH).format(java.util.Date(current.expiresAtMs)) + ". Reason: ${current.reason}",
+                color = C.warn, fontSize = T.cap)
+            TextButton(onClick = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { msg = pk.nisar.solarmaster.data.BudgetExceptionRepository.close(current.id) } }) { Text("End the exception now") }
+        } else TextButton(onClick = { ask = true }) { Text("Allow use beyond the meter budget…") }
+        msg?.let { Text(it, color = C.dim, fontSize = T.cap) }
+    }
+    if (ask) AlertDialog(onDismissRequest = { ask = false },
+        title = { Text("Budget exception for ${Store.meterName(meter)}") },
+        text = { Column {
+            Text("Keep ON may then use this meter beyond the 170 kWh plan, up to the ceiling you set (200 kWh at most), until it expires. " +
+                "Every other safety check still applies. The exception and your reason are recorded for every phone.", fontSize = T.cap)
+            OutlinedTextField(reason, { reason = it.take(200) }, label = { Text("Reason") }, singleLine = true)
+            OutlinedTextField(ceiling, { ceiling = it.filter(Char::isDigit).take(3) }, label = { Text("Ceiling, kWh (171 to 200)") }, singleLine = true)
+            OutlinedTextField(hours, { hours = it.filter(Char::isDigit).take(2) }, label = { Text("Hours (1 to 48)") }, singleLine = true)
+        } },
+        confirmButton = { TextButton(onClick = {
+            ask = false
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                msg = pk.nisar.solarmaster.data.BudgetExceptionRepository.open(meter, ceiling.toIntOrNull() ?: 0, reason, hours.toIntOrNull() ?: 0)
+                    ?: "Exception recorded."
+            }
+        }) { Text("Open the exception") } },
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancel") } })
 }

@@ -59,7 +59,9 @@ data class InterlockEvidence(
     /** Dynamic reserve requirement; never below the policy level. */
     val reserveRequiredPct: Double? = null,
     /** Minutes the battery, from its lower-bound level down to the runway floor, can carry the observed load alone. */
-    val runwayMin: Int? = null
+    val runwayMin: Int? = null,
+    /** GAP-07: remaining allowance under the owner's budget exception; present only for the owner's own manual ON. */
+    val exceptionRemainingHundredths: Long? = null
 )
 
 /** CP1-03: how long the battery alone can carry [loadW] from [lowPct] down to [floorPct]; null when anything is unknown. */
@@ -126,7 +128,8 @@ object CommandInterlocks {
             }
             // Closing re-energises grid-only loads such as the pump motor.
             if (!e.commissioning.motorRestartVerified) out += "MOTOR_RESTART_UNVERIFIED"
-            if (!MeterLedger.reconnectAllowed(e.remainingHundredths, e.baselineKnown)) out += "METER_LOCKED"
+            if (!MeterLedger.reconnectAllowed(e.remainingHundredths, e.baselineKnown) &&
+                !MeterLedger.reconnectAllowed(e.exceptionRemainingHundredths, e.baselineKnown)) out += "METER_LOCKED"
         } else {
             val known = e.externalLoadW != null && e.externalLoadW.isFinite() && e.externalLoadW >= 0
             if (!known) out += "EXTERNAL_LOAD_UNKNOWN"
