@@ -366,7 +366,7 @@ object History {
     fun saveBreaker(row: BreakerRow) { val d = db ?: return; d.breaker().upsert(row.copy(sourceKey = HistorySources.liveKey(d, pk.nisar.solarmaster.core.HistoryIdentity.BREAKER))) }
     fun addDecision(row: DecisionRow) {
         val d = db ?: return
-        io.execute { try { d.decisions().add(row); d.decisions().prune(row.time - 30L * 86_400_000L) } catch (e: Exception) { } }
+        io.execute { try { d.decisions().add(row); d.decisions().prune(row.time - 180L * 86_400_000L)   // IMP-11: half a year for replay and outcome review } catch (e: Exception) { } }
     }
     fun decisions(n: Int): List<DecisionRow> = try { db?.decisions()?.latest(n) ?: emptyList() } catch (e: Exception) { emptyList() }
     fun breakerLatest(n: Int): List<BreakerRow> = try { db?.breaker()?.latest(n) ?: emptyList() } catch (e: Exception) { emptyList() }
