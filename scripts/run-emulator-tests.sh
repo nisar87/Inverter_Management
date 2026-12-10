@@ -63,6 +63,29 @@ adb shell dumpsys window 2>/dev/null | grep -m1 -E "mCurrentFocus" | sed 's/^ */
 for i in $(seq 1 10); do adb shell input swipe 540 1900 540 500 300; sleep 1; adb shell input swipe 540 500 540 1900 300; sleep 1; done
 adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile|Slow UI thread|Slow issue draw" | sed 's/^ */PROFILE_FRAMES /'
 adb exec-out screencap -p > product-review/final-profile-screen.png 2>/dev/null || true
+
+# LAI-FINAL-07: the same scripted scrolling on the debug build and on the release configuration (not debuggable, signed with the
+# debug key, never distributed), each split into the app's UI-thread time and the render thread's time, so emulator rendering limits
+# are kept apart from the app's own work. Demo data only.
+profile_build() {
+  adb shell am force-stop $PKG; sleep 2
+  adb shell am start -W -n $PKG/.MainActivity --ez demo true --ei tab 1 2>/dev/null | grep -E "TotalTime" | sed "s/^/PROFILE_START build=$1 /"
+  sleep 8
+  adb shell dumpsys gfxinfo $PKG reset >/dev/null 2>&1
+  for i in $(seq 1 10); do adb shell input swipe 540 1900 540 500 300; sleep 1; adb shell input swipe 540 500 540 1900 300; sleep 1; done
+  adb shell dumpsys gfxinfo $PKG framestats | python3 scripts/framestats.py "$1"
+  adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|50th percentile|90th percentile" | sed "s/^ */PROFILE_FRAMES build=$1 /"
+}
+profile_build debug
+if [ -f app/build/outputs/apk/benchmark/app-benchmark.apk ]; then
+  adb install -r app/build/outputs/apk/benchmark/app-benchmark.apk >/dev/null 2>&1 || { adb uninstall $PKG >/dev/null; adb install app/build/outputs/apk/benchmark/app-benchmark.apk >/dev/null; }
+  adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  for i in 1 2 3; do adb shell am force-stop $PKG; sleep 2; adb shell am start -W -n $PKG/.MainActivity 2>/dev/null | grep -E "TotalTime" | sed "s/^/PROFILE_COLD_START build=release-config run=$i /"; done
+  profile_build release-config
+  adb shell dumpsys meminfo $PKG | grep -E "TOTAL PSS|Java Heap|Native Heap" | sed 's/^ */PROFILE_MEMORY build=release-config /'
+  # Back to the debug build for the remaining debug-only probes (run-as).
+  adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null 2>&1 || { adb uninstall $PKG >/dev/null; adb install app/build/outputs/apk/debug/app-debug.apk >/dev/null; }
+fi
 # Which processes crashed during the run (any process on the emulator), and whether one of them was this app.
 adb logcat -d -b crash 2>/dev/null | grep -E "Cmdline:|>>> |FATAL EXCEPTION|Process: " | tail -20 | sed 's/^/PROFILE_CRASH /'
 echo "PROFILE_APP_CRASHES $(adb logcat -d -b crash 2>/dev/null | grep -cE "(Cmdline: |Process: |>>> )$PKG")"
@@ -75,6 +98,7 @@ adb shell dumpsys netstats detail 2>/dev/null | grep -A4 "uid=$APPUID " | grep -
 cat product-review/profile-import.txt 2>/dev/null
 cat product-review/profile-frames.txt 2>/dev/null
 cat product-review/profile-recovery.txt 2>/dev/null
+cat product-review/profile-archive.txt 2>/dev/null
 # FINAL-09: the final-audit screenshots, for review from the job log (artifacts are not always reachable by the reviewer).
 for f in product-review/final-*.png; do [ -f "$f" ] && echo "SCREENSHOT_B64 $(basename "$f") $(base64 -w0 "$f")"; done
 exit $FAIL

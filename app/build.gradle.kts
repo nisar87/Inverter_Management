@@ -38,6 +38,14 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("app")
         }
+        // LAI-FINAL-07: the release configuration (not debuggable, same code and options) signed with the debug key, only for
+        // measuring performance on the emulator. Never distributed: the installable artifact is the signed release build.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -176,8 +176,11 @@ fun AppBackground(glow: Color? = null, content: @Composable BoxScope.() -> Unit)
 @Composable
 fun GCard(modifier: Modifier = Modifier, glow: Color? = null, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(24.dp)
+    // LAI-FINAL-07: the rounded background and border are drawn with the shape itself; a clip (an extra clip path on every frame of
+    // every card) is applied only where it is needed — to keep a clickable card's touch ripple inside its corners.
     Column(
-        modifier.clip(shape).background(if (glow != null) glow.copy(alpha = 0.07f) else C.glass)
+        modifier.then(if (onClick != null) Modifier.clip(shape) else Modifier)
+            .background(if (glow != null) glow.copy(alpha = 0.07f) else C.glass, shape)
             .border(BorderStroke(1.dp, if (glow != null) glow.copy(alpha = 0.45f) else C.line), shape)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(20.dp),
