@@ -33,6 +33,7 @@ object ExperienceModel {
         .put("marginalPaisaPerKwh", c.marginalPaisaPerKwh ?: JSONObject.NULL).put("pump", c.pump.name).put("essentialLoadW", n(c.essentialLoadW))
         .put("intent", c.intent.name).put("recovery", c.recovery?.let { JSONObject().put("active", it.active).put("tierA", it.tierA ?: JSONObject.NULL).put("reason", it.reason) } ?: JSONObject.NULL)
         .put("policy", JSONObject().put("reservePct", c.policy.reservePct).put("runwayFloorPct", c.policy.runwayFloorPct))
+        .put("demandCorrection", c.demandCorrection)
 
     /** Normalised and absolute features. Missing evidence stays missing (null), never zero. */
     fun features(c: PlanningContext, month: Int): JSONObject {

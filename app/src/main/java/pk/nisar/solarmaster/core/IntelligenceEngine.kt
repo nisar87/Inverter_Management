@@ -28,8 +28,16 @@ data class PlanningContext(
     val pump: PumpEvidence, val essentialLoadW: Double?, val intent: Intent,
     /** Adaptive AC-return charging recovery (B03) scenario, simulation only. */
     val recovery: RecoveryAdvice?,
-    val policy: Policy = Policy()
-)
+    val policy: Policy = Policy(),
+    /**
+     * LAI-02: how far real night demand has run above the planned high in comparable past situations (case-based learning).
+     * Only ever raises the planned demand (clamped to 1.0 … 1.5); it can never relax a reserve or a safety rule.
+     */
+    val demandCorrection: Double = 1.0
+) {
+    /** The night's high demand the plan uses: the learned band, raised by the learned correction. */
+    val plannedNightHighKwh: Double? get() = nightHighKwh?.let { it * demandCorrection.takeIf { c -> c.isFinite() }.let { c -> (c ?: 1.0).coerceIn(1.0, 1.5) } }
+}
 
 /** What the B03 recovery scenario says now (from [AdaptiveChargeRecovery]); advice only, never a command. */
 data class RecoveryAdvice(val active: Boolean, val tierA: Int?, val reason: String, val reassessAtMs: Long?)
@@ -74,7 +82,7 @@ object IntelligenceEngine {
         var pct = p.reservePct
         val bank = c.bankWh?.takeIf { it > 0 && it.isFinite() }
         if (bank == null) { reasons += "BANK_UNKNOWN"; return (pct + UNKNOWN_DEMAND_MARGIN_PCT).coerceAtMost(MAX_RESERVE_PCT) to reasons }
-        val night = c.nightHighKwh?.takeIf { it.isFinite() && it >= 0 }
+        val night = c.plannedNightHighKwh?.takeIf { it.isFinite() && it >= 0 }
         if (night == null) { pct += UNKNOWN_DEMAND_MARGIN_PCT; reasons += "NIGHT_DEMAND_UNQUALIFIED" }
         else {
             val need = p.runwayFloorPct + night * 1000.0 / bank * 100.0
@@ -91,7 +99,7 @@ object IntelligenceEngine {
     private fun dawnLow(c: PlanningContext): Double? {
         val bank = c.bankWh?.takeIf { it > 0 } ?: return null
         val low = c.reserveLowPct ?: return null
-        val night = c.nightHighKwh ?: return null
+        val night = c.plannedNightHighKwh ?: return null
         val gain = (c.harvestRemainingTodayKwh ?: 0.0).coerceAtLeast(0.0)    // only learned remaining harvest; unknown counts as none
         return low + (gain - night) * 1000.0 / bank * 100.0
     }
@@ -100,7 +108,7 @@ object IntelligenceEngine {
         val p = c.policy
         val (need, _) = requiredReserve(c)
         val dawn = dawnLow(c)
-        val night = c.nightHighKwh
+        val night = c.plannedNightHighKwh
         fun meterImpact(kwh: Double?) = kwh?.let { -(it * 100).toLong() }
         fun cost(kwh: Double?) = if (kwh == null) null else c.marginalPaisaPerKwh?.let { (it * kwh).toLong() }
         val safetyBlocks = mutableListOf<String>()
@@ -143,7 +151,7 @@ object IntelligenceEngine {
             }
             Intent.AUTO -> {
                 val battery = feasible.filter { it.strategy != Strategy.GRID_ON }
-                val budgetTight = remaining != null && (c.nightHighKwh ?: 0.0) * 100 >= remaining
+                val budgetTight = remaining != null && (c.plannedNightHighKwh ?: 0.0) * 100 >= remaining
                 val best = when {
                     battery.isEmpty() -> null
                     budgetTight -> battery.minByOrNull { it.gridKwhHigh ?: Double.MAX_VALUE }

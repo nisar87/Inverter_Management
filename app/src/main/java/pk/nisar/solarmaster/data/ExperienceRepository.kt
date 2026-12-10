@@ -25,7 +25,8 @@ object ExperienceRepository {
             startedAt = nightFrom * 60_000L, endedAt = nightTo * 60_000L, equipment = equipmentJson(), engineVersion = ExperienceModel.ENGINE_VERSION,
             policyVersion = ExperienceModel.POLICY_VERSION, situation = ExperienceModel.situation(ctx).toString(), features = ExperienceModel.features(ctx, month).toString(),
             strategies = ExperienceModel.strategies(plan).toString(), chosen = plan.chosen?.name, confidence = ExperienceModel.confidence(plan).name,
-            consultationKey = null, knowledgeUsed = "[]", decisionStatus = DecisionStatus.SIMULATED.name, authority = b.authority,
+            consultationKey = null, knowledgeUsed = JSONObject().put("familiarity", ExperienceRecall.assessment?.familiarity?.name ?: "UNASSESSED")
+                .put("cases", org.json.JSONArray(ExperienceRecall.assessment?.knowledgeUsed.orEmpty())).put("reasons", org.json.JSONArray(ExperienceRecall.assessment?.reasons.orEmpty())).toString(), decisionStatus = DecisionStatus.SIMULATED.name, authority = b.authority,
             outcome = null, outcomeStatus = "PENDING", objectiveMet = null, permanent = true, createdAt = now, updatedAt = now)
         db.experience().insertEpisode(e)
         return db.experience().episode(e.episodeKey)!!
