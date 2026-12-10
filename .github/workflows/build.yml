@@ -8,8 +8,21 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # M02: the maintenance intake's public key (a repository variable, not a secret). Empty = diagnostic uploads stay off.
+      DIAG_PUBLIC_KEY: ${{ vars.DIAG_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # M07: the credential scan covers the complete history
+      - name: Credential scan (source and complete history)
+        run: |
+          python3 scripts/secret_scan.py tree
+          python3 scripts/secret_scan.py history
+      - name: Maintenance tool tests
+        run: |
+          pip install --quiet --break-system-packages "cryptography>=42" 2>/dev/null || pip install --quiet "cryptography>=42"
+          python3 -m unittest discover -s tools/maintenance/tests -t tools/maintenance -v
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -45,6 +58,10 @@ jobs:
         run: |
           set -o pipefail
           GRADLE_LOG=test.log bash scripts/gradle_retry.sh testDebugUnitTest --no-daemon --stacktrace
+      - name: Diagnostic batch format cross-check (phone seals, intake opens)
+        run: |
+          cd tools/maintenance && python3 -m maint.crosscheck ../../app/build/diag-vector.smd ../../app/build/diag-vector.key
+          rm -f ../../app/build/diag-vector.key
       - name: Unit test summary
         if: always()
         shell: bash
@@ -112,6 +129,8 @@ jobs:
           if "$BT/aapt2" dump badging "$APK" | grep -q "application-debuggable"; then echo "::error::release APK is debuggable"; exit 1; fi
           echo "APK_SHA256 $(sha256sum "$APK" | cut -d' ' -f1)"
           echo "APK_SIZE $(stat -c %s "$APK")"
+      - name: Credential scan (APK contents)
+        run: python3 scripts/secret_scan.py files SolarMaster-1.0.${{ github.run_number }}.apk
       - name: Checksum
         id: sha
         run: echo "sha=$(sha256sum SolarMaster-1.0.${{ github.run_number }}.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

@@ -36,6 +36,7 @@ object SimController {
 
     // GAP-20: meterView() had no callers and was removed.
 
+    @Volatile private var lastAnomalies: Set<String> = emptySet()
     fun evaluate(force: Boolean = false): Decision? {
         if (!Store.ready) return null
         val now = System.currentTimeMillis()
@@ -53,6 +54,10 @@ object SimController {
         val rec = observeBreaker(if (breakerKnown) b.readAt else null, closed, if (breakerKnown) r?.faultBits else null)
         val sinceSwitch = rec.minutesSinceSwitch(now, Policy().dwellMin)
         val perHour = rec.transitionsLastHour(now)
+        // M01: decision anomalies, logged when they appear (not on every evaluation).
+        val anomalies = buildSet { if (clockOk == false) add("clock"); if ((perHour ?: 0) > 4) add("frequent-switching"); if (!breakerKnown && b.readAt > 0 && now - b.readAt > 600_000) add("breaker-stale") }
+        (anomalies - lastAnomalies).forEach { pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.DECISION, "anomaly.$it", ctx = mapOf("transitionsLastHour" to perHour)) }
+        lastAnomalies = anomalies
         val meterState = pk.nisar.solarmaster.data.db.MeterRepository.state.value
         val remaining = meterState.active?.let { meterState.current(it, now) }
         val ageSec = st?.let { if (it.updateAgeMin !in 0..1440 || it.missing.isNotEmpty() || it.fetchedAt !in 1..now) null else it.updateAgeMin * 60 + (now - it.fetchedAt) / 1000 }

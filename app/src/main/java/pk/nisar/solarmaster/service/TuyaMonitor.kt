@@ -76,6 +76,7 @@ object TuyaMonitor {
                 }
             } catch (e: Exception) {
                 fails++
+                pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.TUYA, "breaker.read", ctx = mapOf("consecutiveFailures" to fails), error = e)
                 // GAP-17: never scan the network on its own. After repeated failures the owner is told and can search from Settings.
                 state.value = BreakerState(null, 0, TuyaDecode.Freshness.STALE,
                     if (fails >= 3) "Cannot reach the breaker. If its address changed, use Settings → Find the breaker again." else "Cannot reach the breaker",

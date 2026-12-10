@@ -14,7 +14,7 @@ import pk.nisar.solarmaster.data.Store
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: Exception) { }
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "sync.background", e) }
         if (!Engine.serviceRunning) {
             Engine.pollStatus(applicationContext)
             Engine.syncUsage(applicationContext)
@@ -30,7 +30,7 @@ class TunerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         Store.init(applicationContext)
         try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: Exception) { }
         if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) return Result.success()
-        try { pk.nisar.solarmaster.core.TunerRun.daily(applicationContext) } catch (e: Exception) { }
+        try { pk.nisar.solarmaster.core.TunerRun.daily(applicationContext) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "tuner.daily", e) }
         return Result.success()
     }
 }
@@ -50,12 +50,12 @@ class MaintenanceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val delivered = try {
             pk.nisar.solarmaster.data.db.MaintenanceRepository.notifyDue(applicationContext)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { false }
+          catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "maintenance.notify", e); false }
         if (!delivered) return@withContext Result.retry()
         try {
             pk.nisar.solarmaster.data.LocalHealthReportRepository.runDue(applicationContext)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { }
+          catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "health.report", e) }
         Result.success()
     }
 }
@@ -129,6 +129,6 @@ class AiReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             pk.nisar.solarmaster.core.AiEvidence.latestPeriods(today).filter { it.kind != "monthly" && "${it.kind}:${it.period}" !in have }
                 .forEach { repo.requestReport(it) }
             Result.success()
-        } catch (e: Exception) { Result.success() }
+        } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.AI, "ai.reports", e); Result.success() }
     }
 }

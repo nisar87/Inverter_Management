@@ -39,13 +39,13 @@ object Engine {
             val membership = pk.nisar.solarmaster.data.DeviceLinkRepository.member
             val recoverySession = pk.nisar.solarmaster.data.DeviceLinkRepository.liveSession()
             val recoveryGeneration = pk.nisar.solarmaster.data.DeviceLinkRepository.state.value.status?.generation
-            if (master) try { TuyaMonitor.poll(ctx) } catch (e: Exception) { }
+            if (master) try { TuyaMonitor.poll(ctx) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.TUYA, "tuya.poll", e) }
             val loadGeneration = Store.loadGeneration()
             var localObservation:Status?=null
             val s = when {
                 master && Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also {
                     localObservation=it
-                    try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { }
+                    try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "sync.telemetry", e) }
                 }
                 // A member that is not the confirmed master shows the master's reading, whatever keys it still holds. It makes no vendor
                 // request and runs no calculations of its own.
@@ -59,13 +59,13 @@ object Engine {
             pk.nisar.solarmaster.data.BatteryRepository.noteRecoveryLive(localObservation.takeIf{recoveryCurrent()},loadGeneration)
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             // Equipment identity follows the equipment book (durable recovery of a recorded replacement, CP1-04).
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) try { pk.nisar.solarmaster.data.db.EquipmentBookRepository.reconcileIdentity() } catch (e: Exception) { }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) try { pk.nisar.solarmaster.data.db.EquipmentBookRepository.reconcileIdentity() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "equipment.reconcile", e) }
             // Owner confirmations that arrived before this phone knew the identity are applied once it does (CP1-04).
-            try { pk.nisar.solarmaster.data.HistoryConfirmations.applyPending() } catch (e: Exception) { }
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
-            try { pk.nisar.solarmaster.data.ChargeRecoveryRepository.observe(localObservation.takeIf{recoveryCurrent()},loadGeneration) } catch (_:Exception) { }
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { SimController.evaluate() } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.data.HistoryConfirmations.applyPending() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.confirmations", e) }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "battery.refresh", e) }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "load.refresh", e) }
+            try { pk.nisar.solarmaster.data.ChargeRecoveryRepository.observe(localObservation.takeIf{recoveryCurrent()},loadGeneration) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "recovery.observe", e) }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { SimController.evaluate() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "decision.evaluate", e) }
             s
         }
     }
@@ -75,7 +75,7 @@ object Engine {
         if (s == null) { status.value=null; error.value = "Waiting for a current verified reading from the master phone."; return null }
         status.value = s; error.value = null
         // Secondary phones read shared evidence, not locally generated electrical alerts.
-        try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { }
+        try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "widget.refresh", e) }
         return s
     }
 
@@ -90,15 +90,16 @@ object Engine {
                 status.value=null;return null
             }
             // Persist newly observed shared evidence independently of live projection.
-            try{sharedCapture?.invoke(s)}catch(_:Exception){}
+            try{sharedCapture?.invoke(s)}catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "sync.capture", e) }
             status.value = s
             error.value = null
             AlertEngine.evaluate(ctx, s)
             StatusWidget.refresh(ctx, s)
-            try { pk.nisar.solarmaster.core.Automation.run(ctx, s) } catch (e: Exception) { }
-            try { pk.nisar.solarmaster.data.db.History.saveLive(s) } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.core.Automation.run(ctx, s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "automation.run", e) }
+            try { pk.nisar.solarmaster.data.db.History.saveLive(s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.saveLive", e) }
             s
         } catch (e: Exception) {
+            pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.INVERTER, "vendor.status", error = e)
             error.value = e.message ?: "Connection problem"
             null
         }
@@ -136,9 +137,10 @@ object Engine {
                     Store.quiet("last_settings_sync", now)
                 }
             } catch (e: Exception) {
+                pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.INVERTER, "vendor.usage", error = e)
                 error.value = e.message ?: "Connection problem"
             }
-            try { pk.nisar.solarmaster.core.MeterNotices.check(ctx) } catch (e: Exception) { }
+            try { pk.nisar.solarmaster.core.MeterNotices.check(ctx) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "meter.notices", e) }
             Store.bump()
         }
     }
@@ -160,7 +162,7 @@ object Engine {
 
     fun startService(ctx: Context) {
         if (!Store.liveEnabled || (Store.apiKey.isEmpty() && !TuyaMonitor.configured)) return
-        try { ctx.startForegroundService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { }
+        try { ctx.startForegroundService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "service.start", e) }
     }
 
     fun stopService(ctx: Context) {

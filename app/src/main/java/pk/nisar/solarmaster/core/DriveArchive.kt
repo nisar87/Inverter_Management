@@ -35,6 +35,8 @@ interface DriveService {
     /** Where an interrupted session stands. */
     fun status(session: String, total: Long): UploadStatus
     fun download(fileId: String, out: OutputStream)
+    /** Removes a file this app created (diagnostic retention only; archives are never deleted by the app). */
+    fun delete(fileId: String): Boolean = false
 }
 
 /**
@@ -168,7 +170,11 @@ object ResumableUpload {
         var resuming = p.session != null
         while (true) {
             try {
-                if (p.session == null) { p = p.copy(session = svc.startUpload(name, folder, src.size), offset = 0); save(p) }
+                if (p.session == null) {
+                    // M08: after a failure the file may already be stored (a lost reply on an expired session): never send it twice.
+                    if (attempts > 0) present()?.let { save(null); return it }
+                    p = p.copy(session = svc.startUpload(name, folder, src.size), offset = 0); save(p)
+                }
                 else if (resuming) {
                     resuming = false
                     when (val st = svc.status(p.session!!, p.total)) {

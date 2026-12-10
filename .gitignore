@@ -12,3 +12,11 @@ server/minute-history.jsonl*
 server/authority.jsonl.lock*
 server/ai-ledger.jsonl.lock*
 server/billing-evidence.jsonl*
+
+# Maintenance tooling caches and server runtime configuration (never commit)
+__pycache__/
+*.pyc
+server/*.env
+*.env
+*.smv
+*.smd

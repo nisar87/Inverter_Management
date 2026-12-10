@@ -212,6 +212,7 @@ fun DataScreen(onBack: () -> Unit) {
             }) { Text("Save value") }
         }
         ArchiveCard()
+        DiagnosticsAndVaultCard()
         Section("Keeping and deleting history")
         GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             var confirmDelete by remember { mutableStateOf(false) }

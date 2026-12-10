@@ -337,6 +337,9 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
 }
 
 if (require.main === module) {
+  // M05: one private configuration file (chmod 600) holds every server credential; see docs/MAINTENANCE_SETUP.md.
+  const envFile = process.env.SOLAR_ENV_FILE || (fs.existsSync('/etc/solar-master/server.env') ? '/etc/solar-master/server.env' : null);
+  if (envFile) { try { require('./env-file').load(envFile); } catch (err) { console.error('Configuration file refused: ' + err.message); process.exit(1); } }
   const apiKey = process.env.SOLAR_API_KEY, hash = process.env.PASSCODE_HASH;
   // SOLAR_API_KEY is optional: without it the host never contacts the vendor and phones rely on the master phone's telemetry.
   if (!hash) { console.error('Set PASSCODE_HASH.'); process.exit(1); }

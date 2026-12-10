@@ -777,7 +777,7 @@ object DeviceLinkRepository {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
         fun every(ms: Long, body: () -> Unit) = scope.launch {
             while (true) {
-                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) body() } catch (e: Exception) { }
+                try { if (configured && !pk.nisar.solarmaster.ui.Demo.on) body() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "link.loop", e) }
                 kotlinx.coroutines.delay(ms)
             }
         }
@@ -816,7 +816,7 @@ object DeviceLinkRepository {
             RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
                 interlocks = { on, other -> pk.nisar.solarmaster.service.SimController.interlocksFor(on, other) },
                 onPage = { u -> state.value.status?.generation?.let { g -> gridUnresolved = Triple(u, monoClock(), g) } }).process()
-        } catch (e: Exception) { }
+        } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "command.process", e) }
     }
 
     /** Ask for the breaker to be switched. Any authorized phone may ask; only the master can act, and only when switching is enabled. */
@@ -845,7 +845,7 @@ object DeviceLinkRepository {
             val stillMine = { epoch.get() == startEpoch && identity() == id }
             val report = try {
                 SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
-            } catch (e: Exception) { SyncReport(error = "Shared data could not be synchronised.") }
+            } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "shared.sync", e); SyncReport(error = "Shared data could not be synchronised.") }
             if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0; financeReport=report }
         } finally { sharedFlight.set(false) }
         // Pricing observes committed sync progress, never runs under the

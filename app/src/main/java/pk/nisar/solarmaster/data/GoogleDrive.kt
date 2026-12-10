@@ -115,6 +115,8 @@ class GoogleDriveRest(private val token: () -> String?, private val http: OkHttp
     override fun status(session: String, total: Long): UploadStatus =
         call(Request.Builder().url(session).header("Content-Range", "bytes */$total").put(ByteArray(0).toRequestBody(null))).use { interpret(it) }
 
+    override fun delete(fileId: String): Boolean = call(Request.Builder().url("$api/$fileId").delete()).use { it.isSuccessful || it.code == 404 }
+
     override fun download(fileId: String, out: OutputStream) {
         // Streamed straight into [out] (a file or a hash), never held whole; a broken connection mid-transfer is transient.
         call(Request.Builder().url("$api/$fileId?alt=media")).use { r -> if (!r.isSuccessful) throw DriveTransient("download ${r.code}")

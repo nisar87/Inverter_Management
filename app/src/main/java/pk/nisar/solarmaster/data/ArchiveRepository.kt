@@ -104,13 +104,24 @@ object ArchiveRepository {
 
     /** Once a day; safe to call every tick (runs on the experience worker). */
     fun maybeRun(now: Long) {
-        if (!configured || !mayWrite()) return
         val day = MeterAccounting.date(now).toString()
+        // M06: once a day the separate credential vault is re-sealed if the credentials changed (independent of the archive).
+        if (VaultRepository.on && Store.s("vault_day", "") != day) {
+            Store.quiet("vault_day", day)
+            ExperienceRepository.run { runCatching { service()?.let { VaultRepository.refreshIfChanged(it, now) } }.onFailure { Diag.caught(DiagCat.BACKUP, "vault.refresh", it) } }
+        }
+        if (!configured || !mayWrite()) return
         if (Store.s(k("ran_day"), "") == day) return
         Store.quiet(k("ran_day"), day)
         // Final acceptance item 3: the installation, controller generation and equipment the round was started under.
         val ctx = Context(scope(), AsyncAuthority.capture())
-        ExperienceRepository.run { runCatching { runOnce(now, ctx) } }
+        ExperienceRepository.run {
+            val t0 = System.nanoTime()
+            val r = runCatching { Diag.correlate("archive") { runOnce(now, ctx) } }
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            r.onFailure { Diag.error(DiagCat.BACKUP, "archive.round", ctx = mapOf("ms" to ms), error = it) }
+             .onSuccess { Diag.event(if (it in setOf("delta", "snapshot", "committed-earlier-round", "nothing-new", "not-configured")) DiagLevel.INFO else DiagLevel.WARN, DiagCat.BACKUP, "archive.round", ctx = mapOf("result" to it, "ms" to ms)) }
+        }
     }
 
     /** What an archive round belongs to; every authoritative step re-checks it. */
@@ -241,7 +252,7 @@ object ArchiveRepository {
         refreshStatus()
     }
 
-    private fun problem(sc: String, text: String) { Store.quiet(k("problem", sc), text); if (sc == scope()) refreshStatus(text) }
+    private fun problem(sc: String, text: String) { Diag.warn(DiagCat.BACKUP, "archive.problem", text); Store.quiet(k("problem", sc), text); if (sc == scope()) refreshStatus(text) }
     private fun problem(text: String) = problem(scope(), text)
     /** After the owner reconnects Google Drive. */
     fun clearProblem() { Store.quiet(k("problem"), ""); refreshStatus() }

@@ -18,6 +18,8 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
+        // M02: the maintenance intake's PUBLIC key (GitHub variable DIAG_PUBLIC_KEY). Public by nature; without it uploads stay off.
+        resValue("string", "diag_public_key", (System.getenv("DIAG_PUBLIC_KEY") ?: "").trim())
     }
     signingConfigs {
         create("app") {

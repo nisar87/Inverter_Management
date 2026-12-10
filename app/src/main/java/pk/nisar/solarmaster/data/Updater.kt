@@ -82,13 +82,16 @@ object Updater {
                 }
             }
         } catch (e: Exception) {
+            pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.UPDATE, "check.failed", error = e)
             if (manual) state.value = UpdateState.Failed(e.message ?: "Could not check for updates")
         }
     }
 
     /** Checks once a day without bothering the user when nothing is new. */
     suspend fun autoCheck(ctx: Context) {
-        if (System.currentTimeMillis() - Store.l("update_checked", 0) > 24 * 3600_000L) check(ctx, manual = false)
+        // M04 recovery: while the installed build is crash-looping, look for the corrected release every hour instead of daily.
+        val every = if (DiagnosticsRepository.crashLooping(installedBuild(ctx))) 3600_000L else 24 * 3600_000L
+        if (System.currentTimeMillis() - Store.l("update_checked", 0) > every) check(ctx, manual = false)
     }
 
     suspend fun download(ctx: Context, rel: ReleaseInfo) = withContext(Dispatchers.IO) {
@@ -125,6 +128,7 @@ object Updater {
             signerProblem(ctx, out, rel.build)?.let { out.delete(); throw Exception(it) }
             state.value = UpdateState.Ready(rel, out)
         } catch (e: Exception) {
+            pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.UPDATE, "download.failed", error = e)
             state.value = UpdateState.Failed(e.message ?: "Download failed")
         }
     }

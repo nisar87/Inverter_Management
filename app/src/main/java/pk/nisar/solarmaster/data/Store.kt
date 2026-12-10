@@ -127,6 +127,7 @@ object Store {
     private fun scopeMatches(s:SharedPreferences,key:String,scope:String)=s.getString(key,"")=="server-v1:"+scope
     @Synchronized private fun setLoadCredential(key: String, value: String) {
         val sec = checkNotNull(sec)
+        pk.nisar.solarmaster.core.DiagRedact.register(value)
         val owner=if(key=="api_key")INVERTER_OWNER else TUYA_OWNER
         val wasManaged=managed(sec,owner)
         if(sec.getString(key,"")==value && !wasManaged)return
@@ -155,6 +156,7 @@ object Store {
     @Synchronized internal fun applyVendorCredentials(c:pk.nisar.solarmaster.core.VendorCredentials,
         scope:String,expectedToken:String,expectedOrigin:String,expectedLoadGeneration:String):Boolean{
         val s=sec ?:return false
+        listOf(c.inverterKey,c.tuyaId,c.tuyaKey).forEach(pk.nisar.solarmaster.core.DiagRedact::register)
         if(s.getString("device_token","")!=expectedToken ||
             this.s("device_token_origin","")!=expectedOrigin || this.s("server_url","")!=expectedOrigin ||
             s.getString("load_generation","")!=expectedLoadGeneration)return false
@@ -225,7 +227,7 @@ object Store {
 
     /** FINAL-04: small private values kept in encrypted storage only (the TLS anchor and trust mode). Committed synchronously. */
     fun secureGet(k: String): String = sec?.getString(k, "") ?: ""
-    @Synchronized fun secureSet(k: String, v: String): Boolean = sec?.edit()?.putString(k, v)?.commit() == true
+    @Synchronized fun secureSet(k: String, v: String): Boolean { pk.nisar.solarmaster.core.DiagRedact.register(v); return sec?.edit()?.putString(k, v)?.commit() == true }
 
     /** Credential this phone received when the owner enrolled it with the optional server. Encrypted, never backed up or logged. */
     var deviceToken: String
