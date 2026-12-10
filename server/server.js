@@ -62,7 +62,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     link: `solarmaster://pair?s=${encodeURIComponent(publicUrl)}&c=${r.code}` + (tls ? `&p=${encodeURIComponent(tls.pin)}&i=${tls.installation}` : ''),
     ...(tls ? { fingerprint: tls.hello().fingerprint, installation: tls.installation } : {}) } : r);
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
-  const normalAiAllowed = () => !!ai && (!intensive || intensive.normalAllowed());
+  const normalAiAllowed = () => !!ai && (!intensive || (!!ai.advisor.enabled && intensive.normalAllowed()));
   const aiStatus = () => {
     const normal = { enabled: normalAiAllowed() && !!ai?.advisor.enabled, capMicroUsd: ai?.budget.cap ?? 0,
       spentMicroUsd: ai?.budget.spent() ?? 0, remainingMicroUsd: ai?.budget.remaining() ?? 0, suspended: ai?.budget.suspended ?? null };
@@ -433,7 +433,7 @@ if (require.main === module) {
   resealVault(); setInterval(resealVault, 3_600_000);
   const vault = { current: () => vaultCurrent };
   const { createIntensiveRuntime } = require('./intensive-runtime');
-  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,
+  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,openAiConfigured:!!ai?.advisor.enabled,
     defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl')});
   const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);

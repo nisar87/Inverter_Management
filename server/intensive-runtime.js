@@ -62,31 +62,31 @@ function equipmentTag(shared) {
 }
 
 class IntensiveRuntime {
-  constructor({campaign,pricing,provider,binding,liveEnabled,historyStream,now=Date.now}) {
-    Object.assign(this,{campaign,pricing,binding,liveEnabled,historyStream,now});
+  constructor({campaign,pricing,provider,binding,liveEnabled,history,openAiConfigured,now=Date.now}) {
+    Object.assign(this,{campaign,pricing,binding,liveEnabled,history,historyStream:history.streamId,openAiConfigured,now});
     this.advisor=new IntensiveAdvisor({campaign,pricing,provider});
   }
   configurationValid(){
-    return this.liveEnabled===true && this.campaign.checkIntegrity() &&
+    return this.liveEnabled===true && this.campaign.checkIntegrity() && !this.history.reason() && this.history.streamId===this.historyStream &&
       (!this.campaign.authorization || this.campaign.authorization.binding===this.binding);
   }
   status() {
-    const s=this.campaign.status();
     const configured=this.configurationValid();
+    const s=this.campaign.status();
     const healthy=configured && s.state!=='reconciliation_required';
     const normalAllowed=healthy && s.state==='complete' && !stoppedUnsafely.has(s.completionReason) &&
-      this.campaign.authorization?.returnOpenAi===true;
+      this.campaign.authorization?.returnOpenAi===true && this.openAiConfigured===true;
     const state=!configured ? 'reconciliation_required' : s.state;
     return {...s,state,configured,normalAllowed,
       provider:healthy && s.state==='active'?'anthropic':normalAllowed?'openai':'local',
-      model:this.pricing.model};
+      model:healthy && s.state==='active'?this.pricing.model:null,configuredClaudeModel:this.pricing.model};
   }
   normalAllowed(){return this.status().normalAllowed===true;}
   authorize(body){
     if(!this.configurationValid() || this.campaign.authorization || !body || typeof body!=='object' || Array.isArray(body) ||
       Object.keys(body).some(k=>!fields.includes(k)) || body.ownerAuthorized!==true || body.firstCampaignConfirmed!==true ||
       body.eligibleCreditConfirmed!==true || body.creditOnlyConfirmed!==true || body.confirmedStandardPricing!==true ||
-      typeof body.returnOpenAi!=='boolean' || body.model!==this.pricing.model ||
+      typeof body.returnOpenAi!=='boolean' || (body.returnOpenAi && !this.openAiConfigured) || body.model!==this.pricing.model ||
       body.inputUsdPerMTok!==this.inputPrice || body.outputUsdPerMTok!==this.outputPrice)
       throw Error('explicit authorization and confirmed credit-only configuration required');
     this.campaign.authorize({...body,binding:this.binding});
@@ -124,7 +124,7 @@ function unavailable(){return {status:()=>({state:'reconciliation_required',prov
  * or explicit runtime flag opts this installation into the safety gate even if incomplete.
  * The local witness detects one-sided missing/rolled-back state; simultaneous loss of both
  * still requires human reconciliation and no automatic renewal. Off-host ledger recovery is separate. */
-function createIntensiveRuntime({env=process.env,installation,history,now=Date.now,fetchImpl,defaultFile}) {
+function createIntensiveRuntime({env=process.env,installation,history,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false}) {
   const file=env.INTENSIVE_LEDGER_FILE || defaultFile || path.join(__dirname,'intensive-campaign.jsonl');
   const guardFile=file+'.witness';
   const requested=!!(env.INTENSIVE_LIVE_ENABLED || env.INTENSIVE_LEDGER_FILE || env.ANTHROPIC_API_KEY || env.CLAUDE_MODEL ||
@@ -141,7 +141,7 @@ function createIntensiveRuntime({env=process.env,installation,history,now=Date.n
     const provider=createClaudeProvider({apiKey:env.ANTHROPIC_API_KEY,model:pricing.model,now,...(fetchImpl?{fetchImpl}:{})});
     const binding=digest({installation,stream:history.streamId,model:pricing.model,inputPrice,outputPrice,key:env.ANTHROPIC_API_KEY});
     campaign=new IntensiveCampaign({file,guardFile,installation,now});
-    const runtime=new IntensiveRuntime({campaign,pricing,provider,binding,liveEnabled:true,historyStream:history.streamId,now});
+    const runtime=new IntensiveRuntime({campaign,pricing,provider,binding,liveEnabled:true,history,openAiConfigured:openAiConfigured===true,now});
     Object.assign(runtime,{inputPrice,outputPrice});
     return runtime;
   } catch(_){campaign?.close();return unavailable();}

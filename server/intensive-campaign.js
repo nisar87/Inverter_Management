@@ -68,7 +68,8 @@ class IntensiveCampaign extends AiBudget {
   }
   _healthy() { const n = this.now(); return !!this.lock && !this.corrupt && !this.fault && timestamp(n) && n >= (this.lastAt ?? 0); }
   checkIntegrity() {
-    if (this.guardFile && !witnessMatches(this.file,this.guardFile)) this.fault = true;
+    if (this.guardFile && ((this.authorization && (!fs.existsSync(this.file) || !fs.existsSync(this.guardFile))) ||
+        !witnessMatches(this.file,this.guardFile))) this.fault = true;
     return this._healthy();
   }
   _append(e) {

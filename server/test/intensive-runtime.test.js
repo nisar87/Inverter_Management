@@ -28,7 +28,7 @@ function setup(t){
   const file=path.join(dir,'campaign');
   const env={INTENSIVE_LIVE_ENABLED:'1',INTENSIVE_LEDGER_FILE:file,ANTHROPIC_API_KEY:'fake-claude-for-test',
     CLAUDE_MODEL:model,CLAUDE_INPUT_USD_PER_MTOK:'2',CLAUDE_OUTPUT_USD_PER_MTOK:'10'};
-  const make=(over={})=>createIntensiveRuntime({env:{...env,...over},installation:'test-installation',history,now:()=>now,
+  const make=(over={})=>createIntensiveRuntime({env:{...env,...over},installation:'test-installation',history,now:()=>now,openAiConfigured:true,
     fetchImpl:async (url,options)=>{
       assert.equal(url,'https://api.anthropic.com/v1/messages');claudeCalls++;
       assert.ok(!JSON.stringify(JSON.parse(options.body)).includes('fake-claude-for-test'));
@@ -130,4 +130,23 @@ test('completion without separate OpenAI approval remains local only',async t=>{
   assert.equal(f.rt.normalAllowed(),false);
   assert.equal((await f.rt.consult(req,f.context)).status,'complete');
   assert.deepEqual(f.calls,[0,0]);
+});
+
+test('deleting both financial files while the process is running cannot recreate spending state',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  fs.unlinkSync(f.file);fs.unlinkSync(f.file+'.witness');
+  assert.equal(f.rt.status().state,'reconciliation_required');
+  assert.equal((await f.rt.consult(req,f.context)).status,'reconciliation_required');
+  assert.deepEqual(f.calls,[0,0]);
+  assert.equal(fs.existsSync(f.file),false);
+});
+
+test('OpenAI return requires already configured normal provider as well as separate explicit consent',t=>{
+  const f=setup(t);f.rt.close();
+  const rt=createIntensiveRuntime({env:f.env,installation:'test-installation',history:f.history,now:()=>T,
+    defaultFile:f.file,fetchImpl:async()=>{throw Error('must never dispatch');}});
+  t.after(()=>rt.close());
+  assert.throws(()=>rt.authorize({...f.auth,returnOpenAi:true}));
+  rt.authorize(f.auth);
+  assert.equal(rt.status().normalAllowed,false);
 });
