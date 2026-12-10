@@ -173,7 +173,7 @@ reviewed; green CI alone never closes an item. `NoActuator` is unchanged; every 
 
 ## Follow-up: review items R1 … R8 (10 December 2026)
 
-All eight items are complete. Evidence comes from run 48476511642 at `c15f79f` (that head also carries LAI packages 1–7). Results: JVM tests 789 of 789; emulator 104 of 104 (95 main and 9 Room↔Node); lint Error 0 / Warning 27 (unchanged); server tests 192 of 192.
+All eight items are complete. Evidence comes from run 48476511642 at `c15f79f` (that head also carries LAI packages 1–7). Results: JVM tests 789 of 789; emulator 104 of 104 (95 main and 9 Room↔Node); lint Error 0 / Warning 27 (unchanged); server tests 188 of 188.
 
 | Item | Result on the device or in CI |
 |---|---|

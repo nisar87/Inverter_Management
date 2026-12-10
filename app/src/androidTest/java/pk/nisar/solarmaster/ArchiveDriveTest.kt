@@ -64,7 +64,7 @@ class ArchiveDriveTest {
 
     @Test fun anInterruptedUploadResumesWithoutDuplicatesAndOnlyVerifiedArchivesCount() {
         val recovery = ArchiveRepository.setUp(drive, 1_000L)
-        assertEquals(31, recovery.length)                                  // 26 characters in groups of four
+        assertEquals(32, recovery.length)                                  // 26 characters in seven groups of four, six dashes
         drive.failChunkOnce = 1                                             // a dropped connection on the first data chunk
         assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
         assertEquals(1, drive.dataFiles().size)
