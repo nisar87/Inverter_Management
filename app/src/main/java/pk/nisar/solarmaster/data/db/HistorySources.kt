@@ -97,6 +97,11 @@ object HistorySources {
         return HistoryIdentity.trusted(db.sources().all().map { it.model() }, kind, Store.s(currentKey(kind), "").ifEmpty { null }, epochNow)
     }
 
+    fun household(db: HistoryDatabase, kind: String): List<String> {
+        val epochNow = syncEpoch(kind)
+        return HistoryIdentity.household(db.sources().all().map { it.model() }, kind, Store.s(currentKey(kind), "").ifEmpty { null }, epochNow)
+    }
+
     fun unverified(db: HistoryDatabase, kind: String): List<HistorySourceRow> =
         db.sources().all().filter { it.kind == kind && it.model().continuity == Continuity.UNVERIFIED }
 

@@ -29,6 +29,7 @@ object ReadinessRepository {
             batteryAnchored = battery.anchor != null, qualifiedNights = battery.nightPlan?.demand?.nights ?: 0, nightsNeeded = NightDemand.MIN_NIGHTS,
             maintenanceUnrecorded = if (maintenance.loaded) maintenance.plans.count { it.lastChecked == null } else 0,
             solarLearnedDays = weather.calibration?.days ?: 0, solarDaysNeeded = SolarForecast.MIN_LEARN_DAYS,
+            batteryValidationNeeded = EquipmentProfiles.recalibration?.safetyValidationRequired == true,
         )
     }
     fun steps(now: Long = System.currentTimeMillis()) = Readiness.evaluate(inputs(now))

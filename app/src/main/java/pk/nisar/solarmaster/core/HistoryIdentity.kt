@@ -35,6 +35,14 @@ object HistoryIdentity {
     }
 
     /**
+     * LAI-05: household evidence (how much the home uses, when) does not belong to one inverter. Verified sources of EVERY equipment
+     * epoch count, plus whatever [trusted] admits now. Equipment-specific learning (battery, harvest, efficiency) keeps using
+     * [trusted] only, so a replacement never inherits old equipment's measurements as facts about itself.
+     */
+    fun household(all: List<HistorySource>, kind: String, currentKey: String?, currentEpoch: Long): List<String> =
+        (all.filter { it.kind == kind && it.continuity == Continuity.VERIFIED }.map { it.key } + trusted(all, kind, currentKey, currentEpoch)).distinct()
+
+    /**
      * What a write of live readings should use. Returns the current source when it still matches the credential reference; otherwise
      * a new provisional source is needed. [verifiedOnCreate] is true only for the very first live source of an epoch.
      */

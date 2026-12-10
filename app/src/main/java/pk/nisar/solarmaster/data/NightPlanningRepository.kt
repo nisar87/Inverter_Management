@@ -59,7 +59,7 @@ object NightPlanningRepository {
                 val start = windows.minOfOrNull { it.startMinute }
                 val end = windows.maxOfOrNull { it.endMinute }
                 val db = History.meterDatabase() ?: error("History unavailable")
-                val rows = if (start != null && end != null) pk.nisar.solarmaster.data.db.History.trusted(db,start, end + 1) else emptyList()
+                val rows = if (start != null && end != null) pk.nisar.solarmaster.data.db.History.household(db,start, end + 1) else emptyList()
                 val samples = rows.filter { it.source in allowedSources }.map { DemandMinute(it.minute, it.loadW) }
                 NightDemand.learn(samples, windows, minute, p.ratedW * 1.5).also {
                     cache = Cache(k, today, now, it)

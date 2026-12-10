@@ -24,6 +24,8 @@ data class ReadinessInputs(
     val meterBaselines: List<Boolean>, val billsPerMeter: List<Int>, val reconciliationNeeded: List<Boolean>,
     val batteryAnchored: Boolean, val qualifiedNights: Int, val nightsNeeded: Int,
     val maintenanceUnrecorded: Int, val solarLearnedDays: Int, val solarDaysNeeded: Int,
+    /** LAI-05: a replaced battery whose chemistry changed or whose manufacturer limits are not confirmed. */
+    val batteryValidationNeeded: Boolean = false,
 )
 
 object Readiness {
@@ -73,6 +75,9 @@ object Readiness {
             if (i.linked) StepStatus(Step.PAIRING, StepState.DONE, if (i.controller) "This phone is the controller." else "Linked to your installation.")
             else StepStatus(Step.PAIRING, StepState.OPTIONAL, "Pair a second phone to see the same data there.", "Pair from Settings when you want it."),
             when {
+                i.batteryValidationNeeded -> ownerOrController(StepStatus(Step.BATTERY, StepState.ACTION,
+                    "The battery bank was replaced. Until its manufacturer limits are confirmed the plan uses a cautious share of its energy and gives no charging advice.",
+                    "Confirm the new battery's specifications and limits in Settings."))
                 i.batteryAnchored && i.qualifiedNights >= i.nightsNeeded -> StepStatus(Step.BATTERY, StepState.DONE, "Battery reserve and night demand are learned.")
                 !i.batteryAnchored -> StepStatus(Step.BATTERY, StepState.LEARNING, "The battery level is learned at the next full charge; nothing to do.")
                 else -> StepStatus(Step.BATTERY, StepState.LEARNING, "Learning night demand: ${i.qualifiedNights} of ${i.nightsNeeded} complete nights. Until then the plan keeps extra reserve.")

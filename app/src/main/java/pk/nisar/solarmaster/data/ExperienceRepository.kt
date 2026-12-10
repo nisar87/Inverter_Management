@@ -47,6 +47,34 @@ object ExperienceRepository {
 
 /** LAI-01 / LAI-05: the equipment identity model. Profiles exist for each kind in force; retired ones keep their history. */
 object EquipmentProfiles {
+    /** LAI-05: share of the current bank's nominal energy the planner may use (1.0 for the original bank; provisional after a replacement). */
+    @Volatile var usableShare: Double = 1.0; private set
+    @Volatile var recalibration: Recalibration? = null; private set
+
+    private fun spec(p: org.json.JSONObject) = BatterySpec(p.optString("chemistry"), p.optDouble("cellVolts") * p.optInt("series", 1), p.optDouble("capacityAh"),
+        p.optDouble("makerMaxChargeA").takeIf { it.isFinite() && it > 0 }, p.optBoolean("ownerVerified", false))
+
+    /**
+     * LAI-05: recalibration after a battery replacement. The first bank keeps today's behaviour; a replacement gets provisional,
+     * conservative parameters that its own comparable nights validate progressively. Synchronous; call on the experience worker.
+     */
+    fun recalibrate(db: HistoryDatabase, now: Long) {
+        val dao = db.experience()
+        val active = dao.activeProfile("battery") ?: run { usableShare = 1.0; recalibration = null; return }
+        val previous = active.predecessor?.let { pid -> dao.profiles("battery").firstOrNull { it.epochId == pid } }
+        if (previous == null) { usableShare = 1.0; recalibration = null; return }
+        val newSpec = spec(JSONObject(active.specs)); val r = EquipmentRecalibration.assess(spec(JSONObject(previous.specs)), newSpec)
+        val nights = dao.recent("NIGHT_PLAN", active.installation, 200).filter { e -> e.startedAt >= active.startedAt &&
+            runCatching { JSONObject(e.equipment).optString("battery") == active.epochId }.getOrDefault(false) }
+            .mapNotNull { e -> e.outcome?.let { JSONObject(it) }?.takeIf { it.optBoolean("reserveComparable") && !it.isNull("reserveConservative") }?.getBoolean("reserveConservative") }
+        val learned = runCatching { JSONObject(active.learned) }.getOrDefault(JSONObject())
+        val (share, status) = EquipmentRecalibration.usableFraction(learned, newSpec, nights.count { it }, nights.count { !it }, r.chemistryChanged)
+        learned.put("usableFraction", JSONObject().put("value", share).put("status", status).put("conservativeNights", nights.count { it })
+            .put("contradictingNights", nights.count { !it }).put("updatedAt", now))
+        if (learned.toString() != active.learned) dao.updateProfile(active.copy(learned = learned.toString(), updatedAt = now))
+        usableShare = share; recalibration = r
+    }
+
     /** The battery bank's epoch: a stable id for the current bank configuration (changes when the owner records a different bank). */
     fun batteryEpoch(): String? {
         if (!Store.ready) return null
@@ -62,7 +90,11 @@ object EquipmentProfiles {
             epoch ?: return
             val dao = db.experience()
             val active = dao.activeProfile(kind)
-            if (active?.epochId == epoch) return
+            if (active?.epochId == epoch) {
+                // Same equipment: a later owner verification or corrected specification updates it in place (history is the profiles list).
+                if (active.specs != specs.toString()) dao.updateProfile(active.copy(specs = specs.toString(), specSource = if (specs.optBoolean("ownerVerified")) "OWNER_VERIFIED" else active.specSource, updatedAt = now))
+                return
+            }
             db.runInTransaction(Runnable {
                 active?.let { dao.updateProfile(it.copy(retiredAt = now, updatedAt = now)) }
                 if (dao.profiles(kind).none { it.epochId == epoch })
@@ -71,6 +103,8 @@ object EquipmentProfiles {
         }
         upsert("inverter", EquipmentIdentity.current(EquipmentIdentity.INVERTER), JSONObject().put("ratedW", p.ratedW).put("pvMaxW", p.pvMaxW).put("maxChargeA", p.maxChgA))
         upsert("battery", batteryEpoch(), JSONObject().put("chemistry", p.battType).put("cellVolts", p.battV).put("series", p.series).put("capacityAh", p.capAh)
-            .put("nominalWh", p.bankWh).put("installed", p.installed).put("makerMaxChargeA", p.makerMaxChgA))
+            .put("nominalWh", p.bankWh).put("installed", p.installed).put("makerMaxChargeA", p.makerMaxChgA)
+            .put("ownerVerified", !Store.b("sp_confirm_needed", false) && p.makerMaxChgA > 0))
+        recalibrate(db, now)
     }
 }

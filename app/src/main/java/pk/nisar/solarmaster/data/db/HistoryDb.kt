@@ -323,6 +323,28 @@ object History {
             { origin[it.sourceKey] ?: pk.nisar.solarmaster.core.SourceOrigin.LEGACY }, { fingerprint(it) })
     }
 
+    /**
+     * LAI-05: household readings (demand) across equipment epochs; see [pk.nisar.solarmaster.core.HistoryIdentity.household].
+     * One row per minute, preferring live over imported over legacy. Off the main thread.
+     */
+    fun household(database: HistoryDatabase, from: Long, to: Long): List<TelemetryRow> {
+        val keys = HistorySources.household(database, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER)
+        if (keys.isEmpty()) return emptyList()
+        val origin = database.sources().all().associate { it.sourceKey to it.model().origin }
+        return pk.nisar.solarmaster.core.HistoryIdentity.dedupe(database.telemetry().rangeFor(keys, from, to), { it.minute },
+            { origin[it.sourceKey] ?: pk.nisar.solarmaster.core.SourceOrigin.LEGACY }, { fingerprint(it) })
+    }
+
+    /** LAI-07: every stored reading, any source, one per minute; used only to write permanent summaries before raw data is pruned. */
+    fun everything(database: HistoryDatabase, from: Long, to: Long): List<TelemetryRow> {
+        val all = database.sources().all()
+        val keys = all.filter { it.kind == pk.nisar.solarmaster.core.HistoryIdentity.INVERTER }.map { it.sourceKey }
+        if (keys.isEmpty()) return emptyList()
+        val origin = all.associate { it.sourceKey to it.model().origin }
+        return pk.nisar.solarmaster.core.HistoryIdentity.dedupe(database.telemetry().rangeFor(keys, from, to), { it.minute },
+            { origin[it.sourceKey] ?: pk.nisar.solarmaster.core.SourceOrigin.LEGACY }, { fingerprint(it) })
+    }
+
     /** Last trusted minute, or null. */
     fun trustedLast(database: HistoryDatabase): Long? =
         HistorySources.trusted(database, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER).takeIf { it.isNotEmpty() }?.let { database.telemetry().lastFor(it) }

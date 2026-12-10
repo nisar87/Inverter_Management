@@ -106,7 +106,7 @@ object SimController {
         val ctxPlan = PlanningContext(now, night?.lowKwh, night?.typicalKwh, night?.highKwh, night?.let { (it.toMinute - it.fromMinute) / 60.0 },
             learned(tomorrowPrediction)?.let { tomorrowPrediction?.lowKwh ?: it }, learned(tomorrowPrediction),
             learned(todayPrediction)?.let { h -> producedToday?.let { (h - it).coerceAtLeast(0.0) } },
-            est?.lowPct, est?.uncertaintyPct, profile.bankWh.takeIf { it > 0 },
+            est?.lowPct, est?.uncertaintyPct, profile.bankWh.takeIf { it > 0 }?.let { it * pk.nisar.solarmaster.data.EquipmentProfiles.usableShare.coerceIn(0.5, 1.0) },
             (0..1).map { meterNow.current(it, now) }, meterNow.active,
             marginalPaisaPerKwh = runCatching { pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(meterNow.active, now) }.getOrNull(),
             pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,

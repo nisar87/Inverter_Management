@@ -35,7 +35,7 @@ object RetentionRepository {
         var made = 0
         if (plan.hold == DataRetention.Hold.SUMMARIES_MISSING) {
             for (d in plan.summariseDates.take(400)) {
-                val rows = History.trusted(db, minute(d), minute(d.plusDays(1)))
+                val rows = History.everything(db, minute(d), minute(d.plusDays(1)))
                 val s = DataRetention.summarise(rows.map { DataRetention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc) })
                 r.insertSummary(DailySummary(d.toString(), rows.size, s["pvKwh"], s["loadKwh"], s["chargeAh"], s["dischargeAh"], s["battMinV"], s["battMaxV"],
                     s["socMin"], s["socMax"], rows.map { it.sourceKey }.distinct().joinToString(",").take(400), now)); made++
@@ -65,7 +65,7 @@ object RetentionRepository {
         var d = oldest
         while (d.isBefore(before)) {
             if (r.summary(d.toString()) == null) {
-                val rows = History.trusted(db, minute(d), minute(d.plusDays(1)))
+                val rows = History.everything(db, minute(d), minute(d.plusDays(1)))
                 val s = DataRetention.summarise(rows.map { DataRetention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc) })
                 r.insertSummary(DailySummary(d.toString(), rows.size, s["pvKwh"], s["loadKwh"], s["chargeAh"], s["dischargeAh"], s["battMinV"], s["battMaxV"],
                     s["socMin"], s["socMax"], rows.map { it.sourceKey }.distinct().joinToString(",").take(400), now))

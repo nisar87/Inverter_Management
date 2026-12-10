@@ -45,7 +45,7 @@ fun ReadinessView(steps: List<StepStatus>, onSettings: () -> Unit, onMeters: () 
             Text(s.detail, color = C.dim, fontSize = T.cap)
             s.action?.let { a ->
                 val go: (() -> Unit)? = when (s.step) {
-                    Step.INVERTER, Step.BREAKER, Step.PAIRING -> onSettings
+                    Step.INVERTER, Step.BREAKER, Step.PAIRING, Step.BATTERY -> onSettings
                     Step.METERS, Step.BILLS, Step.RECONCILE -> onMeters
                     Step.MAINTENANCE -> onMaintenance
                     Step.LOCATION -> onForecast
