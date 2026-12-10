@@ -64,7 +64,7 @@ Every row names its entry point and its tests, and cross-references later findin
 | CP1-01 … CP1-08 | `AUDIT_TRACEABILITY.md` | IMPLEMENTED |
 | FINAL-01 … FINAL-10 | `FINAL_AUDIT_REPORT.md` | IMPLEMENTED |
 | R1 … R8 (review of 10 Dec) | below | IMPLEMENTED; CI evidence in `FINAL_AUDIT_REPORT.md` § Follow-up |
-| LAI-01 … LAI-14 | next phase | OPEN |
+| LAI-01 … LAI-14 | `LAI_TRACEABILITY.md` | Mostly CI VERIFIED; PARTIAL, GATE and NOT DONE items listed there |
 
 ## Review items of 10 December (R1 … R8)
 

@@ -1,6 +1,6 @@
-# LAI-01 … LAI-14 — progress (checkpoint 1)
+# LAI-01 … LAI-14 — progress (checkpoint 2)
 
-Branch `chatgpt/v2-final-integration`. CI-verified head: `c15f79f` (run 48476511642: JVM 789/789, emulator 104/104, lint unchanged). Later commits are listed with their status.
+Branch `chatgpt/v2-final-integration`. CI-verified head: `821b14d` (run 48539567770: JVM 791/791, server 189/189, emulator 99/99 + Room↔Node 10/10, schema history 1..16, lint I1/W28 — the one extra warning is the dependency-version notice for play-services-auth). Requirement-level detail: `LAI_TRACEABILITY.md`.
 
 | Package | LAI | Status | Code | Tests |
 |---|---|---|---|---|
@@ -11,11 +11,10 @@ Branch `chatgpt/v2-final-integration`. CI-verified head: `c15f79f` (run 48476511
 | 5 Outcome learning and promotion | LAI-04, LAI-12 | CI verified | `KnowledgeRepository`: AI suggestion → simulation-tested (replay) → observed → established; contradiction retires and reverts; known mistakes are not re-adopted; the planner uses usable knowledge only | as above |
 | 6 Equipment replacement and recalibration | LAI-05 | CI verified | household evidence across inverter epochs (`HistoryIdentity.household`); `EquipmentRecalibration` (knowledge classes, provisional share 0.8 / 0.7, validation by verified specs plus 10 conservative nights, charging limits never scaled); readiness asks for new-bank limits | `EquipmentRecalibrationTest` |
 | 7 Lifelong battery intelligence | LAI-06 | CI verified | `BatteryLifetime`: per-bank night observations (Ah to low-voltage point, sag, low-voltage minutes) kept permanently; like-for-like trend; a decline lowers the usable share; no state-of-health figures | `BatteryLifetimeTest` |
-| 8 Encrypted portable archive | LAI-09 | Pushed (`2933b5c`), CI running | `ArchiveKeys` (random archive key wrapped under the owner's 26-character recovery key); archive-key sealing; consistent single-transaction export | `ArchiveKeysTest` |
-| 9 Google Drive | LAI-08, LAI-10 | Next | — | — |
-| 10 Shared knowledge, multi-phone | LAI-11 | Partly done: deciding-phone-only learning, server-side de-duplicated consultations, shared intelligence snapshot | — | — |
-| 11 Premium UI, automatic workflows | LAI-13, LAI-14 | Next | — | — |
-| 12 Independent audit | all | Next | — | — |
+| 8 Encrypted portable archive | LAI-09 | CI verified (`2933b5c`) | `ArchiveKeys` (random archive key wrapped under the owner's 26-character recovery key); archive-key sealing; consistent single-transaction export | `ArchiveKeysTest` |
+| 9 Google Drive | LAI-08, LAI-10 | CI verified with a fake Drive (`95da682`, test fix `821b14d`); real OAuth is GATE | `DriveArchive` (resumable upload, chained HMAC manifests, 1 MiB chunks), `ArchiveRepository` (daily delta, weekly snapshot, verified-through only after read-back, discover, recover), `GoogleDrive` (`drive.file`), `ArchiveCard` | `ArchiveDriveTest` (3: interruption, replacement phone and corruption, revocation and offline) |
+| 10 Shared knowledge, multi-phone | LAI-11 | CI verified (`b38c273`) | server `knowledge.row` (controller only, newest wins); phone push by watermark, apply by natural-key upsert | `knowledge-sync.test.js`; `RoomSyncIntegrationTest#permanentKnowledgeReplicates…` |
+| 11 Premium UI, automatic workflows | LAI-13, LAI-14 | CI verified build (`2e603d7`); AI-derived basis line `2b6ed96` | Activity › Care › Learning; Home plan basis; backup attention | build, lint, existing UI tests |
+| 12 Audit | all | In progress | `LAI_TRACEABILITY.md`; added acceptance tests for old-backup restore and provider change (`ec7a1f5`); four further consultation reasons (`2b6ed96`) | `RecoveryRestoreTest`, `AiConsultantTest`, `ConsultationTriggerTest` |
 
-Acceptance scenarios covered so far: familiar situation reuse; unfamiliar → consultation; incorrect AI reply rejected and kept; AI unavailable → safe local operation; a previously successful strategy contradicted → reassessed and reverted; battery capacity change; chemistry change; inverter replacement (household continuity); three-year retention boundary; AI provider identity kept with each consultation.
-Open: Drive interruption, corruption and revocation with a fake Drive; phone loss with the archive; multi-phone knowledge; long-dataset UI.
+All eighteen section-19 scenarios have a named automated test (see `LAI_TRACEABILITY.md`).
