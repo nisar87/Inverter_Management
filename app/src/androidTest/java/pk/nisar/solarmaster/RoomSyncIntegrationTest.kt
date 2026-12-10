@@ -111,7 +111,7 @@ class RoomSyncIntegrationTest {
         val acct = arrayOf(BillingEvidenceCodec.newEpoch(), BillingEvidenceCodec.newEpoch())
         var rev = 0L
         for (m in 0..1) {
-            val ack = master.link.confirmBillingEvidence(stream, gen, rev, "bind-$m", BillingChange.Bind(m, acct[m], source, BillAccountDigest.of(stream, key("12345678$m$m"))!!))
+            val ack = master.link.confirmBillingEvidence(stream, gen, rev, "billing-bind-$m", BillingChange.Bind(m, acct[m], source, BillAccountDigest.of(stream, key("12345678$m$m"))!!))
             assertTrue(ack.reason, ack.ok); rev = ack.value!!.rev
         }
         val bound = acct.copyOf()                        // what the controller knows is bound now, per meter
@@ -131,7 +131,7 @@ class RoomSyncIntegrationTest {
 
         // Meter 1's account is replaced explicitly, naming the exact predecessor.
         val next = BillingEvidenceCodec.newEpoch()
-        val repl = master.link.confirmBillingEvidence(stream, gen, rev, "replace-1", BillingChange.Replace(1, next, acct[1], source, BillAccountDigest.of(stream, key("9999999911"))!!))
+        val repl = master.link.confirmBillingEvidence(stream, gen, rev, "billing-replace-1", BillingChange.Replace(1, next, acct[1], source, BillAccountDigest.of(stream, key("9999999911"))!!))
         assertTrue(repl.reason, repl.ok); bound[1] = next
         // A bill confirmed under the retired account is held here, never uploaded ...
         val stale = record(1, "2026-12-02", 140, acct[1])

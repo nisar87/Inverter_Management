@@ -54,6 +54,7 @@ done
 # Frames are measured on the populated demo Home (synthetic readings; no keys, no network, no commands). The screen must be awake
 # and unlocked or nothing is drawn.
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard 2>/dev/null; adb shell svc power stayon true; adb shell settings put system screen_off_timeout 1800000
+adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 adb shell am force-stop $PKG; sleep 2
 adb shell am start -W -n $PKG/.MainActivity --ez demo true 2>/dev/null | grep -E "TotalTime" | sed 's/^/PROFILE_DEMO_START /'
 sleep 8

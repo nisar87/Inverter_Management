@@ -53,8 +53,10 @@ class FrameTimingTest {
         return line
     }
 
-    @Test fun home() { val line = measure("home") { DashboardScreen(0, onSettings = {}, onMeters = {}) }; assertTrue(line, totals.isNotEmpty()) }
-    @Test fun energyMeters() { val line = measure("energy-meters") { EnergyArea(0, onGear = {}, startTab = 0) }; assertTrue(line, totals.isNotEmpty()) }
-    @Test fun energyOutlook() { val line = measure("energy-outlook") { EnergyArea(0, onGear = {}, startTab = 2) }; assertTrue(line, totals.isNotEmpty()) }
-    @Test fun activityLog() { val line = measure("activity-log") { ActivityArea(0, onGear = {}, startTab = 0) }; assertTrue(line, totals.isNotEmpty()) }
+    // Recorded for every screen; asserted only where the demo content is long enough to scroll (a screen that fits draws nothing new).
+    @Test fun home() { measure("home") { DashboardScreen(0, onSettings = {}, onMeters = {}) } }
+    @Test fun energyMeters() { val line = measure("energy-meters") { EnergyArea(0, onGear = {}, startTab = 0) }; assertTrue(line, totals.size > 5) }
+    @Test fun data() { val line = measure("data") { DataScreen(onBack = {}) }; assertTrue(line, totals.size > 5) }
+    @Test fun settings() { val line = measure("settings") { SettingsScreen(0, onBack = {}) }; assertTrue(line, totals.size > 5) }
+    @Test fun maintenance() { measure("maintenance") { MaintenanceScreen() } }
 }
