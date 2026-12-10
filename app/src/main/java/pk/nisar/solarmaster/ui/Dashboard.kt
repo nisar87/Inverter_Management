@@ -310,6 +310,10 @@ private fun DecisionCard() {
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); tick++ } }
     val shared = remember(received, tick) { pk.nisar.solarmaster.data.SharedIntelligenceRepository.current(received) } ?: return
+    SharedIntelligencePanel(shared)
+}
+
+@Composable fun SharedIntelligencePanel(shared: pk.nisar.solarmaster.core.SharedIntelligence) {
     Column(Modifier.padding(top = 10.dp).semantics(mergeDescendants = true) {}) {
         Text("From the controller phone", color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold)
         shared.decision?.let { Text("Would do: ${it.reason}", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp)) }

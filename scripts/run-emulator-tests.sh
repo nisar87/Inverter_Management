@@ -43,4 +43,24 @@ awk -F'\t' 'NR>1 {n[$4]++} END {for (k in n) printf "%s=%d\n", k, n[k]}' "$MANIF
 
 adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/review review || true
 adb pull /sdcard/Android/data/pk.nisar.solarmaster/files/product-review product-review || true
+
+# FINAL-09: emulator profile of the installed debug build (no keys, so the first-run screen): cold start, frames, memory, CPU,
+# database size and network use. Printed as PROFILE_ lines so the review can read them from the job log.
+PKG=pk.nisar.solarmaster
+for i in 1 2 3; do
+  adb shell am force-stop $PKG; sleep 2
+  adb shell am start -W -n $PKG/.MainActivity 2>/dev/null | grep -E "TotalTime|WaitTime" | tr '\n' ' ' | sed "s/^/PROFILE_COLD_START run=$i /"; echo
+done
+sleep 5
+adb shell dumpsys gfxinfo $PKG reset >/dev/null 2>&1
+for i in 1 2 3 4 5; do adb shell input swipe 540 1800 540 700 250; sleep 1; adb shell input swipe 540 700 540 1800 250; sleep 1; done
+adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile" | sed 's/^ */PROFILE_FRAMES /'
+adb shell dumpsys meminfo $PKG | grep -E "TOTAL PSS|TOTAL RSS|Java Heap|Native Heap|TOTAL:" | sed 's/^ */PROFILE_MEMORY /'
+adb shell top -b -n 1 -o PID,%CPU,RES,NAME 2>/dev/null | grep "$PKG" | sed 's/^ */PROFILE_CPU /'
+adb shell run-as $PKG ls -l databases 2>/dev/null | sed 's/^/PROFILE_DB /'
+APPUID=$(adb shell dumpsys package $PKG | grep -m1 -oE "userId=[0-9]+" | cut -d= -f2)
+adb shell dumpsys netstats detail 2>/dev/null | grep -A4 "uid=$APPUID " | grep -E "rb=|tb=" | head -6 | sed 's/^ */PROFILE_NETWORK /'
+cat product-review/profile-import.txt 2>/dev/null
+# FINAL-09: the final-audit screenshots, for review from the job log (artifacts are not always reachable by the reviewer).
+for f in product-review/final-*.png; do [ -f "$f" ] && echo "SCREENSHOT_B64 $(basename "$f") $(base64 -w0 "$f")"; done
 exit $FAIL

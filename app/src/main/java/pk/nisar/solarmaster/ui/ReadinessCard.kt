@@ -23,8 +23,13 @@ import pk.nisar.solarmaster.data.ReadinessRepository
 @Composable
 fun ReadinessCard(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMaintenance: () -> Unit, onForecast: () -> Unit) {
     var steps by remember { mutableStateOf<List<StepStatus>>(emptyList()) }
-    var open by remember { mutableStateOf(false) }
     LaunchedEffect(v) { while (true) { steps = withContext(Dispatchers.IO) { runCatching { ReadinessRepository.steps() }.getOrDefault(emptyList()) }; delay(60_000) } }
+    ReadinessView(steps, onSettings, onMeters, onMaintenance, onForecast)
+}
+
+@Composable
+fun ReadinessView(steps: List<StepStatus>, onSettings: () -> Unit, onMeters: () -> Unit, onMaintenance: () -> Unit, onForecast: () -> Unit, startOpen: Boolean = false) {
+    var open by remember { mutableStateOf(startOpen) }
     if (steps.isEmpty()) return
     val next = Readiness.next(steps)
     val learning = steps.filter { it.state == StepState.LEARNING }
