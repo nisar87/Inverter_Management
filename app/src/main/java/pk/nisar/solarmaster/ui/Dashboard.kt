@@ -137,6 +137,9 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
             "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
         ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
+        // LAI-13: the attention centre also says when backups need the owner (for example, Drive access was withdrawn).
+        val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
+        archive.problem?.let { StatusBanner(Kind.Warning, "Backup needs attention", it, modifier = Modifier.padding(bottom = 8.dp)) }
         HomeEnergyCard(power,onBattery)
         DecisionCard()
         // Keep the existing shared intent / simulation component untouched. No new actuator path.

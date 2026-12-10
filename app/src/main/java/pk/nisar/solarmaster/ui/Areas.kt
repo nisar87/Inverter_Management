@@ -46,7 +46,7 @@ fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
         0 -> SubViews(listOf("Decisions", "Switching", "Changes"), if (tab == 0) sub else 0) { j ->
             when (j) { 0 -> DecisionsScreen(v); 1 -> SwitchingScreen(); else -> ChangesScreen(v) } }
         1 -> AlertsScreen(v)
-        2 -> SubViews(listOf("Maintenance", "Reports"), if (tab == 2) sub else 0) { j -> if (j == 0) MaintenanceScreen() else ReportsScreen() }
+        2 -> SubViews(listOf("Maintenance", "Reports", "Learning"), if (tab == 2) sub else 0) { j -> when (j) { 0 -> MaintenanceScreen(); 1 -> ReportsScreen(); else -> LearningScreen() } }
         else -> PhonesScreen()
     } }
 }

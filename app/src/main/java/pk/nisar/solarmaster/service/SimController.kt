@@ -165,7 +165,9 @@ object SimController {
         record(now, d, snap, mode, roleText)
         latest.value = d
         // GAP-09: the Home card is built from this very snapshot and decision, never recomputed elsewhere.
-        brief.value = DecisionBriefs.build(d, snap, mode, policy, now, plan.value)
+        brief.value = DecisionBriefs.build(d, snap, mode, policy, now, plan.value).let { b ->
+            // LAI-14: whether tonight's plan rests on validated local knowledge, tested AI-derived knowledge, or incomplete evidence.
+            runCatching { pk.nisar.solarmaster.data.IntelligenceOverview.basis() }.getOrNull()?.let { basis -> b.copy(plan = b.plan?.let { "$it $basis" }) } ?: b }
         runCatching { pk.nisar.solarmaster.data.PlanOutcomeRepository.tick(now, plan.value, est?.lowPct) }
         runCatching { pk.nisar.solarmaster.data.RetentionRepository.maybeRun(now) }
         runCatching { pk.nisar.solarmaster.data.ArchiveRepository.maybeRun(now) }
