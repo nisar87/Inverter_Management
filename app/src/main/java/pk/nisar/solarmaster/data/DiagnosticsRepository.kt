@@ -33,11 +33,12 @@ object DiagnosticsRepository {
     private lateinit var spool: DiagSpool
     private lateinit var uploader: DiagUploader
     private var publicKeyText: String = ""
-    @Volatile private var app: Context? = null
+    /** No Context is kept (only the WorkManager handle), so nothing can leak an Activity. */
+    @Volatile private var work: WorkManager? = null
     const val CRASH_LOOP_COUNT = 3
     const val CRASH_LOOP_WINDOW_MS = 15 * 60_000L
 
-    val ready get() = app != null
+    val ready get() = work != null
     fun configured() = DiagSeal.publicKey(publicKeyText) != null
     var enabled: Boolean
         get() = Store.b("diag_upload", true)
@@ -46,10 +47,11 @@ object DiagnosticsRepository {
     fun diagId(): String = Store.s("diag_id", "").ifEmpty { Diag.hex(8).also { Store.quiet("diag_id", it) } }
 
     fun init(ctx: Context, publicKey: String) {
-        app = ctx.applicationContext; publicKeyText = publicKey
+        publicKeyText = publicKey
         dir = File(ctx.filesDir, "diag").apply { mkdirs() }
         spool = DiagSpool(File(dir, "spool"))
         uploader = DiagUploader(dir, spool, { DiagSeal.publicKey(publicKeyText) }, ::diagId)
+        work = runCatching { WorkManager.getInstance(ctx.applicationContext) }.getOrNull()
         val build = Updater.installedBuild(ctx)
         Diag.version = "1.0.$build"; Diag.build = build
         Diag.sink = spool
@@ -105,15 +107,15 @@ object DiagnosticsRepository {
 
     /** After a critical event: one expedited run, at most every 10 minutes (more events join the next batch). */
     fun requestNow() {
-        val c = app ?: return
+        runCatching { Store.quiet("diag_critical_pending", true) }
+        val w = work ?: return
         val now = System.currentTimeMillis()
-        Store.quiet("diag_critical_pending", true)
         if (now - Store.l("diag_now_at", 0) < 10 * 60_000L) return
         Store.quiet("diag_now_at", now)
         runCatching {
             val req = OneTimeWorkRequestBuilder<DiagWorker>().setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
-            WorkManager.getInstance(c).enqueueUniqueWork("diag_now", ExistingWorkPolicy.KEEP, req)
+            w.enqueueUniqueWork("diag_now", ExistingWorkPolicy.KEEP, req)
         }
     }
 

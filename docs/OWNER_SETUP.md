@@ -50,7 +50,12 @@ Follow `AI_CONFIGURATION.md`. On your own coordination server, set:
 Then turn AI on in the app on the controlling phone. Requests already sent can be charged even if they are no longer used. The cap
 always holds.
 
-## 5. Not part of this setup (needs separate approval)
+## 5. Maintenance, diagnostics and credentials
+
+See `MAINTENANCE_SETUP.md` (one time): GitHub variables, the server configuration file, restricted diagnostics access, OpenAI on
+the server, the scheduled maintenance task and the credential vault. The credential audit is in `SECURITY_AUDIT.md`.
+
+## 6. Not part of this setup (needs separate approval)
 
 - Physical commissioning and any real switching.
 - Merging, release to others, or deployment.

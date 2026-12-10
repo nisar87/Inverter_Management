@@ -1,5 +1,8 @@
 # Solar Master web server (M7)
 
+Production configuration (M05): every credential in one private file, `/etc/solar-master/server.env` (or `SOLAR_ENV_FILE`), chmod 600;
+see `../docs/MAINTENANCE_SETUP.md`, `env-file.js`, `solar-master.service`. Credential vault: `vault.js` (same format as the phone).
+
 A small Node.js server (no dependencies) that asks the solar provider for the inverter status once a minute
 and shows it on a web page, so extra viewers never add load on the provider's 30-requests-a-minute limit.
 
