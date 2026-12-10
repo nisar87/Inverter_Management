@@ -100,7 +100,7 @@ const TYPES = {
   // Installation-wide equipment identity (CP1-04): a new epoch begins only with the first identity or a recorded physical
   // replacement, never with a credential rotation or a controller transfer. Recorded by the controller only.
   'equipment.epoch': { col: 'equipment', who: () => 'controller', natural: (p) => `${p.kind}|${p.epochId}`,
-    check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
+    check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker', 'array'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
       ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
 
   // The equipment book (GAP-18): written by the controller only, replicated to every phone. An asset is upserted by id and its

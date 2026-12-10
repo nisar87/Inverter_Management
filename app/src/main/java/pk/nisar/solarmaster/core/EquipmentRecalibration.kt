@@ -38,7 +38,7 @@ object EquipmentRecalibration {
     const val VALIDATED_FRACTION = 0.9
     const val NIGHTS_TO_VALIDATE = 10
 
-    private fun family(chem: String) = chem.lowercase().let { when {
+    fun family(chem: String) = chem.lowercase().let { when {
         "lithium" in it || "lifepo" in it || "lfp" in it || "li-ion" in it -> "lithium"
         "gel" in it || "agm" in it || "sealed" in it -> "sealed-lead-acid"
         "tubular" in it || "flooded" in it || "lead" in it -> "flooded-lead-acid"
@@ -56,15 +56,27 @@ object EquipmentRecalibration {
             setOf("general", "household", "weather", "meters", "pump"), notes)
     }
 
+    /** Volts per 12 V block at the start of a night that show the bank began it from a full charge (voltage-based reference). */
+    fun fullReferencePerBlock(chemistry: String): Double = family(chemistry).let { if (it == "lithium") 13.3 else 12.9 }
+
     /**
-     * Progressive validation: the provisional share is raised to [VALIDATED_FRACTION] only after the owner has verified the
-     * specification AND [NIGHTS_TO_VALIDATE] comparable nights on this bank showed the reserve prediction to be conservative,
-     * with none contradicting it. A contradicting night returns it to provisional.
+     * LAI-FINAL-03: the share of nominal energy planning may use for a replacement bank. It is NEVER raised because predictions
+     * turned out conservative — a conservative prediction says the plan was careful, not that the battery holds more. It changes
+     * only with physical measurement: [measuredFractions] are amp-hours this bank actually delivered, from a full-charge reference
+     * to its chemistry's low-voltage point, divided by its rated amp-hours. With the specification verified and at least
+     * [NIGHTS_TO_VALIDATE] such measurements, the share becomes their lower fifth (uncertainty kept), never above
+     * [VALIDATED_FRACTION]; a measurement lower than the provisional share lowers it at once. A contradicting night returns it to
+     * the provisional value (or lower, if measured lower).
      */
-    fun usableFraction(learned: JSONObject, spec: BatterySpec, conservativeNights: Int, contradictingNights: Int, chemistryChanged: Boolean): Pair<Double, String> = when {
-        contradictingNights > 0 -> (if (chemistryChanged) NEW_CHEMISTRY_FRACTION else SAME_CHEMISTRY_FRACTION) to "PROVISIONAL"
-        spec.ownerVerified && conservativeNights >= NIGHTS_TO_VALIDATE -> VALIDATED_FRACTION to "VALIDATED"
-        else -> (learned.optJSONObject("usableFraction")?.optDouble("value")?.takeIf { it.isFinite() && it in 0.5..VALIDATED_FRACTION }
-            ?: if (chemistryChanged) NEW_CHEMISTRY_FRACTION else SAME_CHEMISTRY_FRACTION) to "PROVISIONAL"
+    fun usableFraction(learned: JSONObject, spec: BatterySpec, measuredFractions: List<Double>, contradictingNights: Int, chemistryChanged: Boolean): Pair<Double, String> {
+        val provisional = if (chemistryChanged) NEW_CHEMISTRY_FRACTION else SAME_CHEMISTRY_FRACTION
+        val m = measuredFractions.filter { it.isFinite() && it > 0 }.sorted()
+        val lowerFifth = m.getOrNull(((m.size - 1) * 0.2).toInt())
+        return when {
+            lowerFifth != null && lowerFifth < provisional -> lowerFifth.coerceAtLeast(0.3) to "MEASURED_LOWER"
+            contradictingNights > 0 -> provisional to "PROVISIONAL"
+            spec.ownerVerified && m.size >= NIGHTS_TO_VALIDATE && lowerFifth != null -> minOf(lowerFifth, VALIDATED_FRACTION) to "MEASURED"
+            else -> provisional to "PROVISIONAL"
+        }
     }
 }

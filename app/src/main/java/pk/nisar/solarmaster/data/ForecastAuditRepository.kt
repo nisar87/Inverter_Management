@@ -40,6 +40,18 @@ object ForecastAuditRepository {
 
     @Synchronized fun clear() { if (Store.ready) Store.quiet(PREF,"") }
 
+    /** LAI-FINAL-01/03: the calibrated next-day forecasts issued for the current site (empty when none or unreadable). */
+    @Synchronized fun issued(): List<IssuedSolarForecast> = runCatching {
+        val site = WeatherRepository.site() ?: return emptyList()
+        decode(Store.s(PREF, ""), identity(site)).filter { it.leadDays == 1 && it.kind == ForecastKind.CALIBRATED }
+    }.getOrDefault(emptyList())
+
+    /** (low forecast issued the day before, measured harvest) for each finished day with both. */
+    fun lowVersusMeasured(today: LocalDate): List<Pair<Double, Double>> {
+        val measured = Store.daysSnapshot().associate { it.date to it.pv }
+        return issued().filter { it.date.isBefore(today) && it.lowKwh != null }.mapNotNull { f -> measured[f.date.toString()]?.takeIf { it.isFinite() && it >= 0 }?.let { f.lowKwh!! to it } }
+    }
+
     /** Called during normal weather refresh, using the already-read PV history. No extra API request or worker. */
     @Synchronized fun update(site: SolarSite, predictions: List<SolarPrediction>, points: List<PvMinute>,
                              weatherFetchedAt: Long, now: Long): ForecastAccuracySummary? {

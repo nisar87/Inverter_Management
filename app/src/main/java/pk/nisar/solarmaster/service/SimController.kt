@@ -112,7 +112,9 @@ object SimController {
             pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,
             policy = Policy(reservePct = profile.reservePct + (if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0) +
                 pk.nisar.solarmaster.data.ExperienceRecall.extraReservePct()),
-            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.correction())
+            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.correction(),
+            // LAI-FINAL-01: the other validated principles for the equipment in force (neutral when none).
+            adjust = pk.nisar.solarmaster.data.ExperienceRecall.adjustments())
         runCatching { pk.nisar.solarmaster.data.ExperienceRecall.refresh(ctxPlan, now) }
         val intelligence = IntelligenceEngine.plan(ctxPlan)
         pk.nisar.solarmaster.data.PlanOutcomeRepository.context(ctxPlan)

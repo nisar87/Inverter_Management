@@ -66,7 +66,7 @@ object AiConsultant {
 
     /** Runs synchronously on the experience worker. Returns what happened, for logs and tests. */
     fun consider(db: HistoryDatabase, ctx: PlanningContext, plan: IntelligencePlan, installation: String, batteryEpoch: String?, now: Long,
-                 days: () -> List<ReplayDay>?, bankWh: Double, policy: Policy): String {
+                 days: () -> List<ReplayDay>?, bankWh: Double, policy: Policy, valid: () -> Boolean = { true }): String {
         if (!AiRepository.optedIn) return "off"
         val a = ExperienceRecall.assessment
         val recent = ExperienceRecall.pastCases(installation, 14)
@@ -74,41 +74,72 @@ object AiConsultant {
         val month0 = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
         val sig = signals(recent, runCatching { BatteryLifetimeRepository.trend(db, installation) }.getOrNull(), ExperienceModel.season(month0))
         val t = trigger(a, recent.firstOrNull()?.reserveConservative == false, newBattery, ExperienceModel.confidence(plan), sig) ?: return "no-trigger"
+        val month = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
+        return consult(db, t, evidence(ctx, plan, a, month, recent).put("period", "evening"), installation, now,
+            ValidationEvidence(runCatching { days() }.getOrNull(), bankWh, policy, runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())),
+            valid, runCatching { EquipmentProfiles.epochs() }.getOrDefault(emptyMap()) + ("battery" to batteryEpoch))
+    }
+
+    /** The validated principles in force, as evidence for the reply to build on. */
+    fun currentPrinciples(): JSONArray = JSONArray(ExperienceRecall.principles.values.map { (_, p) -> JSONObject().put("principle", p.kind.name).put("values", p.json()) })
+
+    /**
+     * One consultation (LAI-03, LAI-FINAL-01), at any time of day. Recorded before it is sent; at most one per trigger per day; the
+     * same evidence is answered once for all phones by the server. Every proposed principle becomes an AI_SUGGESTION revision
+     * bound to the equipment it depends on, and is then tested by the local optimiser with that kind's own deterministic test
+     * ([KnowledgeRepository.evaluate]); nothing else in the reply is used. Authority, installation and equipment are checked again
+     * ([valid]) before the request is sent and before any result is committed: work begun under a previous controller or for other
+     * equipment neither spends the allowance nor writes knowledge.
+     */
+    fun consult(db: HistoryDatabase, t: String, evidence: JSONObject, installation: String, now: Long, ev: ValidationEvidence, valid: () -> Boolean = { true },
+                epochs: Map<String, String?> = EquipmentProfiles.epochs()): String {
+        if (!AiRepository.optedIn) return "off"
         val day = MeterAccounting.date(now).toString()
         val requestKey = "$installation|$t|$day"
         if (db.experience().consultation(requestKey) != null) return "already-today"
-        val month = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
-        val body = JSONObject().put("trigger", t).put("evidence", evidence(ctx, plan, a, month, recent))
+        if (!valid()) return "not-controller"
+        val body = JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger", t).put("evidence", evidence.put("currentPrinciples", currentPrinciples()))
         // Recorded before it is sent: an interruption leaves a PENDING row, never a silent repeat.
-        db.experience().insertConsultation(AiConsultation(requestKey = requestKey, installation = installation, trigger = t, schemaVersion = 1, evidence = body.toString(),
+        db.experience().insertConsultation(AiConsultation(requestKey = requestKey, installation = installation, trigger = t, schemaVersion = 2, evidence = body.toString(),
             provider = null, model = null, response = null, validation = "PENDING", validationReason = "", costMicroUsd = null, createdAt = now, answeredAt = null))
         val row = db.experience().consultation(requestKey)!!
+        if (!valid()) { db.experience().updateConsultation(row.copy(validation = "UNAVAILABLE", validationReason = "Authority changed before it was sent; not sent.", answeredAt = now)); return "not-controller" }
         val (status, payload) = transport(body) ?: ("unreachable" to null)
         val c = payload?.optJSONObject("consultation")
-        val reply = c?.optJSONObject("response")?.let { ConsultCodec.parse(it) }
+        val reply = c?.optJSONObject("response")?.let { ConsultCodec.parse(it, ConsultCodec.SCHEMA2) }
         if (reply == null) {
             db.experience().updateConsultation(row.copy(validation = if (status == "ok" || status == "cached") "REJECTED" else "UNAVAILABLE",
                 validationReason = if (status == "ok" || status == "cached") "Reply did not pass validation on the phone." else AiCodec.reason(status), answeredAt = now))
             return status
         }
         val cc = c!!
-        val h = reply.hypothesis
-        val verdict: String; val reason: String
-        when {
-            h == null -> { verdict = "ACCEPTED_AS_HYPOTHESIS"; reason = "Interpretation kept; no planning change proposed." }
-            KnowledgeRepository.knownMistake(db, h, batteryEpoch) -> { verdict = "REJECTED"; reason = "The same proposal was tried before and contradicted." }
-            else -> {
-                val k = KnowledgeRepository.addRevision(db, h, KnowledgeStatus.AI_SUGGESTION, "AI",
-                    JSONObject().put("consultation", requestKey).put("provider", cc.optString("provider")).put("model", cc.optString("model")).put("trigger", t),
-                    installation, batteryEpoch, reply.principles.firstOrNull()?.first ?: reply.interpretation, now)
-                val st = KnowledgeRepository.simulateAndPromote(db, k, h, days(), bankWh, policy, now)
-                verdict = if (st == KnowledgeStatus.REJECTED) "REJECTED" else "ACCEPTED_AS_HYPOTHESIS"
-                reason = "Simulation: " + st.name
+        // A reply that arrives after this phone lost authority or the equipment changed is kept as a record, never learned from.
+        if (!valid()) {
+            db.experience().updateConsultation(row.copy(provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
+                response = cc.optJSONObject("response")?.toString(), validation = "REJECTED", validationReason = "Authority or equipment changed while it was answered; not used.",
+                costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt = now))
+            return "not-controller"
+        }
+        val results = reply.proposals.map { p ->
+            val epoch = p.kind.epochKind?.let { epochs[it] }
+            when {
+                p.kind.epochKind != null && epoch == null -> "${p.kind.name}: equipment not identified, not tested"
+                KnowledgeRepository.knownMistake(db, p, epoch) -> "${p.kind.name}: tried before and contradicted"
+                else -> {
+                    val k = KnowledgeRepository.addPrinciple(db, p, KnowledgeStatus.AI_SUGGESTION, "AI",
+                        JSONObject().put("consultation", requestKey).put("provider", cc.optString("provider")).put("model", cc.optString("model")).put("trigger", t),
+                        installation, epoch, reply.principles.firstOrNull()?.first ?: reply.interpretation, now)
+                    "${p.kind.name}: " + KnowledgeRepository.evaluate(db, k, p, ev, now).name
+                }
             }
         }
+        val accepted = results.any { it.endsWith(KnowledgeStatus.SIMULATION_TESTED.name) || it.endsWith(KnowledgeStatus.HYPOTHESIS.name) }
+        val verdict = if (reply.proposals.isEmpty() || accepted) "ACCEPTED_AS_HYPOTHESIS" else "REJECTED"
         db.experience().updateConsultation(row.copy(provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
-            response = cc.optJSONObject("response")?.toString(), validation = verdict, validationReason = reason,
+            response = cc.optJSONObject("response")?.toString(), validation = verdict,
+            validationReason = if (results.isEmpty()) "Interpretation kept; no planning change proposed." else "Simulation: " + results.joinToString("; "),
             costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt = now))
+        ExperienceRecall.invalidate()
         return verdict
     }
 }

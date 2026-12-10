@@ -116,6 +116,8 @@ object RetentionRepository {
         var d = oldest!!
         var days = 0
         while (d.isBefore(plan.cutoffDate) && ++days <= 400) {
+            // LAI-FINAL-06: a phone that loses authority mid-run stops; the next controller continues from where the days stand.
+            if (DeviceLinkRepository.member && !DeviceLinkRepository.mayDecide()) break
             val day = d
             db.runInTransaction(Runnable { t += pruneDay(db, sql, day, now, mark) })
             d = d.plusDays(1)

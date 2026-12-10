@@ -34,12 +34,20 @@ class EquipmentRecalibrationTest {
         assertEquals("only the new bank's own verified limit", 46.0, EquipmentRecalibration.assess(old, verified).chargingLimitA(verified)!!, 0.0)
     }
 
-    @Test fun theShareIsValidatedOnlyByEnoughConservativeNightsAndRevertsOnContradiction() {
+    /** LAI-FINAL-03: conservative predictions never raise the usable share; only physical measurement moves it. */
+    @Test fun theShareMovesOnlyWithPhysicalMeasurementNeverWithSuccessfulPredictions() {
         val spec = old.copy(capacityAh = 300.0)
-        assertEquals(0.8 to "PROVISIONAL", EquipmentRecalibration.usableFraction(JSONObject(), spec, 9, 0, false))
-        assertEquals(0.9 to "VALIDATED", EquipmentRecalibration.usableFraction(JSONObject(), spec, 10, 0, false))
-        assertEquals(0.8 to "PROVISIONAL", EquipmentRecalibration.usableFraction(JSONObject(), spec, 12, 1, false))
-        assertEquals("unverified specification never validates", 0.8 to "PROVISIONAL", EquipmentRecalibration.usableFraction(JSONObject(), spec.copy(ownerVerified = false), 30, 0, false))
+        assertEquals("no measurement: provisional, however many careful predictions there were", 0.8 to "PROVISIONAL",
+            EquipmentRecalibration.usableFraction(JSONObject(), spec, emptyList(), 0, false))
+        assertEquals("too few measurements", 0.8 to "PROVISIONAL", EquipmentRecalibration.usableFraction(JSONObject(), spec, List(9) { 0.95 }, 0, false))
+        val ten = listOf(0.86, 0.88, 0.9, 0.91, 0.92, 0.93, 0.95, 0.96, 0.97, 0.99)
+        val (v, st) = EquipmentRecalibration.usableFraction(JSONObject(), spec, ten, 0, false)
+        assertEquals("MEASURED", st); assertEquals("the lower fifth, uncertainty kept", 0.88, v, 1e-9)
+        assertEquals("never above the validated ceiling", 0.9, EquipmentRecalibration.usableFraction(JSONObject(), spec, List(12) { 0.99 }, 0, false).first, 1e-9)
+        assertEquals("unverified specification never validates", 0.8 to "PROVISIONAL", EquipmentRecalibration.usableFraction(JSONObject(), spec.copy(ownerVerified = false), ten, 0, false))
+        assertEquals("a contradicting night reverts", 0.8 to "PROVISIONAL", EquipmentRecalibration.usableFraction(JSONObject(), spec, ten, 1, false))
+        val low = EquipmentRecalibration.usableFraction(JSONObject(), spec, listOf(0.6, 0.62, 0.65), 0, false)
+        assertEquals("a lower measurement lowers it at once", "MEASURED_LOWER", low.second); assertEquals(0.6, low.first, 1e-9)
     }
 
     @Test fun householdEvidenceSurvivesAnInverterReplacementWhileEquipmentLearningDoesNot() {

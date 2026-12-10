@@ -105,8 +105,9 @@ jobs:
           set -e
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           APK=SolarMaster-1.0.${{ github.run_number }}.apk
-          "$BT/apksigner" verify --verbose --print-certs "$APK" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)|Number of signers" | sed 's/^/APK_SIGNING /'
-          if "$BT/apksigner" verify --print-certs "$APK" | grep -q "CN=Android Debug"; then echo "::error::release APK is signed with the debug key"; exit 1; fi
+          "$BT/apksigner" verify --verbose --print-certs "$APK" 2>&1 | grep -iE "verified using|certificate|number of signers" | sed 's/^/APK_SIGNING /'
+          "$BT/apksigner" verify --print-certs "$APK" 2>&1 | grep -qi "certificate" || echo "::warning::apksigner printed no signer certificate line"
+          if "$BT/apksigner" verify --print-certs "$APK" 2>&1 | grep -q "CN=Android Debug"; then echo "::error::release APK is signed with the debug key"; exit 1; fi
           "$BT/aapt2" dump badging "$APK" | grep -E "^package:|sdkVersion|targetSdkVersion|application-debuggable" | sed 's/^/APK_BADGING /'
           if "$BT/aapt2" dump badging "$APK" | grep -q "application-debuggable"; then echo "::error::release APK is debuggable"; exit 1; fi
           echo "APK_SHA256 $(sha256sum "$APK" | cut -d' ' -f1)"

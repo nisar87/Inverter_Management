@@ -58,11 +58,16 @@ object PlanReplay {
             listOf(null, null), null, null, PumpEvidence.CLEAR, null, Intent.AUTO, null, policy, demandCorrection)
     }
 
-    fun run(days: List<ReplayDay>, bankWh: Double, policy: Policy = Policy(), demandCorrection: Double = 1.0): PlanReplayReport {
+    /** A night counts as "recovering" when the battery was not back above this level by dusk (LAI-FINAL-01 recovery principle). */
+    const val RECOVERING_BELOW_PCT = 55.0
+
+    fun run(days: List<ReplayDay>, bankWh: Double, policy: Policy = Policy(), demandCorrection: Double = 1.0, adjust: PlanAdjustments = PlanAdjustments()): PlanReplayReport {
         val sorted = days.sortedBy { it.date }.distinctBy { it.date }
         val out = ArrayList<ReplayNight>(); var skipped = 0
         for (i in sorted.indices) {
-            val ctx = contextFor(sorted, i, bankWh, policy, demandCorrection = demandCorrection) ?: run { skipped++; null } ?: continue
+            val base = contextFor(sorted, i, bankWh, policy, demandCorrection = demandCorrection) ?: run { skipped++; null } ?: continue
+            val recovering = (sorted[i].duskReservePct ?: 100.0) < RECOVERING_BELOW_PCT
+            val ctx = base.copy(adjust = adjust, recovery = if (recovering) RecoveryAdvice(true, null, "REPLAY_LOW_AT_DUSK", null) else null)
             val plan = IntelligenceEngine.plan(ctx)
             val actual = sorted[i].nightKwh
             val dawn = actual?.let { ctx.reserveLowPct!! - it * 1000.0 / bankWh * 100.0 }

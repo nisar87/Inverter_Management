@@ -23,10 +23,37 @@ data class PlanningHypothesis(val demandMarginFactor: Double, val extraReservePc
 }
 
 data class ConsultationReply(val interpretation: String, val strategy: String?, val hypothesis: PlanningHypothesis?, val principles: List<Pair<String, String>>,
-                             val missing: List<String>, val measurements: List<String>, val confidence: String)
+                             val missing: List<String>, val measurements: List<String>, val confidence: String,
+                             /** LAI-FINAL-01: bounded principle proposals (consult-2); for consult-1 the night-demand proposal. */
+                             val proposals: List<Principle> = hypothesis?.let { listOf(Principle(PrincipleKind.NIGHT_DEMAND,
+                                 mapOf("demandMarginFactor" to it.demandMarginFactor, "extraReservePct" to it.extraReservePct))) }.orEmpty())
 
 object ConsultCodec {
     const val SCHEMA = "consult-1"
+    const val SCHEMA2 = "consult-2"
+
+    /** Either schema; the reply must be of the one that was asked for. */
+    fun parse(r: JSONObject, asked: String): ConsultationReply? = if (asked == SCHEMA2) parse2(r) else parse(r)
+
+    /** LAI-FINAL-01: consult-2, validated again on the phone with the phone's own bounds; refused, never repaired. */
+    fun parse2(r: JSONObject): ConsultationReply? = runCatching {
+        require(r.keys().asSequence().toSet() == setOf("schema", "interpretation", "missingInformation", "proposals", "conditions", "benefits", "drawbacks",
+            "assumptions", "principles", "measurements", "confidence") && r.getString("schema") == SCHEMA2)
+        require(!CODEISH.containsMatchIn(r.toString()))
+        fun strs(k: String, max: Int, n: Int) = r.getJSONArray(k).let { a -> require(a.length() <= max); (0 until a.length()).map { (a.get(it) as String).also { s -> require(s.length <= n) } } }
+        val props = r.getJSONArray("proposals").let { a -> require(a.length() <= 3); (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            require(o.keys().asSequence().toSet() == setOf("principle", "values", "appliesWhen")); require(o.getString("appliesWhen").length <= 240)
+            val kind = PrincipleKind.valueOf(o.getString("principle"))
+            val v = o.getJSONObject("values"); require(v.keys().asSequence().toSet() == kind.params.map { it.name }.toSet())
+            Principle.of(kind, v) ?: error("out of bounds") } }
+        require(props.map { it.kind }.toSet().size == props.size)
+        val pr = r.getJSONArray("principles").let { a -> require(a.length() <= 3); (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            require(o.keys().asSequence().toSet() == setOf("statement", "appliesWhen")); o.getString("statement").take(240) to o.getString("appliesWhen").take(240) } }
+        strs("conditions", 5, 200); strs("benefits", 3, 200); strs("drawbacks", 3, 200); strs("assumptions", 5, 200)
+        val night = props.firstOrNull { it.kind == PrincipleKind.NIGHT_DEMAND }?.let { PlanningHypothesis(it["demandMarginFactor"], it["extraReservePct"]) }
+        ConsultationReply(r.getString("interpretation").also { require(it.length <= 600) }, null, night, pr, strs("missingInformation", 5, 160),
+            strs("measurements", 5, 160), r.getString("confidence").also { require(it in setOf("low", "medium", "high")) }, props)
+    }.getOrNull()
     private val CODEISH = Regex("```|<script|\\b(adb|setprop|curl|wget|sudo|chmod|eval|exec)\\b|https?://", RegexOption.IGNORE_CASE)
     private val STRATEGIES = Strategy.values().map { it.name }.toSet()
 

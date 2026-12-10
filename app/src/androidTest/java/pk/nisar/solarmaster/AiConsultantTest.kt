@@ -27,8 +27,9 @@ class AiConsultantTest {
     private var calls = 0
     private fun respond(r: JSONObject?, status: String = "ok", provider: String = "fake", model: String = "fake-1") { AiConsultant.transport = { calls++; status to r?.let { JSONObject().put("status", status).put("consultation", JSONObject()
         .put("response", it).put("provider", provider).put("model", model).put("costMicroUsd", 1200)) } } }
-    private fun reply(f: Double, x: Double, schema: String = "consult-1") = JSONObject().put("schema", schema).put("interpretation", "Unfamiliar winter night.")
-        .put("missingInformation", JSONArray()).put("proposal", JSONObject().put("strategy", JSONObject.NULL).put("demandMarginFactor", f).put("extraReservePct", x))
+    private fun reply(f: Double, x: Double, schema: String = "consult-2") = JSONObject().put("schema", schema).put("interpretation", "Unfamiliar winter night.")
+        .put("missingInformation", JSONArray()).put("proposals", JSONArray().put(JSONObject().put("principle", "NIGHT_DEMAND")
+            .put("values", JSONObject().put("demandMarginFactor", f).put("extraReservePct", x)).put("appliesWhen", "Winter nights")))
         .put("conditions", JSONArray()).put("benefits", JSONArray()).put("drawbacks", JSONArray()).put("assumptions", JSONArray())
         .put("principles", JSONArray()).put("measurements", JSONArray()).put("confidence", "low")
     private fun consider(now: Long) = AiConsultant.consider(db, pc, plan, "standalone", "b".repeat(32), now, { days }, 9600.0, Policy())
@@ -78,7 +79,7 @@ class AiConsultantTest {
         assertEquals("the previous validated revision is used again", good.revision, KnowledgeRepository.activeHypothesis(db, bat)!!.first.revision)
         respond(reply(1.4, 10.0))
         assertEquals("REJECTED", consider(5_000L))
-        assertEquals("The same proposal was tried before and contradicted.", db.experience().consultations(5).first().validationReason)
+        assertTrue(db.experience().consultations(5).first().validationReason.contains("tried before and contradicted"))
         assertNull("another battery bank never uses it", KnowledgeRepository.activeHypothesis(db, "c".repeat(32)))
     }
 

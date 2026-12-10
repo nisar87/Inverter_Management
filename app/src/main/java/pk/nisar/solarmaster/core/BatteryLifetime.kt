@@ -68,3 +68,22 @@ object BatteryLifetime {
         return BatteryTrendReport(band, if (recent < base * DECLINE) BackupTrend.DECLINING else BackupTrend.STEADY, base, recent, WINDOW, WINDOW)
     }
 }
+
+/**
+ * LAI-FINAL-03: everything measured about one battery bank, gathered from its own epoch only: charge and discharge throughput,
+ * days that reached a full-charge voltage, minutes of high-voltage charging exposure and of low-voltage exposure, its measured
+ * nights, and the maintenance recorded for it. Counts and measured quantities only; no health score.
+ */
+data class BankLedger(val epoch: String, val since: Long, val retired: Long?, val chargeAh: Double, val dischargeAh: Double, val measuredDays: Int,
+                      val fullChargeDays: Int, val highVoltMinutes: Long, val lowVoltMinutes: Long, val nights: Int, val nightsFromFull: Int,
+                      val maintenance: List<String>) {
+    fun json(): JSONObject = JSONObject().put("epoch", epoch).put("since", since).put("retired", retired ?: JSONObject.NULL).put("chargeAh", chargeAh)
+        .put("dischargeAh", dischargeAh).put("measuredDays", measuredDays).put("fullChargeDays", fullChargeDays).put("highVoltMinutes", highVoltMinutes)
+        .put("lowVoltMinutes", lowVoltMinutes).put("nights", nights).put("nightsFromFull", nightsFromFull)
+        .put("maintenance", org.json.JSONArray(maintenance))
+    companion object {
+        /** Volts per 12 V block for a full-charge reference (absorption reached) and for high-voltage exposure, by chemistry family. */
+        fun absorptionPerBlock(chemistry: String) = if (EquipmentRecalibration.family(chemistry) == "lithium") 13.9 else 14.1
+        fun exposurePerBlock(chemistry: String) = if (EquipmentRecalibration.family(chemistry) == "lithium") 14.4 else 14.8
+    }
+}

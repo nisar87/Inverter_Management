@@ -190,6 +190,8 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
         // LAI-11: permanent knowledge, oldest change first; a stale copy refused by the server is simply superseded.
         if (isMaster()) for ((p, mark) in store.knowledge(BATCH)) {
             if (!more()) return partial()
+            // LAI-FINAL-06: authority is checked for every row, not once per batch (the server also refuses a stale generation).
+            if (!isMaster()) break
             when (send("knowledge.row", p, "kn-" + Integer.toHexString((p.getString("table") + "|" + p.getString("key")).hashCode()) + "-" + p.getLong("updatedAt")) { }) {
                 Sent.OK, Sent.REFUSED -> { store.markKnowledgeSent(mark.first, mark.second); pushed++ }
                 Sent.LATER -> { later++; break }

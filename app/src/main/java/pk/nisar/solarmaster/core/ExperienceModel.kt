@@ -34,6 +34,9 @@ object ExperienceModel {
         .put("intent", c.intent.name).put("recovery", c.recovery?.let { JSONObject().put("active", it.active).put("tierA", it.tierA ?: JSONObject.NULL).put("reason", it.reason) } ?: JSONObject.NULL)
         .put("policy", JSONObject().put("reservePct", c.policy.reservePct).put("runwayFloorPct", c.policy.runwayFloorPct))
         .put("demandCorrection", c.demandCorrection)
+        // LAI-FINAL-01: the principles' effect on this plan, so its outcome can be judged against what the plan counted on.
+        .put("adjust", JSONObject().put("harvestFactor", c.adjust.harvestFactor).put("recoveryReservePct", c.adjust.recoveryReservePct)
+            .put("capacityFactor", c.adjust.capacityFactor).put("budgetHeadroomPct", c.adjust.budgetHeadroomPct).put("costToleranceKwh", c.adjust.costToleranceKwh))
 
     /** Normalised and absolute features. Missing evidence stays missing (null), never zero. */
     fun features(c: PlanningContext, month: Int): JSONObject {
@@ -60,6 +63,18 @@ object ExperienceModel {
             .put("chosen", o.strategy == plan.chosen).put("rejectedBecause", JSONArray(o.blockedBy))
     })
 
-    fun outcome(o: PlanOutcomeRecord): JSONObject = PlanOutcomes.encode(o)
+    /**
+     * LAI-FINAL-03: the outcome keeps three judgements apart — how good the PREDICTION was, what the BATTERY measurably did, and
+     * whether an ACTION was effective (never, while switching is simulated: nothing was carried out) — plus the context evidence
+     * that lets the night be understood after raw readings expire ([evidence]: harvest, forecast error, outages, settings).
+     */
+    fun outcome(o: PlanOutcomeRecord, evidence: JSONObject? = null, battery: JSONObject? = null): JSONObject = PlanOutcomes.encode(o).apply {
+        put("prediction", JSONObject().put("demandWithinBand", o.demandWithinBand ?: JSONObject.NULL).put("reserveConservative", o.reserveConservative ?: JSONObject.NULL)
+            .put("actualNightKwh", o.actualNightKwh ?: JSONObject.NULL).put("predictedNightHighKwh", o.plan.predictedNightHighKwh)
+            .put("dawnErrorPct", if (o.actualDawnPct != null && o.plan.predictedDawnLowPct != null) o.actualDawnPct - o.plan.predictedDawnLowPct else JSONObject.NULL))
+        put("battery", battery ?: JSONObject.NULL)
+        put("action", JSONObject().put("executed", o.strategyExecuted).put("effectiveness", if (o.strategyExecuted) (if (o.reserveConservative == true) "MET" else if (o.reserveConservative == false) "NOT_MET" else "UNKNOWN") else "NOT_APPLICABLE_SIMULATED"))
+        if (evidence != null) put("evidence", evidence)
+    }
     fun outcomeStatus(o: PlanOutcomeRecord): String = if (o.reserveComparable) "OBSERVED" else "NOT_COMPARABLE"
 }

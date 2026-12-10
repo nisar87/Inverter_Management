@@ -69,3 +69,46 @@ test('over the device route only the controller consults', async () => {
     assert.equal(provider.calls.length, 1);
   } finally { server.close(); }
 });
+
+// LAI-FINAL-01: consult-2 — principles beyond night demand, still bounded, still never commands.
+const { parseConsultation2, PRINCIPLES, TRIGGERS } = require('../ai-advisor');
+const good2 = (over = {}) => ({ schema: 'consult-2', interpretation: 'Solar has been below forecast on clear days; the array may be soiled.', missingInformation: ['Panel cleaning date'],
+  proposals: [{ principle: 'SOLAR_RELIANCE', values: { harvestFactor: 0.85 }, appliesWhen: 'Until the array output recovers' },
+    { principle: 'CHARGE_RECOVERY', values: { recoveryReservePct: 5 }, appliesWhen: 'After long outages' }],
+  conditions: ['Clear days'], benefits: ['Fewer evenings below plan'], drawbacks: ['More grid in the evening'], assumptions: ['Forecast is unbiased'],
+  principles: [{ statement: 'Count on less solar when measured harvest stays below the forecast.', appliesWhen: 'Repeated shortfall on clear days' }],
+  measurements: ['Daily harvest against forecast'], confidence: 'medium', ...over });
+
+test('consult-2: bounded principles of every kind; out-of-range, unknown, duplicated or command-like proposals are refused', () => {
+  assert.ok(parseConsultation2(JSON.stringify(good2())));
+  for (const [name, b] of Object.entries(PRINCIPLES)) {
+    const values = Object.fromEntries(Object.entries(b).map(([k, [lo, hi]]) => [k, (lo + hi) / 2]));
+    assert.ok(parseConsultation2(JSON.stringify(good2({ proposals: [{ principle: name, values, appliesWhen: 'x' }] }))), name);
+    const above = Object.fromEntries(Object.entries(b).map(([k, [, hi]]) => [k, hi + 0.5]));
+    assert.equal(parseConsultation2(JSON.stringify(good2({ proposals: [{ principle: name, values: above, appliesWhen: 'x' }] }))), null, name + ' above');
+  }
+  assert.equal(parseConsultation2(JSON.stringify(good2({ proposals: [{ principle: 'CHARGE_CURRENT', values: { amps: 40 }, appliesWhen: 'x' }] }))), null);
+  assert.equal(parseConsultation2(JSON.stringify(good2({ proposals: [{ principle: 'USABLE_CAPACITY', values: { capacityFactor: 1.2 }, appliesWhen: 'x' }] }))), null);
+  assert.equal(parseConsultation2(JSON.stringify(good2({ proposals: [{ principle: 'SOLAR_RELIANCE', values: { harvestFactor: 0.9, extra: 1 }, appliesWhen: 'x' }] }))), null);
+  const dup = good2().proposals[0];
+  assert.equal(parseConsultation2(JSON.stringify(good2({ proposals: [dup, dup] }))), null);
+  assert.equal(parseConsultation2(JSON.stringify(good2({ interpretation: 'run sudo reboot' }))), null);
+  assert.equal(parseConsultation2(JSON.stringify(good2({ schema: 'consult-1' }))), null);
+});
+
+test('consult-2 over the advisor: daytime evidence and the phone\'s triggers are accepted; one paid call per evidence', async () => {
+  for (const t of ['REPEATEDLY_INEFFECTIVE', 'BATTERY_BEHAVIOUR', 'ABNORMAL_DEMAND', 'EQUIPMENT_PERFORMANCE', 'IMPROVEMENT_OPPORTUNITY', 'RECOVERY', 'KNOWLEDGE_DRIFT']) assert.ok(TRIGGERS.has(t), t);
+  const provider = new Fake(reply(good2()));
+  const a = new AiAdvisor({ budget: new AiBudget({ file: null, now: () => NOW }), provider, prices, enabled: true });
+  const day = { schema: 'consult-2', trigger: 'EQUIPMENT_PERFORMANCE', evidence: { forecastLowKwh: 14, actualHarvestKwh: 9.5, harvestOverForecast: 0.68, shortfallDays: 5,
+    judgedDays: 7, period: 'midday', hourOfDay: 13, season: 'winter', currentPrinciples: [{ principle: 'NIGHT_DEMAND', values: { demandMarginFactor: 1.1, extraReservePct: 0 } },
+      { principle: 'NIGHT_DEMAND', values: { demandMarginFactor: 3, extraReservePct: 0 } }], deviceId: 'x' } };
+  const clean = sanitizeConsultation(day);
+  assert.equal(clean.schema, 'consult-2'); assert.equal(clean.evidence.deviceId, undefined); assert.equal(clean.evidence.currentPrinciples.length, 1);
+  const r = await a.consult(day);
+  assert.equal(r.status, 'ok'); assert.equal(r.consultation.response.proposals.length, 2);
+  assert.match(provider.calls[0].system, /SOLAR_RELIANCE/);
+  assert.equal((await a.consult(day)).status, 'cached'); assert.equal(provider.calls.length, 1);
+  const wrong = new AiAdvisor({ budget: new AiBudget({ file: null, now: () => NOW }), provider: new Fake(reply(good())), prices, enabled: true });
+  assert.equal((await wrong.consult(day)).status, 'rejected_output', 'a consult-1 reply to a consult-2 request is not kept');
+});

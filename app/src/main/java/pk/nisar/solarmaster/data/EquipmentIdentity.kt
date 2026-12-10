@@ -12,6 +12,8 @@ import pk.nisar.solarmaster.core.EquipmentKind
 object EquipmentIdentity {
     const val INVERTER = "inverter"
     const val BREAKER = "breaker"
+    /** LAI-FINAL-02: the solar array has its own epochs (panels replaced, added or re-oriented), independent of the inverter. */
+    const val ARRAY = "array"
 
     private fun newId() = java.util.UUID.randomUUID().toString().replace("-", "")
     private fun localKey(kind: String) = "equipment_local_$kind"
@@ -51,7 +53,7 @@ object EquipmentIdentity {
      */
     @Synchronized fun reconcileWithBook(activeAssetId: (EquipmentKind) -> String?) {
         if (!Store.ready || !DeviceLinkRepository.mayDecide()) return
-        for ((kind, bookKind) in listOf(INVERTER to EquipmentKind.INVERTER, BREAKER to EquipmentKind.BREAKER)) {
+        for ((kind, bookKind) in listOf(INVERTER to EquipmentKind.INVERTER, BREAKER to EquipmentKind.BREAKER, ARRAY to EquipmentKind.PANELS)) {
             // Every installation has an identity even when the owner never filled in the equipment book.
             ensure(kind)
             val asset = activeAssetId(bookKind) ?: continue

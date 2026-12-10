@@ -40,8 +40,8 @@ fun LearningScreen() {
                 (c.model?.let { " · $it" } ?: "") + (if (c.reason.isNotEmpty()) "\n${c.reason}" else "")) }
         }
         Fold("Knowledge development", if (v.knowledge.isEmpty()) "No planning knowledge beyond the built-in rules yet." else "${v.knowledge.size} revisions.") {
-            v.knowledge.forEach { k -> Line("Revision ${k.revision} (${k.origin.lowercase()}): ${k.status.lowercase().replace('_', ' ')}" +
-                (k.factor?.let { " · plan for ${"%.0f".format((it - 1) * 100)} % more night demand" } ?: "") + (k.extraPct?.takeIf { it > 0 }?.let { " · keep ${"%.0f".format(it)} % more reserve" } ?: "") +
+            v.knowledge.forEach { k -> Line("${k.kind.title}, revision ${k.revision} (${k.origin.lowercase()}): ${k.status.lowercase().replace('_', ' ')}" +
+                (if (k.values.isNotEmpty()) " · ${k.values}" else "") +
                 " · ${k.support} nights supported, ${k.contradict} contradicted" + (k.note?.let { "\n$it" } ?: "")) }
         }
         Fold("Battery banks", v.trend?.let { t -> when (t.trend.name) {
@@ -49,7 +49,8 @@ fun LearningScreen() {
                 "STEADY" -> "Backup at ${t.band} W is steady (${t.baselineNights} + ${t.recentNights} nights compared)."
                 else -> "Not enough comparable nights yet to see a trend." } } ?: "No measured nights yet.") {
             v.banks.forEach { b -> Line("${b.chemistry}${b.nominalKwh?.let { ", ${"%.2f".format(it)} kWh nominal" } ?: ""} · from ${b.since}" +
-                (b.retired?.let { " to $it (history kept)" } ?: " · in use") + (b.share?.let { " · planning uses $it of its energy" } ?: "")) }
+                (b.retired?.let { " to $it (history kept)" } ?: " · in use") + (b.share?.let { " · planning uses $it of its energy" } ?: "") +
+                (b.ledger?.let { "\n$it" } ?: "")) }
         }
         Fold("Forecast accuracy", v.forecast ?: "Not enough finished days to score forecasts yet.") {}
         Fold("Backup and recovery", when { !v.backup.configured -> "Not set up (optional)."; v.backup.problem != null -> v.backup.problem!!
