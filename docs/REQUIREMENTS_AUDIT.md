@@ -1,5 +1,7 @@
 # Step 15: full requirements audit
 
+> **Historical.** Superseded on 10 December 2026 by `docs/TRACEABILITY.md`, the single current status list. Notes below such as "open" or "CI pending" describe earlier commits.
+
 Branch `chatgpt/v2-final-integration`, 10 Dec 2026.
 
 The original audit (`SOLAR_MASTER_AUDIT_REPORT.md`) assessed 70 requirement rows. 47 of them were CI-verified then, and the CI gates still cover them on every run:

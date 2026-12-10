@@ -1,5 +1,7 @@
 # Solar Master v2.0 — implementation and acceptance tracker
 
+> **Historical.** Superseded on 10 December 2026 by `docs/TRACEABILITY.md`, the single current status list. Notes below such as "open" or "CI pending" describe earlier commits.
+
 This is the development checkpoint supplement to Revision 4 (8 December 2026), not a replacement for its detailed requirements. Preserve the existing app and its data. The code and CI at each pinned commit are evidence; a planned feature is not a completed feature. No private bills, device identifiers, local keys, API secrets, precise installation location or raw household telemetry belong in this public repository.
 
 ## Operating constraints
