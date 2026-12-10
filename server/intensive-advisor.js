@@ -40,7 +40,7 @@ class IntensiveAdvisor {
   async consult(req, { current, equipmentEpoch, signal, eventQualified: reqEventQualified = false } = {}) {
     if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
     if (typeof equipmentEpoch !== 'string' || !equipmentEpoch || equipmentEpoch.length > 160) return deny('unknown_equipment');
-    const clean = sanitizeConsultation(req);
+    const clean = sanitizeConsultation(req, true);
     if (!clean || clean.schema !== CONSULT2_VERSION) return deny('invalid_request');
     const key = fingerprint(clean, equipmentEpoch);
     let status;

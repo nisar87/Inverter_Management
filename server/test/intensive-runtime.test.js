@@ -119,6 +119,8 @@ test('owner session, device authority and transition are enforced by the actual 
   assert.equal((await call('/api/ai/intensive/stop',{},owner)).code,200);
   const after=await call('/api/device/ai/status',undefined,viewer);
   assert.equal(after.body.intensive.provider,'openai');
+  assert.equal((await call('/api/device/ai/consult',{...req,providerMode:'intensive',campaignId:before.body.intensive.campaignId},authDevice)).body.status,'campaign_changed');
+  assert.deepEqual(f.calls,[1,0]);
   assert.equal((await call('/api/device/ai/consult',req,authDevice)).code,200);
   assert.deepEqual(f.calls,[1,1]);
   assert.equal((await call('/api/ai/intensive/authorize',f.auth,owner)).code,409);
@@ -149,4 +151,25 @@ test('OpenAI return requires already configured normal provider as well as separ
   assert.throws(()=>rt.authorize({...f.auth,returnOpenAi:true}));
   rt.authorize(f.auth);
   assert.equal(rt.status().normalAllowed,false);
+});
+
+test('campaign discovery uses measured history; normal sanitization never accepts campaign discovery', async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  const campaignId=f.rt.status().campaignId;
+  const discovery={schema:'consult-2',providerMode:'intensive',campaignId,trigger:'CAMPAIGN_DISCOVERY',
+    evidence:{observedLoadMeanW:99999,observedMinutes:30}};
+  const result=await f.rt.consult(discovery,f.context);
+  assert.equal(result.status,'ok');
+  assert.equal(result.consultation.evidence.observedLoadMeanW,700);
+  assert.equal(result.consultation.evidence.observedMinutes,1);
+  assert.equal(result.consultation.evidence.observedPvMeanW,0);
+  assert.equal(result.consultation.evidence.observedBatteryMinV,24.8);
+  assert.equal((await f.ai.advisor.consult(discovery)).status,'invalid_request');
+  assert.deepEqual(f.calls,[1,0]);
+});
+test('provider mode and campaign identity prevent stale requests spending the wrong allowance',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  assert.equal((await f.rt.consult({...req,providerMode:'normal'},f.context)).status,'campaign_changed');
+  assert.equal((await f.rt.consult({...req,providerMode:'intensive',campaignId:'old-campaign'},f.context)).status,'campaign_changed');
+  assert.deepEqual(f.calls,[0,0]);
 });

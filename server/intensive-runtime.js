@@ -61,6 +61,26 @@ function equipmentTag(shared) {
   return digest({epochs,battery:[...new Set(battery)].sort()});
 }
 
+/** Compact measured summaries. Do not extrapolate energy over missing minutes.
+ * Only current-generation rows under the current equipment identity; no IDs or raw history leave the server. */
+function observationSummary({history,shared,id,generation,now}) {
+  const minute=Math.floor(now/60000);
+  const from=Math.max(minute-29, Math.ceil(Math.max(0,...['inverter','array','breaker'].map(k=>shared.equipment.get(k)?.atMs??0))/60000));
+  const values=[];
+  for(let i=history.rows.length-1;i>=Math.max(0,history.rows.length-240);i--){
+    const r=history.rows[i],s=r.sample;
+    if(r.by!==id||r.generation!==generation||s.minute<from||s.minute>minute)continue;
+    if(number(s.pvW)&&s.pvW>=0&&number(s.loadW)&&s.loadW>=0&&number(s.battV)&&s.battV>0)values.push(s);
+  }
+  if(!values.length)return null;
+  const round=(n,step)=>Math.round(n/step)*step;
+  return {observedMinutes:values.length,
+    observedLoadMeanW:round(values.reduce((n,v)=>n+v.loadW,0)/values.length,25),
+    observedPvMeanW:round(values.reduce((n,v)=>n+v.pvW,0)/values.length,25),
+    observedBatteryMinV:Math.max(0.001,round(Math.min(...values.map(v=>v.battV)),0.1)),
+    observedBatteryMaxV:Math.max(0.001,round(Math.max(...values.map(v=>v.battV)),0.1))};
+}
+
 class IntensiveRuntime {
   constructor({campaign,pricing,provider,binding,liveEnabled,history,openAiConfigured,now=Date.now}) {
     Object.assign(this,{campaign,pricing,binding,liveEnabled,history,historyStream:history.streamId,openAiConfigured,now});
@@ -100,6 +120,10 @@ class IntensiveRuntime {
   }
   async consult(body, context) {
     if(!this.configurationValid())return {status:'reconciliation_required'};
+    const s=this.status();
+    if(body?.providerMode==='normal' || (body?.providerMode==='intensive' && body.campaignId!==s.campaignId))
+      return {status:'campaign_changed'};
+    if(body?.trigger==='CAMPAIGN_DISCOVERY' && body?.providerMode!=='intensive')return {status:'invalid_request'};
     const {authority,shared,history,id,generation,credential}=context;
     if(history?.streamId!==this.historyStream)return {status:'reconciliation_required'};
     const authTag=authority?.advisoryAuthorityTag(id,generation), epoch=equipmentTag(shared);
@@ -111,8 +135,12 @@ class IntensiveRuntime {
     const current=()=>this.configurationValid() && authority.authenticate(credential)===id &&
       authority.advisoryAuthorityTag(id,generation)===authTag && equipmentTag(shared)===epoch &&
       history.streamId===this.historyStream && !history.reason();
+    // Derive the observed fields here, independently of the requesting phone's evidence.
+    const measured=observationSummary({...context,now:this.now()});
+    if(!measured)return {status:'no_qualified_observation'};
+    const evidence={...body?.evidence,...measured};
     // Event-rate privilege is intentionally not granted from phone-supplied trigger or flags.
-    return this.advisor.consult(body,{current,equipmentEpoch:epoch});
+    return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch});
   }
   close(){this.campaign.close();}
 }

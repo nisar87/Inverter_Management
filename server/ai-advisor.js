@@ -294,10 +294,18 @@ const CONSULT2_SCHEMA = { type: 'object', additionalProperties: false,
       properties: { statement: short(240), appliesWhen: short(240) } } },
     measurements: { type: 'array', maxItems: 5, items: short(160) }, confidence: { type: 'string', enum: ['low', 'medium', 'high'] } } };
 
-function sanitizeConsultation(req) {
-  if (!req || typeof req !== 'object' || !TRIGGERS.has(req.trigger) || !req.evidence || typeof req.evidence !== 'object') return null;
+function sanitizeConsultation(req, intensive = false) {
+  if (!req || typeof req !== 'object' || !(TRIGGERS.has(req.trigger) || (intensive && req.trigger === 'CAMPAIGN_DISCOVERY')) || !req.evidence || typeof req.evidence !== 'object') return null;
   const e = {};
   for (const [k, r] of Object.entries(CONSULT_RANGES)) { const v = req.evidence[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= r[0] && v <= r[1]) e[k] = Math.round(v * 1000) / 1000; }
+  if (intensive) {
+    const bounds = { observedMinutes:[1,30], observedLoadMeanW:[0,150000], observedPvMeanW:[0,150000],
+      observedBatteryMinV:[0.000001,500], observedBatteryMaxV:[0.000001,500] };
+    for (const [k,r] of Object.entries(bounds)) {
+      const v=req.evidence[k];
+      if(typeof v==='number' && Number.isFinite(v) && v>=r[0] && v<=r[1]) e[k]=Math.round(v*1000)/1000;
+    }
+  }
   if (typeof req.evidence.season === 'string' && ['winter', 'spring', 'summer', 'monsoon', 'autumn'].includes(req.evidence.season)) e.season = req.evidence.season;
   if (typeof req.evidence.familiarity === 'string' && ['FAMILIAR', 'PARTIAL', 'UNFAMILIAR'].includes(req.evidence.familiarity)) e.familiarity = req.evidence.familiarity;
   const alts = Array.isArray(req.evidence.alternatives) ? req.evidence.alternatives.slice(0, 3).filter((a) => a && STRATEGIES.includes(a.strategy) && typeof a.feasible === 'boolean')

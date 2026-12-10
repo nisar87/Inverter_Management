@@ -118,7 +118,11 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           let body; try { body = JSON.parse(await readBody(req, 16 * 1024)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
           if (me !== authority.controllerId) return send(res, 403, { status: 'not_controller' });
-          const r = intensive && !normalAiAllowed() ? await intensive.consult(body,intensiveContext(me,credential)) :
+          // Delayed campaign requests must not be interpreted as normal-provider spending permission.
+          const normal=normalAiAllowed();
+          if(body?.providerMode==='intensive' && (!intensive || normal))return send(res,409,{status:'campaign_changed'});
+          if(body?.providerMode==='normal' && !normal)return send(res,409,{status:'campaign_changed'});
+          const r = intensive && !normal ? await intensive.consult(body,intensiveContext(me,credential)) :
             ai ? await ai.advisor.consult(body) : {status:'disabled'};
           return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' ? 400 : 409, r);
         }
