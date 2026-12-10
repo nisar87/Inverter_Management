@@ -135,7 +135,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | No duplicate consultations or learning records | CI VERIFIED | server de-duplication; natural-key upsert |
 | No foreign installation data; no authority from backup | CI VERIFIED | installation scope; restore exclusions |
 | Drive not a lock; coordination independent of the archive | IMPLEMENTED | archive code has no role in authority |
-| Answered consultation updates replicated | CI VERIFIED (pending run) | a consultation's time is its answer time when answered; `permanentKnowledgeReplicates…` extended |
+| Answered consultation updates replicated | CI VERIFIED | a consultation's time is its answer time when answered; `permanentKnowledgeReplicates…` extended |
 
 ## LAI-12 Learning quality
 

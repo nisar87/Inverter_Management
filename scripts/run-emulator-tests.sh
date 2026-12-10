@@ -63,7 +63,9 @@ adb shell dumpsys window 2>/dev/null | grep -m1 -E "mCurrentFocus" | sed 's/^ */
 for i in $(seq 1 10); do adb shell input swipe 540 1900 540 500 300; sleep 1; adb shell input swipe 540 500 540 1900 300; sleep 1; done
 adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile|Slow UI thread|Slow issue draw" | sed 's/^ */PROFILE_FRAMES /'
 adb exec-out screencap -p > product-review/final-profile-screen.png 2>/dev/null || true
-adb logcat -d -b crash 2>/dev/null | tail -40 | sed 's/^/PROFILE_CRASH /'
+# Which processes crashed during the run (any process on the emulator), and whether one of them was this app.
+adb logcat -d -b crash 2>/dev/null | grep -E "Cmdline:|>>> |FATAL EXCEPTION|Process: " | tail -20 | sed 's/^/PROFILE_CRASH /'
+echo "PROFILE_APP_CRASHES $(adb logcat -d -b crash 2>/dev/null | grep -cE "(Cmdline: |Process: |>>> )$PKG")"
 adb logcat -d 2>/dev/null | grep -E "AndroidRuntime|ActivityTaskManager.*solarmaster" | tail -20 | sed 's/^/PROFILE_LOG /'
 adb shell dumpsys meminfo $PKG | grep -E "TOTAL PSS|TOTAL RSS|Java Heap|Native Heap|TOTAL:" | sed 's/^ */PROFILE_MEMORY /'
 adb shell top -b -n 1 -o PID,%CPU,RES,NAME 2>/dev/null | grep "$PKG" | sed 's/^ */PROFILE_CPU /'
