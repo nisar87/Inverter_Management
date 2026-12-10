@@ -50,4 +50,4 @@ This document covers the other 23 rows and their status today. Gap and finding n
 3. Optional paid AI (I01/I02). It stays off until the owner configures and approves it.
 4. Real-device lifecycle, visual and performance acceptance (S02, U03).
 5. A credential custody change (AUD-01 / HTTPS amendment 9).
-6. A signed release. CI has no release signing key, so a release needs the owner's key and approval.
+6. Publishing a release. The CI APK is signed with the owner's key from the repository secrets, but a GitHub release is created only from `main`, and merging needs the owner's approval.
