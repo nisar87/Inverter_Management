@@ -26,7 +26,8 @@ object ExperienceRepository {
             policyVersion = ExperienceModel.POLICY_VERSION, situation = ExperienceModel.situation(ctx).toString(), features = ExperienceModel.features(ctx, month).toString(),
             strategies = ExperienceModel.strategies(plan).toString(), chosen = plan.chosen?.name, confidence = ExperienceModel.confidence(plan).name,
             consultationKey = null, knowledgeUsed = JSONObject().put("familiarity", ExperienceRecall.assessment?.familiarity?.name ?: "UNASSESSED")
-                .put("cases", org.json.JSONArray(ExperienceRecall.assessment?.knowledgeUsed.orEmpty())).put("reasons", org.json.JSONArray(ExperienceRecall.assessment?.reasons.orEmpty())).toString(), decisionStatus = DecisionStatus.SIMULATED.name, authority = b.authority,
+                .put("cases", org.json.JSONArray(ExperienceRecall.assessment?.knowledgeUsed.orEmpty())).put("reasons", org.json.JSONArray(ExperienceRecall.assessment?.reasons.orEmpty()))
+                .put("hypothesisRevision", ExperienceRecall.hypothesis?.first ?: JSONObject.NULL).toString(), decisionStatus = DecisionStatus.SIMULATED.name, authority = b.authority,
             outcome = null, outcomeStatus = "PENDING", objectiveMet = null, permanent = true, createdAt = now, updatedAt = now)
         db.experience().insertEpisode(e)
         return db.experience().episode(e.episodeKey)!!
@@ -38,6 +39,9 @@ object ExperienceRepository {
             else e.copy(outcome = ExperienceModel.outcome(o).toString(), outcomeStatus = ExperienceModel.outcomeStatus(o),
                 objectiveMet = if (o.strategyExecuted) o.reserveConservative else null, updatedAt = now)
         db.experience().updateEpisode(updated)
+        // LAI-12: a night that used a planning hypothesis supports or contradicts it by whether demand stayed inside the planned band.
+        val rev = runCatching { JSONObject(e.knowledgeUsed).let { if (it.isNull("hypothesisRevision")) null else it.getInt("hypothesisRevision") } }.getOrNull()
+        if (rev != null && o?.demandWithinBand != null) KnowledgeRepository.recordOutcome(db, rev, o.demandWithinBand, now)
     }
 }
 

@@ -56,8 +56,15 @@ object PlanOutcomeRepository {
                 ExperienceRepository.complete(db, e, PlanOutcomes.evaluate(rec, current, PlanOutcomes.gridDuring(breaker, rec.nightFrom, rec.nightTo), actualKwh, reserveLowPct), now)
             }
             // One prediction per night, made within the hour before the night begins.
-            if (plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute)
+            if (plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute) {
                 ExperienceRepository.recordNightPlan(db, ctx, plan, night.fromMinute, night.toMinute, current, now)
+                // LAI-03: when the situation calls for it, ask for outside help (controller with AI turned on only; once per trigger per day).
+                if (DeviceLinkRepository.member) runCatching {
+                    val profile = SystemProfile.current()
+                    AiConsultant.consider(db, ctx, plan, current.installation, EquipmentProfiles.batteryEpoch(), now,
+                        { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(reservePct = profile.reservePct))
+                }
+            }
         }
     }
 }

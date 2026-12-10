@@ -7,7 +7,7 @@ import java.time.LocalDate
  * rolling three years; summaries, episodes, knowledge, consultations, equipment, maintenance, bills, the meter ledger and
  * significant decisions are permanent (no routine deletion). Pure: it decides what MAY be pruned and why not.
  */
-object Retention {
+object DataRetention {
     const val RAW_DAYS = 3L * 365 + 1
 
     enum class Hold { NONE, SUMMARIES_MISSING, ARCHIVE_NOT_VERIFIED, OPEN_EPISODES, NOTHING_OLD }

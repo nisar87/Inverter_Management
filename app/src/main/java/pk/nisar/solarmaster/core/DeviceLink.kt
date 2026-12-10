@@ -197,6 +197,10 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     }
 
     /** FINAL-07: the optional AI. Read-only; never a path to equipment or settings. */
+    /** LAI-03: the controller's structured consultation; never retried automatically (it may cost money). */
+    fun aiConsult(body: JSONObject): LinkResult<Pair<String, JSONObject?>> =
+        call("POST", "/api/device/ai/consult", body, parseAlways = true) { it.optString("status") to it }
+
     /** Any member: the question only; the server answers from the controller's shared snapshot. */
     fun aiQuestion(question: String): LinkResult<Pair<String, AiText?>> =
         call("POST", "/api/device/ai/question", JSONObject().put("question", question), parseAlways = true) { it.optString("status") to AiCodec.answer(it) }

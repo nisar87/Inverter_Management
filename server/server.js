@@ -100,6 +100,14 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         if (req.method === 'GET' && req.url === '/api/device/ai/status')
           return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended });
         if (req.method === 'GET' && req.url === '/api/device/ai/reports') return send(res, 200, { reports: ai.budget.listReports() });
+        if (req.method === 'POST' && req.url === '/api/device/ai/consult') {
+          // LAI-03: only the controller consults; another phone reads the shared result. One answer per evidence for all phones.
+          let body; try { body = JSON.parse(await readBody(req, 16 * 1024)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+          if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          if (me !== authority.controllerId) return send(res, 403, { status: 'not_controller' });
+          const r = await ai.advisor.consult(body);
+          return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' ? 400 : 409, r);
+        }
         if (req.method === 'POST' && (req.url === '/api/device/ai/report' || req.url === '/api/device/ai/question')) {
           let body; try { body = JSON.parse(await readBody(req, 16 * 1024)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
@@ -347,7 +355,7 @@ if (require.main === module) {
       if (!validCap(cap)) { console.error('AI_CAP_MICRO_USD must be a whole number from 0 to 100000000.'); process.exit(1); }
     }
     const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: cap });
-    ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
+    ai = { budget, advisor: Object.assign(new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }), { providerName: 'openai', modelName: e.AI_MODEL }) };
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy , accountOf: (m) => (typeof billing !== 'undefined' && billing ? billing.accountOf(m) : null) });

@@ -9,7 +9,7 @@ import pk.nisar.solarmaster.data.db.*
  * verifiably stored it, and no open episode still depends on it. Permanent tables are never touched here.
  */
 object RetentionRepository {
-    data class Report(val hold: Retention.Hold, val summarised: Int, val telemetry: Int, val breaker: Int, val load: Int, val decisions: Int)
+    data class Report(val hold: DataRetention.Hold, val summarised: Int, val telemetry: Int, val breaker: Int, val load: Int, val decisions: Int)
     @Volatile internal var database: () -> HistoryDatabase? = { History.meterDatabase() }
     /** Set by the archive (LAI-08): the last date whose raw data is verifiably stored in the archive; null when not configured. */
     @Volatile var archive: () -> Pair<Boolean, java.time.LocalDate?> = { false to null }
@@ -31,26 +31,26 @@ object RetentionRepository {
         fun minute(d: java.time.LocalDate) = d.atStartOfDay(zone).toEpochSecond() / 60
         val oldest = r.firstMinute()?.let { java.time.Instant.ofEpochSecond(it * 60).atZone(zone).toLocalDate() }
         val (configured, through) = archive()
-        var plan = Retention.plan(today, oldest, { r.summary(it.toString()) != null }, configured, through, 0)
+        var plan = DataRetention.plan(today, oldest, { r.summary(it.toString()) != null }, configured, through, 0)
         var made = 0
-        if (plan.hold == Retention.Hold.SUMMARIES_MISSING) {
+        if (plan.hold == DataRetention.Hold.SUMMARIES_MISSING) {
             for (d in plan.summariseDates.take(400)) {
                 val rows = History.trusted(db, minute(d), minute(d.plusDays(1)))
-                val s = Retention.summarise(rows.map { Retention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc) })
+                val s = DataRetention.summarise(rows.map { DataRetention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc) })
                 r.insertSummary(DailySummary(d.toString(), rows.size, s["pvKwh"], s["loadKwh"], s["chargeAh"], s["dischargeAh"], s["battMinV"], s["battMaxV"],
                     s["socMin"], s["socMax"], rows.map { it.sourceKey }.distinct().joinToString(",").take(400), now)); made++
             }
-            plan = Retention.plan(today, oldest, { r.summary(it.toString()) != null }, configured, through, 0)
+            plan = DataRetention.plan(today, oldest, { r.summary(it.toString()) != null }, configured, through, 0)
         }
         val cutoffMs = plan.cutoffDate.atStartOfDay(zone).toInstant().toEpochMilli()
         val open = r.openEpisodesBefore(cutoffMs)
-        if (plan.hold == Retention.Hold.NONE && open > 0) plan = plan.copy(hold = Retention.Hold.OPEN_EPISODES)
-        if (plan.hold != Retention.Hold.NONE) return Report(plan.hold, made, 0, 0, 0, 0)
+        if (plan.hold == DataRetention.Hold.NONE && open > 0) plan = plan.copy(hold = DataRetention.Hold.OPEN_EPISODES)
+        if (plan.hold != DataRetention.Hold.NONE) return Report(plan.hold, made, 0, 0, 0, 0)
         var t = 0; var b = 0; var l = 0; var dcs = 0
         db.runInTransaction(Runnable {
             t = r.pruneTelemetry(cutoffMs / 60_000); b = r.pruneBreaker(cutoffMs / 1000); l = r.pruneLoad(cutoffMs); dcs = r.pruneRoutineDecisions(cutoffMs)
         })
-        return Report(Retention.Hold.NONE, made, t, b, l, dcs)
+        return Report(DataRetention.Hold.NONE, made, t, b, l, dcs)
     }
 
     /**
@@ -66,7 +66,7 @@ object RetentionRepository {
         while (d.isBefore(before)) {
             if (r.summary(d.toString()) == null) {
                 val rows = History.trusted(db, minute(d), minute(d.plusDays(1)))
-                val s = Retention.summarise(rows.map { Retention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc) })
+                val s = DataRetention.summarise(rows.map { DataRetention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc) })
                 r.insertSummary(DailySummary(d.toString(), rows.size, s["pvKwh"], s["loadKwh"], s["chargeAh"], s["dischargeAh"], s["battMinV"], s["battMaxV"],
                     s["socMin"], s["socMax"], rows.map { it.sourceKey }.distinct().joinToString(",").take(400), now))
             }

@@ -40,9 +40,15 @@ object PlanReplayRepository {
 
     fun analyze(now: Long = System.currentTimeMillis(), days: Int = 60): PlanReplayReport? {
         if (!ProductAnalysis.allowed() || days !in 8..365) return null
-        val db = History.meterDatabase() ?: return null
         val profile = SystemProfile.current()
         val bank = profile.bankWh.takeIf { it > 0 } ?: return null
+        val list = days(now, days) ?: return null
+        return PlanReplay.run(list, bank, Policy(reservePct = profile.reservePct)).takeIf { ProductAnalysis.allowed() }
+    }
+
+    /** The replayable days (each built only from that day's and night's own measurements). Off the main thread. */
+    fun days(now: Long, days: Int): List<ReplayDay>? {
+        val db = History.meterDatabase() ?: return null
         val zone = MeterAccounting.zone
         val through = MeterAccounting.date(now).minusDays(2)          // the last night must have ended and its next day too
         val list = (0 until days).map { through.minusDays((days - 1 - it).toLong()) }.map { date ->
@@ -56,6 +62,6 @@ object PlanReplayRepository {
             val night = if (nightRows.count { it.loadW != null } >= span * 0.9) nightRows.sumOf { it.loadW ?: 0.0 } / 60_000.0 else null
             ReplayDay(date, night, harvest, dusk?.takeIf { it in 0.0..100.0 })
         }
-        return PlanReplay.run(list, bank, Policy(reservePct = profile.reservePct)).takeIf { ProductAnalysis.allowed() }
+        return list
     }
 }

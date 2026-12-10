@@ -7,7 +7,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import pk.nisar.solarmaster.core.MeterAccounting
-import pk.nisar.solarmaster.core.Retention
+import pk.nisar.solarmaster.core.DataRetention
 import pk.nisar.solarmaster.data.RetentionRepository
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.db.*
@@ -18,7 +18,7 @@ class RetentionDeviceTest {
     private lateinit var db: HistoryDatabase
     private val now = System.currentTimeMillis()
     private val zone = MeterAccounting.zone
-    private val old = MeterAccounting.date(now).minusDays(Retention.RAW_DAYS + 2)
+    private val old = MeterAccounting.date(now).minusDays(DataRetention.RAW_DAYS + 2)
     private fun minute(d: java.time.LocalDate) = d.atStartOfDay(zone).toEpochSecond() / 60
 
     @Before fun setUp() {
@@ -41,12 +41,12 @@ class RetentionDeviceTest {
 
     @Test fun theThreeYearBoundaryPrunesRawDataButNeverPermanentKnowledge() {
         RetentionRepository.archive = { true to null }
-        assertEquals("an unverified archive holds everything", Retention.Hold.ARCHIVE_NOT_VERIFIED, RetentionRepository.run(now)!!.hold)
+        assertEquals("an unverified archive holds everything", DataRetention.Hold.ARCHIVE_NOT_VERIFIED, RetentionRepository.run(now)!!.hold)
         assertEquals(1450, db.telemetry().count())
         assertNotNull("the summary is made before anything is pruned", db.retention().summary(old.toString()))
         RetentionRepository.archive = { true to MeterAccounting.date(now) }
         val r = RetentionRepository.run(now)!!
-        assertEquals(Retention.Hold.NONE, r.hold); assertEquals(1440, r.telemetry); assertEquals(1, r.decisions)
+        assertEquals(DataRetention.Hold.NONE, r.hold); assertEquals(1440, r.telemetry); assertEquals(1, r.decisions)
         assertEquals("recent minutes stay", 10, db.telemetry().count())
         assertEquals(0.9 * 24, db.retention().summary(old.toString())!!.pvKwh!!, 1e-6)
         assertEquals("significant decisions stay", 2, db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM decision").use { it.moveToFirst(); it.getInt(0) })

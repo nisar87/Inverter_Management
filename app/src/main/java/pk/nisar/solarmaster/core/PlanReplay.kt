@@ -44,7 +44,7 @@ object PlanReplay {
      * The context for the night that starts at dusk of [days][index]. Uses only entries strictly before [index] for demand and
      * harvest (the harvest of the night's own day is known by dusk, but tomorrow's is not), and the dusk reserve of [index] itself.
      */
-    fun contextFor(days: List<ReplayDay>, index: Int, bankWh: Double, policy: Policy, nightHours: Double = 12.0): PlanningContext? {
+    fun contextFor(days: List<ReplayDay>, index: Int, bankWh: Double, policy: Policy, nightHours: Double = 12.0, demandCorrection: Double = 1.0): PlanningContext? {
         val d = days[index]
         val past = days.subList(0, index).takeLast(WINDOW_DAYS)
         val nights = past.mapNotNull { it.nightKwh }
@@ -55,14 +55,14 @@ object PlanReplay {
             if (qualified) percentile(nights, 0.2) else null, if (qualified) percentile(nights, 0.5) else null, if (qualified) percentile(nights, 0.9) else null, nightHours,
             harvests.takeIf { it.size >= MIN_HISTORY_NIGHTS }?.let { percentile(it, 0.2) }, harvests.takeIf { it.size >= MIN_HISTORY_NIGHTS }?.let { percentile(it, 0.5) },
             0.0, (reserve - REPORTED_UNCERTAINTY_PCT).coerceAtLeast(0.0), REPORTED_UNCERTAINTY_PCT, bankWh,
-            listOf(null, null), null, null, PumpEvidence.CLEAR, null, Intent.AUTO, null, policy)
+            listOf(null, null), null, null, PumpEvidence.CLEAR, null, Intent.AUTO, null, policy, demandCorrection)
     }
 
-    fun run(days: List<ReplayDay>, bankWh: Double, policy: Policy = Policy()): PlanReplayReport {
+    fun run(days: List<ReplayDay>, bankWh: Double, policy: Policy = Policy(), demandCorrection: Double = 1.0): PlanReplayReport {
         val sorted = days.sortedBy { it.date }.distinctBy { it.date }
         val out = ArrayList<ReplayNight>(); var skipped = 0
         for (i in sorted.indices) {
-            val ctx = contextFor(sorted, i, bankWh, policy) ?: run { skipped++; null } ?: continue
+            val ctx = contextFor(sorted, i, bankWh, policy, demandCorrection = demandCorrection) ?: run { skipped++; null } ?: continue
             val plan = IntelligenceEngine.plan(ctx)
             val actual = sorted[i].nightKwh
             val dawn = actual?.let { ctx.reserveLowPct!! - it * 1000.0 / bankWh * 100.0 }
