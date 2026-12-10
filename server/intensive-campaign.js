@@ -3,7 +3,9 @@
 // Reuses the existing fsynced AiBudget journal, lock, entry accounting and cache.
 // Not connected to production yet. Only trusted server code may authorize, qualify observations or reserve.
 const { AiBudget, validCap, monthOf } = require('./ai-budget');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash } = require('crypto');
+const fs = require('fs');
+const { writeAtomic } = require('./vault');
 const DAY = 86400000, SLOT = 30 * 60000, FRESH = 120000, DURATION = 25 * DAY;
 const PHASES = ['household_discovery', 'battery_and_charging', 'energy_and_finance', 'advanced_decisions', 'knowledge_consolidation'];
 const KINDS = new Set(['routine', 'event', 'daily']);
@@ -14,16 +16,36 @@ const installationId = s => typeof s === 'string' && s.length > 0 && s.length <=
 const campaignId = s => typeof s === 'string' && /^[0-9a-f-]{36}$/.test(s);
 const keyOK = s => typeof s === 'string' && /^[a-zA-Z0-9:_-]{1,64}$/.test(s);
 const token = n => integer(n) && n <= 10000000;
+const hashOK = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const MAX_JOURNAL_BYTES = 32 * 1024 * 1024;
+function journalDigest(file) {
+  const s=fs.lstatSync(file);
+  if(!s.isFile() || s.size>MAX_JOURNAL_BYTES || (process.platform!=='win32' && (s.mode&0o077)!==0)) throw Error('unsafe campaign journal');
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+function witnessMatches(file, guardFile) {
+  try {
+    const exists=fs.existsSync(file), witness=fs.existsSync(guardFile);
+    if(!exists && !witness)return true; // initial setup only; owner must confirm this really is the first campaign
+    if(!exists || !witness)return false;
+    const s=fs.lstatSync(guardFile);
+    if(!s.isFile() || s.size>200 || (process.platform!=='win32' && (s.mode&0o077)!==0))return false;
+    const expected=fs.readFileSync(guardFile,'utf8').trim();
+    return hashOK(expected) && journalDigest(file)===expected;
+  } catch (_) { return false; }
+}
 const usageOK = u => u && typeof u === 'object' && !Array.isArray(u) &&
   Object.keys(u).sort().join() === 'cacheCreationInputTokens,cacheReadInputTokens,inputTokens,outputTokens' &&
   Object.values(u).every(token);
 
 class IntensiveCampaign extends AiBudget {
-  constructor({ file, installation, now = Date.now }) {
+  constructor({ file, installation, now = Date.now, guardFile = null }) {
     if (typeof file !== 'string' || !file || !installationId(installation)) throw new Error('Campaign requires a durable file and installation identity');
     // Base constructor replays via the overrides; their state is initialized by authorization, not overwritten here.
     super({ file, now });
     this.installation = installation;
+    this.guardFile = guardFile;
+    if (guardFile && (guardFile === file || !witnessMatches(file,guardFile))) this.corrupt = 'financial witness mismatch';
     this.liveQualifiedAt = null; // journal replay is evidence history, never proof of current live observation
     if (this.authorization && this.authorization.installation !== installation) this.corrupt = 'installation mismatch';
     // In-memory open reservations become unknown in AiBudget._load. Make that transition durable before accepting any
@@ -45,9 +67,19 @@ class IntensiveCampaign extends AiBudget {
     return total;
   }
   _healthy() { const n = this.now(); return !!this.lock && !this.corrupt && !this.fault && timestamp(n) && n >= (this.lastAt ?? 0); }
+  checkIntegrity() {
+    if (this.guardFile && !witnessMatches(this.file,this.guardFile)) this.fault = true;
+    return this._healthy();
+  }
   _append(e) {
-    if (!this._healthy()) throw new Error('Campaign ledger unavailable');
+    if (!this.checkIntegrity()) throw new Error('Campaign ledger unavailable');
     super._append(e);
+    // Journal is durable first, then its independent local witness. A crash in between
+    // fails closed on the next startup rather than refunding or replaying a paid request.
+    if (this.guardFile) {
+      try { writeAtomic(this.guardFile,journalDigest(this.file)+'\n'); }
+      catch (_) { this.fault = true; throw new Error('Campaign financial witness unavailable'); }
+    }
   }
   // Inherited mutable monthly settings are intentionally unavailable on the campaign.
   setCap() { throw new Error('Campaign allowance is immutable'); }
@@ -62,7 +94,8 @@ class IntensiveCampaign extends AiBudget {
             !validCap(e.allowanceMicroUsd) || e.allowanceMicroUsd <= 0 ||
             !validCap(e.marginMicroUsd) || e.marginMicroUsd >= e.allowanceMicroUsd ||
             !timestamp(e.creditExpiresAt) || e.creditExpiresAt <= e.at ||
-            e.firstCampaignConfirmed !== true || e.eligibleCreditConfirmed !== true)
+            e.firstCampaignConfirmed !== true || e.eligibleCreditConfirmed !== true ||
+            (e.binding !== undefined && (!hashOK(e.binding) || e.creditOnlyConfirmed !== true || typeof e.returnOpenAi !== 'boolean')))
           return 'invalid campaign authorization';
         return null;
       case 'start':
@@ -105,7 +138,8 @@ class IntensiveCampaign extends AiBudget {
   _apply(e) {
     if (e.t === 'authorize') {
       this.authorization = { installation: e.installation, campaignId: e.campaignId, allowanceMicroUsd: e.allowanceMicroUsd,
-        marginMicroUsd: e.marginMicroUsd, creditExpiresAt: e.creditExpiresAt, authorizedAt: e.at };
+        marginMicroUsd: e.marginMicroUsd, creditExpiresAt: e.creditExpiresAt, authorizedAt: e.at,
+        binding: e.binding ?? null, returnOpenAi: e.returnOpenAi === true };
       this.slots = new Set(); this.dailyAttempts = new Set();
     } else if (e.t === 'start') {
       this.startedAt = e.at; this.lastQualifiedAt = e.observedAt; this.slots.add(0);
@@ -139,11 +173,13 @@ class IntensiveCampaign extends AiBudget {
   /** Only an authenticated owner/admin action may call this, never startup or a phone request. Missing financial
    * state is indistinguishable from a new installation here: a human must confirm this really is its first campaign.
    * If previously started, restore its original journal (no empty-ledger restart). */
-  authorize({ ownerAuthorized, firstCampaignConfirmed, eligibleCreditConfirmed, allowanceMicroUsd, marginMicroUsd, creditExpiresAt }) {
+  authorize({ ownerAuthorized, firstCampaignConfirmed, eligibleCreditConfirmed, allowanceMicroUsd, marginMicroUsd, creditExpiresAt,
+    binding, creditOnlyConfirmed, returnOpenAi }) {
     if (ownerAuthorized !== true || firstCampaignConfirmed !== true || eligibleCreditConfirmed !== true)
       throw new Error('Explicit owner and eligible credit confirmation required');
     this._append({ t: 'authorize', at: this.now(), installation: this.installation, campaignId: randomUUID(),
-      allowanceMicroUsd, marginMicroUsd, creditExpiresAt, firstCampaignConfirmed, eligibleCreditConfirmed });
+      allowanceMicroUsd, marginMicroUsd, creditExpiresAt, firstCampaignConfirmed, eligibleCreditConfirmed,
+      ...(binding === undefined ? {} : { binding, creditOnlyConfirmed, returnOpenAi }) });
     return this.status();
   }
 

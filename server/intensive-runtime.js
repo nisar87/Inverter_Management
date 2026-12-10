@@ -1,0 +1,149 @@
+'use strict';
+// Production coordination boundary. Only the owner session can authorize spending.
+// A restored credential does not activate a campaign. Missing/changed financial state blocks
+// all automatic paid consultations until independently reconciled. No provider fallback on a request.
+const fs = require('fs');
+const path = require('path');
+const { createHash } = require('crypto');
+const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
+const { IntensiveAdvisor } = require('./intensive-advisor');
+const { createClaudeProvider } = require('./ai-claude');
+const { createClaudePricing } = require('./ai-claude-pricing');
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const number = v => typeof v === 'number' && Number.isFinite(v);
+const recent = (v, now) => Number.isSafeInteger(v) && v > 0 && v <= now && now-v <= FRESH;
+const stoppedUnsafely = new Set(['usage_unreconciled','usage_exceeded_reservation']);
+const fields = ['ownerAuthorized','firstCampaignConfirmed','eligibleCreditConfirmed','creditOnlyConfirmed','confirmedStandardPricing',
+  'allowanceMicroUsd','marginMicroUsd','creditExpiresAt','model','inputUsdPerMTok','outputUsdPerMTok','returnOpenAi'];
+
+/** Existing authenticated vendor snapshot AND existing durable minute history must corroborate
+ * measured fields. Compatibility/display zeros, stale or future observations, old generations,
+ * history backfill, partial snapshots and demo (the app does not link in Demo mode) do not qualify.
+ * This trusts an enrolled healthy controller, as does the existing evidence architecture; it
+ * is not cryptographic attestation by the inverter/vendor. No extra vendor requests are made. */
+function qualifyObservation({ authority, shared, history, id, generation, now }) {
+  if (!authority?.advisoryAuthorityTag(id,generation) || !shared || shared.corrupt || shared.fault ||
+      !history || history.reason()) return null;
+  const t=shared.currentTelemetry(), s=t?.status;
+  if (!s || t.by!==id || t.generation!==generation || t.ageMs>FRESH || !recent(t.atMs,now) ||
+      !recent(t.receivedAt,now) || !recent(s.fetchedAt,now) ||
+      !Number.isSafeInteger(s.updateAgeMin) || s.updateAgeMin<0 || s.updateAgeMin>2 ||
+      typeof s.lastUpdate!=='string' || !s.lastUpdate.trim() ||
+      !number(s.oPvW) || s.oPvW<0 || !number(s.oLoadW) || s.oLoadW<0 ||
+      !number(s.oBattV) || s.oBattV<=0) return null;
+  // Scan the bounded recent tail only: no old backfill can create a fresh observation.
+  const lower=Math.max(0,history.rows.length-180);
+  for(let i=history.rows.length-1;i>=lower;i--){
+    const r=history.rows[i], v=r.sample, atMs=v.minute*60000;
+    if(r.by!==id || r.generation!==generation || !recent(r.receivedAt,now) || !recent(atMs,now) ||
+       Math.abs(atMs-s.fetchedAt)>FRESH)continue;
+    if(v.pvW===s.oPvW && v.loadW===s.oLoadW && v.battV===s.oBattV)return {atMs};
+  }
+  return null;
+}
+
+/** Identity never leaves the server. Existing shared battery profiles are included so a
+ * synchronized replacement invalidates a response; Android also rechecks its local epochs.
+ * A new controller generation by itself does not create a new paid evidence fingerprint. */
+function equipmentTag(shared) {
+  if (!shared?.equipment || shared.corrupt || shared.fault) return null;
+  const inverter=shared.equipment.get('inverter')?.epochId;
+  if(!inverter)return null;
+  const epochs=['inverter','array','breaker'].map(k=>[k,shared.equipment.get(k)?.epochId??null]);
+  const battery=[];
+  for(const [k,v] of shared.upserts ?? []){
+    if(!k.startsWith('knowledge.row|equipment_profile|'))continue;
+    try{
+      const row=JSON.parse(v.c).row;
+      if(row?.kind==='battery' && row.retiredAt==null && typeof row.epochId==='string')battery.push(row.epochId);
+    }catch(_){return null;}
+  }
+  return digest({epochs,battery:[...new Set(battery)].sort()});
+}
+
+class IntensiveRuntime {
+  constructor({campaign,pricing,provider,binding,liveEnabled,historyStream,now=Date.now}) {
+    Object.assign(this,{campaign,pricing,binding,liveEnabled,historyStream,now});
+    this.advisor=new IntensiveAdvisor({campaign,pricing,provider});
+  }
+  configurationValid(){
+    return this.liveEnabled===true && this.campaign.checkIntegrity() &&
+      (!this.campaign.authorization || this.campaign.authorization.binding===this.binding);
+  }
+  status() {
+    const s=this.campaign.status();
+    const configured=this.configurationValid();
+    const healthy=configured && s.state!=='reconciliation_required';
+    const normalAllowed=healthy && s.state==='complete' && !stoppedUnsafely.has(s.completionReason) &&
+      this.campaign.authorization?.returnOpenAi===true;
+    const state=!configured ? 'reconciliation_required' : s.state;
+    return {...s,state,configured,normalAllowed,
+      provider:healthy && s.state==='active'?'anthropic':normalAllowed?'openai':'local',
+      model:this.pricing.model};
+  }
+  normalAllowed(){return this.status().normalAllowed===true;}
+  authorize(body){
+    if(!this.configurationValid() || this.campaign.authorization || !body || typeof body!=='object' || Array.isArray(body) ||
+      Object.keys(body).some(k=>!fields.includes(k)) || body.ownerAuthorized!==true || body.firstCampaignConfirmed!==true ||
+      body.eligibleCreditConfirmed!==true || body.creditOnlyConfirmed!==true || body.confirmedStandardPricing!==true ||
+      typeof body.returnOpenAi!=='boolean' || body.model!==this.pricing.model ||
+      body.inputUsdPerMTok!==this.inputPrice || body.outputUsdPerMTok!==this.outputPrice)
+      throw Error('explicit authorization and confirmed credit-only configuration required');
+    this.campaign.authorize({...body,binding:this.binding});
+    return this.status();
+  }
+  stop(){if(!this.campaign.checkIntegrity())throw Error('campaign unavailable');this.campaign.stop('owner_stopped');return this.status();}
+  observe(context){
+    if(!this.configurationValid() || !this.campaign.authorization || context.history?.streamId!==this.historyStream)return false;
+    const q=qualifyObservation({...context,now:this.now()});
+    return !!q && this.campaign.observe({...q,real:true,qualified:true,authoritative:true});
+  }
+  async consult(body, context) {
+    if(!this.configurationValid())return {status:'reconciliation_required'};
+    const {authority,shared,history,id,generation,credential}=context;
+    if(history?.streamId!==this.historyStream)return {status:'reconciliation_required'};
+    const authTag=authority?.advisoryAuthorityTag(id,generation), epoch=equipmentTag(shared);
+    if(!authTag || authority.authenticate(credential)!==id)return {status:'not_controller'};
+    if(!epoch)return {status:'unknown_equipment'};
+    const q=qualifyObservation({...context,now:this.now()});
+    if(!q)return {status:'no_qualified_observation'};
+    this.observe(context);
+    const current=()=>this.configurationValid() && authority.authenticate(credential)===id &&
+      authority.advisoryAuthorityTag(id,generation)===authTag && equipmentTag(shared)===epoch &&
+      history.streamId===this.historyStream && !history.reason();
+    // Event-rate privilege is intentionally not granted from phone-supplied trigger or flags.
+    return this.advisor.consult(body,{current,equipmentEpoch:epoch});
+  }
+  close(){this.campaign.close();}
+}
+function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
+  normalAllowed:()=>false,authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
+  observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
+
+/** Startup never authorizes or dispatches. An existing ledger, restored Claude configuration,
+ * or explicit runtime flag opts this installation into the safety gate even if incomplete.
+ * The local witness detects one-sided missing/rolled-back state; simultaneous loss of both
+ * still requires human reconciliation and no automatic renewal. Off-host ledger recovery is separate. */
+function createIntensiveRuntime({env=process.env,installation,history,now=Date.now,fetchImpl,defaultFile}) {
+  const file=env.INTENSIVE_LEDGER_FILE || defaultFile || path.join(__dirname,'intensive-campaign.jsonl');
+  const guardFile=file+'.witness';
+  const requested=!!(env.INTENSIVE_LIVE_ENABLED || env.INTENSIVE_LEDGER_FILE || env.ANTHROPIC_API_KEY || env.CLAUDE_MODEL ||
+    env.CLAUDE_INPUT_USD_PER_MTOK || env.CLAUDE_OUTPUT_USD_PER_MTOK || fs.existsSync(file) || fs.existsSync(guardFile));
+  if(!requested)return null;
+  let campaign;
+  try {
+    if(!installation || !history?.streamId || history.reason() || env.INTENSIVE_LIVE_ENABLED!=='1' || !env.ANTHROPIC_API_KEY)
+      return unavailable();
+    const inputPrice=Number(env.CLAUDE_INPUT_USD_PER_MTOK), outputPrice=Number(env.CLAUDE_OUTPUT_USD_PER_MTOK);
+    const pricing=createClaudePricing({model:env.CLAUDE_MODEL,confirmedInputUsdPerMTok:inputPrice,
+      confirmedOutputUsdPerMTok:outputPrice,confirmedStandardPricing:true});
+    // The actual owner confirms these rates separately on authorization; construction alone is not spending consent.
+    const provider=createClaudeProvider({apiKey:env.ANTHROPIC_API_KEY,model:pricing.model,now,...(fetchImpl?{fetchImpl}:{})});
+    const binding=digest({installation,stream:history.streamId,model:pricing.model,inputPrice,outputPrice,key:env.ANTHROPIC_API_KEY});
+    campaign=new IntensiveCampaign({file,guardFile,installation,now});
+    const runtime=new IntensiveRuntime({campaign,pricing,provider,binding,liveEnabled:true,historyStream:history.streamId,now});
+    Object.assign(runtime,{inputPrice,outputPrice});
+    return runtime;
+  } catch(_){campaign?.close();return unavailable();}
+}
+module.exports={createIntensiveRuntime,qualifyObservation,equipmentTag};

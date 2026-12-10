@@ -45,3 +45,7 @@ Scope: implementation branch only; no live API, deployment, release, production 
 4. Provider transition, UI and recovery checks, integration-conflict review, final traceability and exact commit/CI links.
 
 No merge, release, signing, deployment or live paid request authorized by this audit.
+
+## Subsequent checkpoint
+
+Production runtime and owner/device route wiring added; see traceability checkpoint. This is partial acceptance of IL-01/02/03/08/09 only. Live operation remains unauthorized. Daily reviews and phase-specific rich evidence, permanent Android receipt recovery, independent off-host financial state recovery, UI and complete device verification are still required.

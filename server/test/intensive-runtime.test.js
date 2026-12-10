@@ -1,0 +1,133 @@
+'use strict';
+const test=require('node:test'), assert=require('node:assert/strict');
+const fs=require('fs'),os=require('os'),path=require('path');
+const {Authority}=require('../authority');
+const {SharedLog}=require('../shared');
+const {MinuteHistory}=require('../minute-history');
+const {AiBudget}=require('../ai-budget');
+const {AiAdvisor}=require('../ai-advisor');
+const {create}=require('../server');
+const {hashPasscode}=require('../auth');
+const {createIntensiveRuntime,qualifyObservation}=require('../intensive-runtime');
+const {DAY}=require('../intensive-campaign');
+const T=Date.UTC(2026,11,11), A='phone-master-0001', B='phone-viewer-0002';
+const model='claude-sonnet-5-5';
+const sample={schema:'consult-2',interpretation:'More observations are needed.',missingInformation:[],proposals:[],
+  conditions:[],benefits:[],drawbacks:[],assumptions:[],principles:[],measurements:[],confidence:'low'};
+const req={schema:'consult-2',trigger:'UNFAMILIAR',evidence:{nightHighKwh:3,usableKwh:5,uncertaintyPct:10}};
+function setup(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'intensive-runtime-'));
+  let now=T, claudeCalls=0, normalCalls=0;
+  const authority=new Authority({now:()=>now,mono:()=>now});
+  const a=authority.enroll(A), b=authority.enroll(B), generation=authority.generation;
+  const isController=(id,g)=>authority.advisoryAuthorityTag(id,g)!=null;
+  const shared=new SharedLog({now:()=>now,mono:()=>now,generation:()=>authority.generation,intentGen:()=>authority.intent.gen,isController});
+  const history=new MinuteHistory({file:path.join(dir,'minutes'),now:()=>now,isController});
+  authority.heartbeat(A,generation);
+  assert.ok(shared.write({deviceId:A,generation,opId:'equip-initial-0001',type:'equipment.epoch',payload:{kind:'inverter',epochId:'a'.repeat(32),reason:'initial',atMs:now}}).ok);
+  const file=path.join(dir,'campaign');
+  const env={INTENSIVE_LIVE_ENABLED:'1',INTENSIVE_LEDGER_FILE:file,ANTHROPIC_API_KEY:'fake-claude-for-test',
+    CLAUDE_MODEL:model,CLAUDE_INPUT_USD_PER_MTOK:'2',CLAUDE_OUTPUT_USD_PER_MTOK:'10'};
+  const make=(over={})=>createIntensiveRuntime({env:{...env,...over},installation:'test-installation',history,now:()=>now,
+    fetchImpl:async (url,options)=>{
+      assert.equal(url,'https://api.anthropic.com/v1/messages');claudeCalls++;
+      assert.ok(!JSON.stringify(JSON.parse(options.body)).includes('fake-claude-for-test'));
+      return new Response(JSON.stringify({type:'message',model,stop_reason:'end_turn',
+        content:[{type:'text',text:JSON.stringify(sample)}],usage:{input_tokens:500,output_tokens:100}}),{status:200});
+    },defaultFile:file});
+  let rt=make();
+  const budget=new AiBudget({now:()=>now,capMicroUsd:1000000});
+  const advisor=new AiAdvisor({enabled:true,budget,prices:{inputUsdPerMTok:1,outputUsdPerMTok:4},
+    provider:{complete:async()=>{normalCalls++;return{text:JSON.stringify(sample),usage:{inputTokens:500,outputTokens:100}};}}});
+  const ai={budget,advisor};
+  const auth={ownerAuthorized:true,firstCampaignConfirmed:true,eligibleCreditConfirmed:true,creditOnlyConfirmed:true,confirmedStandardPricing:true,
+    model,inputUsdPerMTok:2,outputUsdPerMTok:10,allowanceMicroUsd:100000000,marginMicroUsd:1000000,creditExpiresAt:T+30*DAY,returnOpenAi:false};
+  const context={authority,shared,history,id:A,credential:a.token,generation};
+  function record({status={},minute=Math.floor(now/60000),historyWrite=true}={}){
+    authority.heartbeat(A,generation);
+    assert.ok(shared.putTelemetry(A,generation,{atMs:now,status:{oPvW:0,oLoadW:700,oBattV:24.8,
+      fetchedAt:now,updateAgeMin:0,lastUpdate:'00:00 11-Dec-26',...status}}).ok);
+    if(historyWrite)assert.ok(history.append(A,{streamId:history.streamId,generation,samples:[{minute,acV:null,acHz:null,outV:null,
+      loadVA:null,loadW:700,loadPct:null,battV:24.8,chargeA:null,dischargeA:null,reportedSoc:null,pvV:null,pvW:0,temps:null,mode:null,faultCode:null}]}).ok);
+  }
+  t.after(()=>{rt?.close();history.close();fs.rmSync(dir,{recursive:true,force:true});});
+  return {get rt(){return rt;},ai,authority,shared,history,context,auth,env,file,a,b,record,
+    advance:n=>{now+=n;},get calls(){return [claudeCalls,normalCalls];},
+    restart:(over={})=>{rt.close();rt=make(over);return rt;}};
+}
+test('restored credentials alone and incorrect model/credit confirmations cannot authorize',t=>{
+  const f=setup(t);
+  assert.equal(f.rt.status().state,'not_authorized');
+  assert.throws(()=>f.rt.authorize({...f.auth,creditOnlyConfirmed:false}));
+  assert.throws(()=>f.rt.authorize({...f.auth,outputUsdPerMTok:9}));
+  f.record();assert.equal(f.rt.observe(f.context),false);
+  assert.equal(f.rt.status().startedAt,null);
+  f.restart({INTENSIVE_LIVE_ENABLED:''});
+  assert.equal(f.rt.status().state,'reconciliation_required');
+  assert.deepEqual(f.calls,[0,0]);
+});
+test('qualification requires fresh matching measured history and healthy current authority',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);
+  f.record({historyWrite:false});assert.equal(f.rt.observe(f.context),false);
+  assert.equal((await f.rt.consult(req,f.context)).status,'no_qualified_observation');
+  f.record({status:{updateAgeMin:100}});assert.equal(f.rt.observe(f.context),false);
+  f.record({status:{oPvW:5},historyWrite:false});assert.equal(f.rt.observe(f.context),false);
+  f.record();assert.equal(f.rt.observe(f.context),true);
+  assert.equal(f.rt.status().state,'active');
+  const r=await f.rt.consult(req,f.context);assert.equal(r.status,'ok');assert.equal(r.consultation.provider,'anthropic');
+  assert.deepEqual(f.calls,[1,0]);
+  f.advance(180000);assert.equal(qualifyObservation({...f.context,now:T+180000}),null);
+  assert.equal((await f.rt.consult(req,f.context)).status,'not_controller');
+});
+test('local witness detects removed/rolled-back ledger; credential binding prevents account substitution',t=>{
+  const f=setup(t);f.rt.authorize(f.auth);const old=fs.readFileSync(f.file);
+  f.record();assert.equal(f.rt.observe(f.context),true);
+  f.restart({ANTHROPIC_API_KEY:'different-fake-credential'});
+  assert.equal(f.rt.status().state,'reconciliation_required');
+  f.restart();assert.equal(f.rt.status().state,'active');
+  fs.writeFileSync(f.file,old);f.restart();
+  assert.equal(f.rt.status().state,'reconciliation_required');
+  assert.equal(f.rt.normalAllowed(),false);
+  assert.throws(()=>f.rt.authorize(f.auth));
+});
+test('owner session, device authority and transition are enforced by the actual HTTP handler',async t=>{
+  const f=setup(t);
+  const {server}=create({apiKey:null,passcodeHash:hashPasscode('abcdef'),ai:f.ai,authority:f.authority,shared:f.shared,history:f.history,intensive:f.rt});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const base='http://127.0.0.1:'+server.address().port;
+  const call=async (route,body,headers={})=>{
+    const r=await fetch(base+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...headers},
+      ...(body===undefined?{}:{body:JSON.stringify(body)})});
+    return {code:r.status,body:await r.json()};
+  };
+  const authDevice={'X-Device-Token':f.a.token},viewer={'X-Device-Token':f.b.token};
+  assert.equal((await call('/api/ai/intensive/authorize',f.auth,authDevice)).code,401);
+  assert.equal((await call('/api/device/ai/consult',req,viewer)).code,403);
+  const login=await call('/api/login',{passcode:'abcdef'});
+  assert.equal(login.code,200);
+  const owner={Authorization:'Bearer '+login.body.token};
+  assert.equal((await call('/api/ai/intensive/authorize',{...f.auth,returnOpenAi:true},owner)).code,200);
+  const before=await call('/api/device/ai/status',undefined,viewer);
+  assert.equal(before.body.intensive.state,'awaiting_observation');
+  f.record();
+  const result=await call('/api/device/ai/consult',req,authDevice);assert.equal(result.code,200);
+  assert.equal(result.body.consultation.provider,'anthropic');
+  assert.deepEqual(f.calls,[1,0]);
+  assert.equal((await call('/api/device/ai/question',{question:'How much energy?'},viewer)).code,409);
+  assert.deepEqual(f.calls,[1,0]);
+  assert.equal((await call('/api/ai/intensive/stop',{},owner)).code,200);
+  const after=await call('/api/device/ai/status',undefined,viewer);
+  assert.equal(after.body.intensive.provider,'openai');
+  assert.equal((await call('/api/device/ai/consult',req,authDevice)).code,200);
+  assert.deepEqual(f.calls,[1,1]);
+  assert.equal((await call('/api/ai/intensive/authorize',f.auth,owner)).code,409);
+});
+test('completion without separate OpenAI approval remains local only',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);f.rt.stop();
+  assert.equal(f.rt.status().state,'complete');
+  assert.equal(f.rt.status().provider,'local');
+  assert.equal(f.rt.normalAllowed(),false);
+  assert.equal((await f.rt.consult(req,f.context)).status,'complete');
+  assert.deepEqual(f.calls,[0,0]);
+});
