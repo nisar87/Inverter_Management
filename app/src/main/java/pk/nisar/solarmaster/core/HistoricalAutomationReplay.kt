@@ -131,7 +131,9 @@ object HistoricalAutomationReplay {
                 reserveRequiredPct = policy.reservePct, externalLoadW = 0.0,
                 remainingHundredths = ASSUMED_ALLOWANCE, baselineKnown = true,
                 minutesSinceSwitch = lastSwitch?.let { ((now - it) / 60_000L).toInt() },
-                transitionsLastHour = switches.size, pumpEvidence = PumpEvidence.CLEAR
+                transitionsLastHour = switches.size, pumpEvidence = PumpEvidence.CLEAR,
+                // The scenario breaker starts closed; any opening in it is the replay's own controller decision.
+                openCause = OpenCause.CONTROLLER_CONFIRMED
             )
             val d = EnergyDecisionEngine.evaluate(scenario, Intent.AUTO, policy)
             check(!d.actuate)

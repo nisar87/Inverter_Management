@@ -24,7 +24,10 @@ data class ReplayResult(val steps: List<ReplayStep>) {
  */
 object ShadowReplay {
     fun run(samples: List<ReplaySample>, intent: Intent = Intent.AUTO, policy: Policy = Policy(),
-            mode: Commissioning = Commissioning.SIMULATION, startClosed: Boolean = true): ReplayResult {
+            mode: Commissioning = Commissioning.SIMULATION, startClosed: Boolean = true,
+            // Replay assumption, stated explicitly: a replay that starts open treats that opening as the controller's own.
+            // Openings made by the replay itself are always the controller's. Live operation classifies real openings instead.
+            initialOpenCause: OpenCause = OpenCause.CONTROLLER_CONFIRMED): ReplayResult {
         val solarBand = SolarBand(policy.solarOffW)
         val deficitBand = ConditionBand()
         val peaks = ArrayDeque<Pair<Long, Double>>()
@@ -51,7 +54,8 @@ object ShadowReplay {
                 minutesSinceSwitch = lastSwitch?.let { ((s.tMs - it) / 60_000L).toInt() }, transitionsLastHour = switches.size,
                 commissioning = mode, deficitSustainedMin = deficitMin, batteryDischargeW = s.dischargeW, shortfall = shortfall,
                 reserveLowPct = s.reserveLowPct, reserveUncertaintyPct = s.reserveUncertaintyPct,
-                reserveRequiredPct = s.requiredReservePct, pumpEvidence = pump)
+                reserveRequiredPct = s.requiredReservePct, pumpEvidence = pump,
+                openCause = if (lastSwitch == null) initialOpenCause else OpenCause.CONTROLLER_CONFIRMED)
             val d = EnergyDecisionEngine.evaluate(snap, intent, policy)
             // The shadow breaker follows the request, as if the owner had accepted it: that is what "would have happened".
             when (d.action) {

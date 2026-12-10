@@ -21,7 +21,8 @@ data class Snapshot(
     val reserveLowPct: Double? = null,           // lower bound of the reserve estimate; the estimate itself when absent
     val reserveUncertaintyPct: Double? = null,
     val reserveRequiredPct: Double? = null,      // dynamic requirement (night demand, forecast, battery condition); never below the policy level
-    val pumpEvidence: PumpEvidence = PumpEvidence.UNKNOWN   // disconnection needs CLEAR; the default is deliberately not
+    val pumpEvidence: PumpEvidence = PumpEvidence.UNKNOWN,  // disconnection needs CLEAR; the default is deliberately not
+    val openCause: OpenCause = OpenCause.UNKNOWN            // why an open breaker is open; only a confirmed controller opening is ordinary
 )
 
 data class Policy(
@@ -40,6 +41,9 @@ data class Decision(val action: Action, val reasons: List<String>, val actuate: 
  * "Hold" is always a valid answer. The command door runs its own checks again before anything is sent.
  */
 object EnergyDecisionEngine {
+    /** Necessary, never sufficient: the command interlocks still decide whether a close may be sent (see [CommandInterlocks]). */
+    fun reclosable(c: OpenCause) = c == OpenCause.CONTROLLER_CONFIRMED || c == OpenCause.POWER_RESTORE
+
     fun evaluate(s: Snapshot, intent: Intent, p: Policy = Policy()): Decision {
         fun d(a: Action, vararg r: String) = Decision(a, r.toList(), a != Action.HOLD && a != Action.ALERT_ONLY && s.commissioning == Commissioning.AUTO_ENABLED)
 
@@ -53,7 +57,9 @@ object EnergyDecisionEngine {
         val heavy = !externalKnown || (s.externalLoadW ?: 0.0) >= p.heavyExternalW
 
         when (intent) {
+            // Keep ON is the owner's standing wish, not permission to close a breaker that opened for an unexplained reason.
             Intent.KEEP_ON -> return if (closed) d(Action.HOLD, "MANUAL_ON")
+                else if (!reclosable(s.openCause)) d(Action.ALERT_ONLY, "MANUAL_ON", "OPEN_CAUSE_" + s.openCause.name)
                 else if (!budgetOk) d(Action.ALERT_ONLY, "MANUAL_ON", "METER_LOCKED")
                 else d(Action.REQUEST_ON, "MANUAL_ON")
             Intent.KEEP_OFF -> return if (!closed) d(Action.HOLD, "MANUAL_OFF")
@@ -91,6 +97,8 @@ object EnergyDecisionEngine {
             if (s.solarSustainedMin < p.dwellMin) return d(Action.HOLD, "WAITING_FOR_STABLE_SUN")
             return d(Action.REQUEST_OFF, "SOLAR_SUFFICIENT")
         } else {
+            // An opening this controller did not command and confirm is never treated as ordinary: report it, do not close it.
+            if (!reclosable(s.openCause)) return d(Action.ALERT_ONLY, "OPEN_CAUSE_" + s.openCause.name)
             // Grid is off. Candidate ON on low sun or a low reserve; the meter must allow it.
             val reserveNeeded = reserveOk && low != null && low < needPct
             // Low PV alone is not a deficit: with a full battery and little demand the array is simply curtailed.

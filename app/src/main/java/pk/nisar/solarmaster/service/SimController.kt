@@ -18,6 +18,9 @@ object SimController {
     val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
     @Volatile private var last = 0L
     private var lastClosed: Boolean? = null
+    /** Wall-clock steps make dwell and transition timing untrustworthy; the newest wall time survives restarts. */
+    private val clock by lazy { ClockIntegrity(Store.l("clock_newest_wall_ms", -1).takeIf { it > 0 }) }
+    @Volatile private var clockOk: Boolean? = null
 
     var intent: Intent
         get() = try { Intent.valueOf(Store.s("intent_mode", "AUTO")) } catch (e: Exception) { Intent.AUTO }
@@ -41,6 +44,9 @@ object SimController {
             b.readAt in 1..now && now - b.readAt <= 180_000 && r?.faultBits != null &&
             r.prepaidOn != null && (r.prepaidOn == false || r.prepaidKwh != null)
         val closed = if (breakerKnown) r?.closed else null
+        val mono0 = pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock()
+        clockOk = clock.observe(now, mono0).also { clock.newestWallMs()?.let { w -> Store.quiet("clock_newest_wall_ms", w) } }
+        trackOpenCause(now, closed, if (breakerKnown) r?.faultBits else null)
         if (closed != null && lastClosed != null && closed != lastClosed) {
             Store.quiet("breaker_changed_ms", now)
             Store.quiet("breaker_changes", (Store.s("breaker_changes", "").split(",").mapNotNull { it.toLongOrNull() }.filter { now - it < 3_600_000L } + now).joinToString(","))
@@ -102,35 +108,103 @@ object SimController {
             solarSustainedMin = sustained, minutesSinceSwitch = sinceSwitch, transitionsLastHour = perHour,
             commissioning = Commissioning.SIMULATION, deficitSustainedMin = deficitMin,
             batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
-            reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence
+            reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence,
+            openCause = openCause()
         )
-        // Linked phones never fall back to acting alone: without a fresh server confirmation they hold. Unlinked phones use their own choice.
+        // One membership rule for every entry point: a phone that joined an installation is never standalone, even when its
+        // credential, keystore or connection is gone. Without a fresh server confirmation it holds.
         val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
         val mono = repo.monoClock()
         val link = repo.state.value
+        val policy = Policy(reservePct = profile.reservePct)
         val d: Decision; val mode: Intent; val roleText: String
-        if (repo.configured) {
-            val shared = repo.sharedIntent(mono)
+        if (repo.member) {
+            val shared = repo.decisionIntent(mono)
             val role = link.role(mono)
             mode = shared ?: Intent.AUTO
             roleText = role.name
             d = when {
                 shared == null -> Decision(Action.HOLD, listOf("LINK_NOT_CONFIRMED"), false)
-                role != pk.nisar.solarmaster.core.DeviceRole.CONTROLLER -> Decision(Action.HOLD, listOf("NOT_CONTROLLER"), false)
-                else -> EnergyDecisionEngine.evaluate(snap, shared, Policy(reservePct = profile.reservePct)).let { e ->
+                !repo.mayDecide(mono) -> Decision(Action.HOLD, listOf("NOT_CONTROLLER"), false)
+                else -> CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, shared, policy),
+                    evidence(now, authority = true, intentCurrent = true, otherUnresolved = repo.gridCommandsUnresolved(mono)), policy).let { e ->
                     // A request needs a live approval for this exact operation; the cached cycle approval is not enough.
                     if ((e.action == Action.REQUEST_ON || e.action == Action.REQUEST_OFF) && !repo.authorizeFor("sim:${now}:${e.action}", mono))
                         Decision(Action.HOLD, listOf("SERVER_APPROVAL_REFUSED") + e.reasons, false) else e
                 }
             }
         } else {
-            mode = intent; roleText = "STANDALONE"
-            d = EnergyDecisionEngine.evaluate(snap, intent, Policy(reservePct = profile.reservePct))
+            mode = repo.decisionIntent(mono) ?: Intent.AUTO; roleText = "STANDALONE"
+            // A standalone phone has no grid request path at all (no server, no actuator), so no other command can be unresolved.
+            d = CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, mode, policy),
+                evidence(now, authority = repo.mayDecide(mono), intentCurrent = true, otherUnresolved = false), policy)
         }
         record(now, d, snap, mode, roleText)
         latest.value = d
         return d
     }
+
+    /**
+     * Interlock evidence read fresh from the breaker monitor, meter ledger, load comparison, clock check and open-cause record.
+     * Commissioning facts are all false in this build, so closing is always held by MOTOR_RESTART_UNVERIFIED.
+     */
+    private fun evidence(now: Long, authority: Boolean, intentCurrent: Boolean, otherUnresolved: Boolean?): InterlockEvidence {
+        val b = TuyaMonitor.state.value
+        val r = b.reading
+        val fresh = b.freshness in setOf(TuyaDecode.Freshness.FRESH, TuyaDecode.Freshness.UNCHANGED) && b.readAt in 1..now
+        val age = if (fresh) (now - b.readAt) / 1000 else null
+        val meterState = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val remaining = meterState.active?.let { meterState.current(it, now) }
+        val ls = pk.nisar.solarmaster.data.LoadRepository.state.value
+        val comparable = pk.nisar.solarmaster.data.LoadRepository.comparable() && ls.source == Store.loadGeneration()
+        val external = ls.external.takeIf { comparable }
+        val pump = PumpProtection.evaluate(external?.watts, external?.toleranceW, external?.let { (now - it.atMs) / 1000 }, comparable,
+            ls.lastEpisodeThroughMs?.let { ((now - it) / 60_000L).toInt().coerceAtLeast(0) },
+            PumpProtection.trainingState(ls.trained && comparable, ls.trainedAtMs, now), ls.pattern.takeIf { comparable })
+        val since = Store.l("breaker_changed_ms", 0).takeIf { it > 0 }?.let { ((now - it) / 60_000L).toInt() }
+        val perHour = Store.s("breaker_changes", "").split(",").count { (it.toLongOrNull() ?: 0) > now - 3_600_000L }
+        return InterlockEvidence(
+            authorityCurrent = authority, intentGenerationCurrent = intentCurrent,
+            breakerClosed = if (fresh) r?.closed else null, breakerAgeSec = age,
+            faultBits = if (fresh) r?.faultBits else null, prepaidOn = if (fresh) r?.prepaidOn else null, prepaidKwh = if (fresh) r?.prepaidKwh else null,
+            openCause = openCause(), externalLoadW = external?.watts, pumpEvidence = pump,
+            otherCommandUnresolved = otherUnresolved, remainingHundredths = remaining, baselineKnown = remaining != null,
+            minutesSinceSwitch = since, transitionsLastHour = perHour, clockTrusted = clockOk,
+            measuredW = if (fresh) r?.watts else null, commissioning = CommissioningFacts.NONE)
+    }
+
+    /** For a breaker request from any phone, evaluated by the master immediately before acting. Empty means no interlock objects. */
+    fun interlocksFor(on: Boolean, otherUnresolved: Boolean): List<String> {
+        if (!Store.ready) return listOf("EVIDENCE_UNAVAILABLE")
+        val now = System.currentTimeMillis()
+        val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
+        val mono = repo.monoClock()
+        clockOk = clock.observe(now, mono)
+        return CommandInterlocks.check(on, evidence(now, authority = repo.mayDecide(mono), intentCurrent = repo.decisionIntent(mono) != null,
+            otherUnresolved = otherUnresolved), Policy(reservePct = SystemProfile.current().reservePct))
+    }
+
+    /**
+     * Classifies an opening when it is first seen and keeps that classification until the breaker is seen closed again.
+     * This build never commands the breaker, so no opening can be CONTROLLER_CONFIRMED yet.
+     */
+    @Synchronized private fun trackOpenCause(now: Long, closed: Boolean?, faultBits: Long?) {
+        when (closed) {
+            true -> { Store.quiet("breaker_last_closed_seen_ms", now); Store.quiet("breaker_open_cause", "") }
+            false -> {
+                val stored = openCause()
+                val known = Store.s("breaker_open_cause", "").isNotEmpty()
+                val c = if (known) stored else OpenCauseClassifier.classify(now, faultBits,
+                    Store.l("breaker_last_closed_seen_ms", -1).takeIf { it > 0 }, controllerOffConfirmedAtMs = null, utilityLossObservedDuringGap = null)
+                // A later fault report can only make the classification more serious, never less.
+                val next = if (faultBits != null && faultBits != 0L) OpenCause.TRIP_SUSPECTED else c
+                if (!known || next != stored) Store.quiet("breaker_open_cause", next.name)
+            }
+            null -> Unit
+        }
+    }
+
+    fun openCause(): OpenCause = runCatching { OpenCause.valueOf(Store.s("breaker_open_cause", "")) }.getOrDefault(OpenCause.UNKNOWN)
 
     private fun record(now: Long, d: Decision, s: Snapshot, mode: Intent, role: String) {
         val key = "${mode.name}|${d.action}|${d.reasons.joinToString(",")}"

@@ -35,10 +35,10 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | Item | Summary | Step | Status | Evidence |
 |---|---|---|---|---|
 | GAP-01 / AUD-05 | Linked installations cannot record first or subsequent bills | 6 | OPEN | |
-| GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | OPEN | |
+| GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | IN PROGRESS | |
 | GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | OPEN | |
 | GAP-04 / AUD-08 | Secondary phones receive no alerts; shared product completeness | 8 | OPEN | |
-| GAP-05 / AUD-12 | Integrated screenshots discarded by CI | 1 | IN PROGRESS | |
+| GAP-05 / AUD-12 | Integrated screenshots discarded by CI | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: 42 product-review files pulled and uploaded (emulator-review 5.7 MB) |
 | GAP-06 / AUD-04 | History not bound to installation, equipment, counter and source identity | 5 | OPEN | |
 | GAP-07 / AUD-10 | No explicit, audited budget exception | 10 | OPEN | |
 | GAP-08 / AUD-10 | Tariff catalog evidence ends 31 Dec 2026 | 11 | OPEN | |
@@ -54,7 +54,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-18 / AUD-08 | Verify existing maintenance/equipment synchronization | 8 | OPEN | |
 | GAP-19 | Energy has 5 and Activity 7 sub-tabs | 14 | OPEN | |
 | GAP-20 | Dead legacy meter engine and unused views | 5 | OPEN | |
-| GAP-21 | Incomplete local test discovery, unverified lint, stale docs | 1 | IN PROGRESS | |
+| GAP-21 | Incomplete local test discovery, unverified lint, stale docs | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: JVM 606/606 by name; emulator 72/72 by name (64 main + 8 Room↔Node); lint Error 0 / Fatal 0 / Warning 28 / Information 1; `npm test` 152/152 |
 | GAP-22 | Physical facts unverified (breaker duty, fault bits, restore, pump restart, battery limits) | 16 | OWNER/PHYSICAL GATE | |
 | AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | OPEN | |
 
@@ -63,3 +63,8 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 - `BillScannerDeviceTest` ran in the combined emulator suite; device OCR coverage is not missing.
 - The Data screen already has a limited plaintext backup/restore; step 13 extends it rather than starting from nothing.
 - Existing maintenance rows already synchronize; step 8 verifies rather than replaces that mechanism.
+
+## Evidence baseline after step 1 (`cb28bb6`)
+
+- Lint: 0 Error, 0 Fatal, 28 Warning (15 GradleDependency, 3 HardcodedText in the widget layout, and one each of BatteryLife, DataExtractionRules, ExifInterface, GetInstance (ECB in the Tuya 3.4 protocol, required by the device), ModifierParameter, ObsoleteSdkInt, OldTargetApi, Overdraw, UnsafeProtectedBroadcastReceiver, UnusedResources), 1 Information. The lint step reports only; a gate on new errors is added once warnings are triaged.
+- Room schema history: versions exported by the current build are now committed (`HistoryDatabase/11.json`, `SharedMinuteDatabase/1.json`). Earlier versions 1–10 will be regenerated from their historical commits in step 5.

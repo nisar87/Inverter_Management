@@ -42,9 +42,40 @@ object Reasons {
         "RESERVE_UNKNOWN_DISCHARGING" to "The reserve is unknown and the battery keeps discharging, so the grid is needed.",
         "BATTERY_DRAWDOWN" to "The house keeps drawing on the battery even though solar is producing, so the grid is needed.",
         "EXCESSIVE_LOAD" to "Demand is higher than solar can carry and the battery is draining, so the grid is needed.",
-        "WAITING_FOR_SUSTAINED_DEFICIT" to "Solar is low and the battery is being used, but it may be a passing cloud. Waiting to be sure."
+        "WAITING_FOR_SUSTAINED_DEFICIT" to "Solar is low and the battery is being used, but it may be a passing cloud. Waiting to be sure.",
+        "OPEN_CAUSE_EXTERNAL_UNEXPLAINED" to "The breaker was opened by something other than this app (a person, the Tuya app, a timer or a trip). The app will not close it; check it and close it yourself if it is safe.",
+        "OPEN_CAUSE_TRIP_SUSPECTED" to "The breaker reports a fault, so it may have tripped. The app will never close it; have the cause checked.",
+        "OPEN_CAUSE_UNKNOWN" to "The breaker is open and the app cannot tell why. It will not close it; check it yourself.",
+        "OPEN_CAUSE_POWER_RESTORE" to "The breaker came back open after a supply cut. Closing it after an outage is not commissioned yet.",
+        "INTERLOCK" to "A safety check held this action."
     )
-    fun explain(code: String) = text[code] ?: code
+    /** Command interlocks (see CommandInterlocks); decisions carry them with an "IL_" prefix. */
+    val interlock = mapOf(
+        "EVIDENCE_UNAVAILABLE" to "The safety evidence for this command could not be gathered, so nothing is sent.",
+        "AUTHORITY_NOT_CURRENT" to "This phone is not the confirmed controller at this moment.",
+        "INTENT_GENERATION_STALE" to "The owner's instruction changed or could not be confirmed, so the earlier decision is void.",
+        "BREAKER_STATE_UNKNOWN" to "The breaker's current position is not freshly known.",
+        "ALREADY_IN_STATE" to "The breaker is already in that position; nothing would be sent.",
+        "FAULT_STATE_UNKNOWN" to "The breaker's fault status could not be read.",
+        "BREAKER_FAULT" to "The breaker reports a fault or trip.",
+        "PREPAID_STATE_UNKNOWN" to "The breaker's prepaid status could not be read.",
+        "PREPAID_LOW" to "The breaker's prepaid balance is low.",
+        "COMMAND_STATE_UNKNOWN" to "Earlier breaker commands could not be checked, so no new one is started.",
+        "UNRESOLVED_COMMAND" to "An earlier breaker command was never confirmed. It must be reviewed first.",
+        "CLOCK_UNTRUSTED" to "The phone's clock jumped or looks wrong, so timing limits cannot be trusted for a while.",
+        "DWELL" to "The breaker changed a few minutes ago. Waiting before changing it again.",
+        "TRANSITION_STATE_UNKNOWN" to "Recent breaker changes could not be counted.",
+        "TRANSITION_LIMIT" to "Too many breaker changes in the last hour.",
+        "EVIDENCE_CONTRADICTORY" to "The breaker reports open but measures power flowing. The readings disagree.",
+        "RECOVERY_NOT_COMMISSIONED" to "Closing the breaker after a supply cut has not been commissioned.",
+        "MOTOR_RESTART_UNVERIFIED" to "Closing would restart grid-only loads such as the pump motor; that has not been checked by an electrician.",
+        "METER_LOCKED" to "The active meter has no confirmed allowance left.",
+        "EXTERNAL_LOAD_UNKNOWN" to "The grid-only load (such as the pump) is not known.",
+        "HEAVY_LOAD_ACTIVE" to "A large grid-only load looks active."
+    ) + OpenCause.values().filter { it != OpenCause.CONTROLLER_CONFIRMED }.associate { "OPEN_CAUSE_" + it.name to (text["OPEN_CAUSE_" + it.name] ?: it.name) } +
+        PumpEvidence.values().filter { it != PumpEvidence.CLEAR }.associate { "PUMP_EVIDENCE_" + it.name to (text["PUMP_EVIDENCE_" + it.name] ?: it.name) }
+
+    fun explain(code: String) = text[code] ?: (if (code.startsWith("IL_")) interlock[code.removePrefix("IL_")] else null) ?: code
 }
 
 /** Tracks how long solar has stayed at or above a level, from the times it was sampled. */

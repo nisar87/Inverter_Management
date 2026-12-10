@@ -50,7 +50,9 @@ object GridRequests {
         "unconfirmed_request_needs_review" -> "An earlier breaker request was never confirmed. Check the breaker before asking again."
         "unreachable" -> "The server could not be reached, so nothing was requested."
         "not_commissioned" -> "Breaker switching is not enabled yet. It stays off until it has been commissioned."
-        else -> "The request was not accepted."
+        else -> if (reason != null && reason.startsWith("interlock:"))
+            "A safety check refused it: " + reason.removePrefix("interlock:").split(',').joinToString("; ") { Reasons.interlock[it] ?: it }
+            else "The request was not accepted."
     }
 }
 
@@ -65,8 +67,17 @@ object GridRequests {
  */
 class RequestExecutor(private val link: DeviceLink, private val actuator: GridActuator, private val generation: () -> Long?, private val solarW: () -> Double?,
                       private val nowMs: () -> Long = System::currentTimeMillis, private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
-                      private val ledger: ExecutionLedger = MemoryLedger(), private val dispatchLock: Any = Any()) {
+                      private val ledger: ExecutionLedger = MemoryLedger(), private val dispatchLock: Any = Any(),
+                      /**
+                       * The command interlocks for one breaker command (see [CommandInterlocks]); an empty list allows it. Called before
+                       * authorization and again under the dispatch lock immediately before the actuator. The second argument says whether
+                       * another grid request is still unresolved. The default refuses: no evidence, no command.
+                       */
+                      private val interlocks: (on: Boolean, otherUnresolved: Boolean) -> List<String> = { _, _ -> listOf("EVIDENCE_UNAVAILABLE") },
+                      private val onPage: (unresolved: Boolean) -> Unit = {}) {
     private companion object {
+        val UNRESOLVED = setOf("AUTHORIZED", "EXECUTING", "READBACK", "UNCONFIRMED")
+        fun reasonOf(blocked: List<String>) = ("interlock:" + blocked.joinToString(",")).take(80)
         const val FROM_NOW = 9_000_000_000_000_000L
         const val MAX_GRANT_MS = 10_000L
         // One phone installation: recovery and new dispatch cannot race locally.
@@ -81,7 +92,11 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         val gen = generation() ?: return emptyList()
         val page = link.sharedState(FROM_NOW).value ?: return emptyList()
         val out = ArrayList<Outcome>()
-        for (r in page.requests.filter { it.kind == "grid" && it.state in setOf("OPEN", "AUTHORIZED", "EXECUTING", "READBACK") }) {
+        val grid = page.requests.filter { it.kind == "grid" }
+        // Anything already past authorization, or left unconfirmed, is unresolved for every OTHER request.
+        fun unresolvedOtherThan(id: String) = grid.any { it.requestId != id && it.state in UNRESOLVED }
+        onPage(grid.any { it.state in UNRESOLVED })
+        for (r in grid.filter { it.state in setOf("OPEN", "AUTHORIZED", "EXECUTING", "READBACK") }) {
             val on = r.value == "ON"
             fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
             when (r.state) {
@@ -90,11 +105,17 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
                         send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", "not_commissioned"), "rej-${r.requestId}")
                         out += Outcome(r.requestId, "REJECTED"); continue
                     }
+                    // Manual requests pass the same interlocks as automatic ones; refusing here sends nothing.
+                    val blocked = interlocks(on, unresolvedOtherThan(r.requestId))
+                    if (blocked.isNotEmpty()) {
+                        send("request.confirm", JSONObject().put("outcome", "REJECTED").put("reason", reasonOf(blocked)), "il-${r.requestId}")
+                        out += Outcome(r.requestId, "REJECTED"); continue
+                    }
                     if (!send("request.authorize", JSONObject(), "auth-${r.requestId}").ok) continue
-                    out += run(r, on, gen)
+                    out += run(r, on, gen, unresolvedOtherThan(r.requestId))
                 }
                 // An authorization that survived a restart is not executed blindly: the instruction and authority are checked again inside [run].
-                "AUTHORIZED" -> if (actuator.enabled) out += run(r, on, gen)
+                "AUTHORIZED" -> if (actuator.enabled) out += run(r, on, gen, unresolvedOtherThan(r.requestId))
                 // Crashed after "execute": never send the command again; only read the breaker and say what it shows.
                 "EXECUTING", "READBACK" -> out += finish(r, on, gen, grantId = r.grantId, sent = null)
             }
@@ -102,7 +123,7 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         return out
     }
 
-    private fun run(r: SharedRequest, on: Boolean, gen: Long): Outcome {
+    private fun run(r: SharedRequest, on: Boolean, gen: Long, otherUnresolved: Boolean): Outcome {
         fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
         val requestedAt=mono()
         val raw = link.sharedEventRaw("request.execute", JSONObject().put("requestId", r.requestId), "exec-${r.requestId}", gen)
@@ -120,8 +141,10 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
                 Regex("[A-Za-z0-9_-]{1,64}").matches(grant.id) &&
                 r.value==(if(on)"ON" else "OFF")
         }
+        var blocked:List<String> = emptyList()
         fun refused():Outcome{
-            send("request.confirm",JSONObject().put("outcome","REJECTED").put("reason","not_sent"),"ns-${r.requestId}")
+            val reason=if(blocked.isEmpty())"not_sent" else reasonOf(blocked)
+            send("request.confirm",JSONObject().put("outcome","REJECTED").put("reason",reason),"ns-${r.requestId}")
             return Outcome(r.requestId,"ABANDONED")
         }
         val live=link.status().value
@@ -136,6 +159,8 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         val sent=try{
             synchronized(dispatchLock){
                 if(!fresh())false
+                // Time of check equals time of use: the interlocks are evaluated again here, before the grant is spent.
+                else if(interlocks(on,otherUnresolved).also{blocked=it}.isNotEmpty())false
                 else if(!ledger.begin(grant.id))false
                 else{
                     ledgerAccepted=true

@@ -287,17 +287,61 @@ class RealServerTest {
         val (master, second, gen) = twoPhones()
         val breaker = FakeBreaker(closed = false)
         val rq = GridRequests.submit(second.link, true).value!!
-        val done = RequestExecutor(master.link, breaker, { gen }, { 1850.0 }).process()
+        val done = RequestExecutor(master.link, breaker, { gen }, { 1850.0 }, interlocks = { _, _ -> emptyList() }).process()
         assertEquals(listOf("CONFIRMED"), done.map { it.result }); assertEquals(1, breaker.sends)
         // Running it again changes nothing: the request is finished and the command is not repeated.
-        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1850.0 }).process().isEmpty()); assertEquals(1, breaker.sends)
+        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1850.0 }, interlocks = { _, _ -> emptyList() }).process().isEmpty()); assertEquals(1, breaker.sends)
         val tl = SharedProjection.timeline(second.link.sharedState(0).value!!.events)
         assertEquals(1, tl.size); assertEquals("MANUAL", tl[0].source); assertEquals("ON", tl[0].action); assertEquals("CONFIRMED", tl[0].result); assertEquals(rq, tl[0].requestId); assertEquals(1850.0, tl[0].solarW!!, 0.0)
         // A breaker that does not obey is recorded as unconfirmed, never as done.
         val stubborn = FakeBreaker(closed = true, obeys = false)
         GridRequests.submit(second.link, false)
-        assertEquals(listOf("UNCONFIRMED"), RequestExecutor(master.link, stubborn, { gen }, { null }).process().map { it.result })
+        assertEquals(listOf("UNCONFIRMED"), RequestExecutor(master.link, stubborn, { gen }, { null }, interlocks = { _, _ -> emptyList() }).process().map { it.result })
         assertEquals("UNCONFIRMED", SharedProjection.timeline(second.link.sharedState(0).value!!.events).first().result)
+    }
+
+    @Test fun aManualRequestThatAnInterlockRefusesIsRejectedWithItsReasonsAndNothingIsSent() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        val rq = GridRequests.submit(second.link, true).value!!
+        var asked: Pair<Boolean, Boolean>? = null
+        val out = RequestExecutor(master.link, breaker, { gen }, { 1.0 },
+            interlocks = { on, other -> asked = on to other; listOf("OPEN_CAUSE_EXTERNAL_UNEXPLAINED", "MOTOR_RESTART_UNVERIFIED") }).process()
+        assertEquals(listOf("REJECTED"), out.map { it.result })
+        assertEquals("the owner's ON request is checked as an ON command with nothing else unresolved", true to false, asked)
+        assertEquals(0, breaker.sends); assertEquals(0, breaker.fenceRefused)
+        val page = second.link.sharedState(0).value!!
+        assertTrue("a refused request is closed, not left open", page.requests.none { it.requestId == rq })
+        assertTrue(page.events.none { it.type == "grid.switch" })
+        val reason = page.events.last { it.type == "request.confirm" }.payload.getString("reason")
+        assertEquals("interlock:OPEN_CAUSE_EXTERNAL_UNEXPLAINED,MOTOR_RESTART_UNVERIFIED", reason)
+        assertTrue(GridRequests.explain(reason).contains("electrician"))
+    }
+
+    @Test fun anInterlockThatAppearsBetweenAuthorizationAndDispatchStopsTheCommandBeforeTheGrantIsSpent() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        GridRequests.submit(second.link, true)
+        var calls = 0
+        val ledger = MemoryLedger()
+        // First check (before authorization) passes; the second check, under the dispatch lock, finds a fault.
+        val out = RequestExecutor(master.link, breaker, { gen }, { 1.0 }, ledger = ledger,
+            interlocks = { _, _ -> if (++calls == 1) emptyList() else listOf("BREAKER_FAULT") }).process()
+        assertEquals(2, calls)
+        assertEquals(listOf("ABANDONED"), out.map { it.result })
+        assertEquals(0, breaker.sends)
+        assertEquals("the actuator was never entered", 0, breaker.fenceRefused)
+        val confirm = second.link.sharedState(0).value!!.events.last { it.type == "request.confirm" }
+        assertEquals("REJECTED", confirm.payload.getString("outcome"))
+        assertEquals("interlock:BREAKER_FAULT", confirm.payload.getString("reason"))
+    }
+
+    @Test fun withoutInterlockEvidenceTheExecutorRefusesByDefault() {
+        val (master, second, gen) = twoPhones()
+        val breaker = FakeBreaker(closed = false)
+        GridRequests.submit(second.link, true)
+        assertEquals(listOf("REJECTED"), RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().map { it.result })
+        assertEquals(0, breaker.sends)
     }
 
     @Test fun ifMasterAuthorityMovesWhileACommandIsInFlightTheResultIsNeverRecordedAsDone() {
@@ -306,7 +350,7 @@ class RealServerTest {
         val breaker = FakeBreaker(closed = false, onSwitch = {
             val nonce = master.link.beginTransfer(second.id).value!!; assertTrue(second.link.acceptTransfer(nonce).ok)   // master changes mid-command
         })
-        val out = RequestExecutor(master.link, breaker, { gen }, { 1000.0 }).process()
+        val out = RequestExecutor(master.link, breaker, { gen }, { 1000.0 }, interlocks = { _, _ -> emptyList() }).process()
         assertEquals("UNCONFIRMED", out.single().result)
         val page = second.link.sharedState(0).value!!
         assertTrue(page.requests.none { it.state == "CONFIRMED" })
@@ -369,7 +413,7 @@ class RealServerTest {
         assertTrue(master.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "auth-$rq", gen).ok)
         // The phone received its grant and died before using it (or the reply was lost): the server will not issue it a second time.
         assertNotNull(master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen).value!!.optJSONObject("grant"))
-        val out = RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process()
+        val out = RequestExecutor(master.link, breaker, { gen }, { 1.0 }, interlocks = { _, _ -> emptyList() }).process()
         assertEquals("nothing is sent after a restart; the breaker is only read", 0, breaker.sends)
         assertEquals("UNCONFIRMED", out.single().result)
         // A repeat of the very same execute call is acknowledged but carries no grant.
@@ -383,7 +427,7 @@ class RealServerTest {
         GridRequests.submit(second.link, true)
         val ledger = MemoryLedger()
         val results = java.util.Collections.synchronizedList(ArrayList<String>())
-        val ts = (1..2).map { Thread { results += RequestExecutor(master.link, breaker, { gen }, { 1.0 }, ledger = ledger).process().map { it.result }.joinToString() } }
+        val ts = (1..2).map { Thread { results += RequestExecutor(master.link, breaker, { gen }, { 1.0 }, ledger = ledger, interlocks = { _, _ -> emptyList() }).process().map { it.result }.joinToString() } }
         ts.forEach { it.start() }; ts.forEach { it.join() }
         assertEquals(1, breaker.sends)
     }
@@ -395,7 +439,7 @@ class RealServerTest {
         assertTrue(master.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "auth-$rq", gen).ok)
         val st = second.link.status().value!!
         assertTrue(second.link.submitIntent("KEEP_OFF", st.intentGen, "intent-1").ok)           // another phone chooses Keep OFF after the authorization
-        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().isEmpty())
+        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1.0 }, interlocks = { _, _ -> emptyList() }).process().isEmpty())
         assertEquals(0, breaker.sends)
         assertNull("the voided request is gone from the open list", reqState(second, rq))
     }
@@ -406,7 +450,7 @@ class RealServerTest {
         val rq = GridRequests.submit(second.link, true).value!!
         assertTrue(master.link.sharedEvent("request.authorize", JSONObject().put("requestId", rq), "auth-$rq", gen).ok)
         val nonce = master.link.beginTransfer(second.id).value!!; assertTrue(second.link.acceptTransfer(nonce).ok)
-        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().isEmpty() || breaker.sends == 0)
+        assertTrue(RequestExecutor(master.link, breaker, { gen }, { 1.0 }, interlocks = { _, _ -> emptyList() }).process().isEmpty() || breaker.sends == 0)
         assertEquals(0, breaker.sends)
         val late = master.link.sharedEventRaw("request.execute", JSONObject().put("requestId", rq), "exec-$rq", gen)
         assertNull(late.value); assertEquals("not_controller", late.reason)
@@ -418,14 +462,14 @@ class RealServerTest {
         var clock = 0L
         val slow = FakeBreaker(closed = false)
         val rq = GridRequests.submit(second.link, true).value!!
-        val out = RequestExecutor(master.link, slow, { gen }, { 1.0 }, mono = { clock.also { clock += 11_000 } }).process()
+        val out = RequestExecutor(master.link, slow, { gen }, { 1.0 }, mono = { clock.also { clock += 11_000 } }, interlocks = { _, _ -> emptyList() }).process()
         assertEquals("ABANDONED", out.single().result); assertEquals(0, slow.sends)
         assertEquals("a request that was never sent is closed as refused, not left hanging", "REJECTED", reqState(second, rq).let { it ?: "REJECTED" })
         // 2. The authority changes after the final check but before the physical write: the actuator's own fence call says no.
         val rq2 = GridRequests.submit(second.link, false).value!!
         var authorityMoved = false
         val moved = FakeBreaker(closed = true, onRead = { authorityMoved = true })      // the authority changes right after the executor's last check
-        val out2 = RequestExecutor(master.link, moved, { if (authorityMoved) gen + 1 else gen }, { 1.0 }).process()
+        val out2 = RequestExecutor(master.link, moved, { if (authorityMoved) gen + 1 else gen }, { 1.0 }, interlocks = { _, _ -> emptyList() }).process()
         assertEquals(0, moved.sends); assertEquals("the actuator's own fence refused the write", 1, moved.fenceRefused)
         assertTrue("never reported as done: ${out2.single().result}", out2.single().result in setOf("ABANDONED", "REJECTED", "UNCONFIRMED"))
         assertNotEquals(rq, rq2)
@@ -442,7 +486,7 @@ class RealServerTest {
                 assertTrue(second.link.submitIntent("KEEP_OFF",current.intentGen,"late-intent-01").ok)
             }
         })
-        val out=RequestExecutor(master.link,breaker,{gen},{null}).process()
+        val out=RequestExecutor(master.link,breaker,{gen},{null}, interlocks = { _, _ -> emptyList() }).process()
         assertTrue(changed);assertEquals(0,breaker.sends);assertEquals(1,breaker.fenceRefused)
         assertNotEquals("CONFIRMED",out.single().result)
         assertTrue(second.link.sharedState(0).value!!.events.none{
@@ -462,7 +506,7 @@ class RealServerTest {
             }
         })
         // Deliberately keep the old local generation cached throughout.
-        val out=RequestExecutor(master.link,breaker,{gen},{null}).process()
+        val out=RequestExecutor(master.link,breaker,{gen},{null}, interlocks = { _, _ -> emptyList() }).process()
         assertTrue(moved);assertEquals(0,breaker.sends);assertEquals(1,breaker.fenceRefused)
         assertNotEquals("CONFIRMED",out.single().result)
         assertTrue(second.link.sharedState(0).value!!.requests.any{it.state=="UNCONFIRMED"})
@@ -490,7 +534,7 @@ class RealServerTest {
         val (master, second, gen) = twoPhones()
         val breaker = FakeBreaker(closed = true, obeys = false)         // asked to open, still reports closed
         val rq = GridRequests.submit(second.link, false).value!!
-        assertEquals("UNCONFIRMED", RequestExecutor(master.link, breaker, { gen }, { 1.0 }).process().single().result)
+        assertEquals("UNCONFIRMED", RequestExecutor(master.link, breaker, { gen }, { 1.0 }, interlocks = { _, _ -> emptyList() }).process().single().result)
         assertEquals(1, breaker.sends)
         val force = master.link.sharedEventRaw("request.confirm", JSONObject().put("requestId", rq).put("outcome", "CONFIRMED"), "force-$rq", gen)
         assertNull("the server refuses CONFIRMED for a request whose read-back differed", force.value)

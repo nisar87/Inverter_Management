@@ -9,11 +9,40 @@ class EnergyDecisionEngineTest {
                      remaining: Long? = 10_000, baseline: Boolean = true, fault: Boolean = false, sustained: Int = 15, sinceSwitch: Int? = 60,
                      perHour: Int = 0, inv: Long? = 30, tuya: Long? = 30, mode: Commissioning = Commissioning.AUTO_ENABLED, prepaidLow: Boolean = false, deficit: Int = 15,
                      discharge: Double? = null, shortfall: Shortfall = Shortfall.UNKNOWN, low: Double? = null, unc: Double? = null,
-                     required: Double? = null, pump: PumpEvidence = PumpEvidence.CLEAR) =
+                     required: Double? = null, pump: PumpEvidence = PumpEvidence.CLEAR, cause: OpenCause = OpenCause.CONTROLLER_CONFIRMED) =
         Snapshot(inv, tuya, closed, solar, load, reserve, ext, remaining, baseline, fault, prepaidLow, sustained, sinceSwitch, perHour, mode, deficit,
-            discharge, shortfall, low, unc, required, pump)
+            discharge, shortfall, low, unc, required, pump, cause)
 
     private fun run(s: Snapshot, i: Intent = Intent.AUTO) = EnergyDecisionEngine.evaluate(s, i)
+
+    // --- Why the breaker is open decides whether closing it is even a candidate (AUD-02, GAP-02) ---
+
+    @Test fun anUnexplainedOpeningIsNeverReclosedByAutoOrKeepOn() {
+        for (cause in listOf(OpenCause.EXTERNAL_UNEXPLAINED, OpenCause.TRIP_SUSPECTED, OpenCause.UNKNOWN)) {
+            val auto = run(snap(closed = false, solar = 100.0, reserve = 10.0, cause = cause))
+            assertEquals(Action.ALERT_ONLY, auto.action); assertEquals("OPEN_CAUSE_" + cause.name, auto.reasons.first())
+            val keepOn = run(snap(closed = false, cause = cause), Intent.KEEP_ON)
+            assertEquals(Action.ALERT_ONLY, keepOn.action); assertTrue("OPEN_CAUSE_" + cause.name in keepOn.reasons)
+            assertFalse(auto.actuate || keepOn.actuate)
+        }
+    }
+
+    @Test fun theDefaultOpenCauseIsUnknownSoAnUnclassifiedSnapshotCannotClose() {
+        val s = Snapshot(30, 30, false, 100.0, 900.0, 10.0, 0.0, 10_000, true, false, false, 15, 60, 0, Commissioning.AUTO_ENABLED, 15)
+        assertEquals(OpenCause.UNKNOWN, s.openCause)
+        assertNotEquals(Action.REQUEST_ON, run(s).action); assertNotEquals(Action.REQUEST_ON, run(s, Intent.KEEP_ON).action)
+    }
+
+    @Test fun aControllerConfirmedOpeningIsOnlyNecessaryAndKeepsTheOtherChecks() {
+        assertEquals(Action.REQUEST_ON, run(snap(closed = false, solar = 100.0, reserve = 10.0)).action)
+        assertEquals(Action.ALERT_ONLY, run(snap(closed = false, solar = 100.0, reserve = 10.0, remaining = 0)).action)
+        assertEquals(Action.ALERT_ONLY, run(snap(closed = false, solar = 100.0, reserve = 10.0, fault = true)).action)
+        assertEquals(Action.HOLD, run(snap(closed = false, solar = 100.0, reserve = 10.0, sinceSwitch = 3)).action)
+    }
+
+    @Test fun aClosedBreakerIsUnaffectedByAStaleOpenCause() {
+        assertEquals(Action.REQUEST_OFF, run(snap(cause = OpenCause.TRIP_SUSPECTED)).action)
+    }
 
     @Test fun stableSurplusAllowsOff() = assertEquals(Action.REQUEST_OFF, run(snap()).action)
 

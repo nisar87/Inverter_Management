@@ -4,7 +4,6 @@ import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.db.MeterRepository
-import pk.nisar.solarmaster.service.SimController
 import pk.nisar.solarmaster.service.TuyaMonitor
 import java.time.Instant
 import java.time.ZoneId
@@ -26,9 +25,8 @@ object ChargeRecoveryRepository{
         DeviceLinkRepository.state.value.status?.generation,DeviceLinkRepository.state.value.status?.intentGen,
         Store.s("vendor_zone","Asia/Karachi"),WeatherRepository.site()?.let(WeatherRepository::key),
         Store.s("intent_mode","AUTO")).joinToString("|"))
-    private fun autoIntent():Boolean =
-        if(DeviceLinkRepository.configured)DeviceLinkRepository.sharedIntent(DeviceLinkRepository.monoClock())==Intent.AUTO
-        else SimController.intent==Intent.AUTO && Store.s("install_member","").isBlank()
+    // Same membership rule as every other decision entry point: a member is never standalone.
+    private fun autoIntent():Boolean = DeviceLinkRepository.decisionIntent(DeviceLinkRepository.monoClock())==Intent.AUTO
 
     fun current(s:ChargeRecoverySnapshot?,now:Long):ChargeRecoverySnapshot?=
         s?.takeIf{ProductAnalysis.allowed() && autoIntent() && it.configuration==configuration(SystemProfile.current()) &&

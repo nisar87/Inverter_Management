@@ -436,6 +436,22 @@ object DeviceLinkRepository {
         }
     }
 
+    /**
+     * One rule for every decision entry point (background simulation, the dashboard, recovery planning): a phone that has ever
+     * joined an installation is never standalone, whatever happened to its credential, keystore or connection. Such a phone has an
+     * instruction only while the server confirms it; otherwise null, and decisions hold. A phone that never joined uses its own choice.
+     */
+    fun decisionIntent(mono: Long = monoClock()): Intent? =
+        if (member) sharedIntent(mono) else runCatching { Intent.valueOf(Store.s("intent_mode", "AUTO")) }.getOrDefault(Intent.AUTO)
+
+    /** Whether this phone may decide right now: standalone, or the freshly confirmed controller of its installation. */
+    fun mayDecide(mono: Long = monoClock()): Boolean =
+        if (!member) mayRunAutonomous(mono) else mayRunAutonomous(mono) && state.value.role(mono) == DeviceRole.CONTROLLER
+
+    @Volatile private var gridUnresolved: Pair<Boolean, Long>? = null
+    /** Whether a grid request is past authorization or unconfirmed, as last read by the request executor; null when not read recently. */
+    fun gridCommandsUnresolved(mono: Long = monoClock()): Boolean? = gridUnresolved?.takeIf { mono - it.second in 0..30_000L }?.first
+
     /** The shared instruction, only while the server confirmed it recently. Offline or unconfirmed means no shared instruction. */
     fun sharedIntent(mono: Long = monoClock()): Intent? {
         val s = state.value
@@ -562,7 +578,11 @@ object DeviceLinkRepository {
         val st = state.value
         if (!mayRunAutonomous() || st.status==null) return
         val solar = pk.nisar.solarmaster.service.Engine.status.value?.pvWatt
-        try { RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock).process() } catch (e: Exception) { }
+        try {
+            RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
+                interlocks = { on, other -> pk.nisar.solarmaster.service.SimController.interlocksFor(on, other) },
+                onPage = { gridUnresolved = it to monoClock() }).process()
+        } catch (e: Exception) { }
     }
 
     /** Ask for the breaker to be switched. Any authorized phone may ask; only the master can act, and only when switching is enabled. */

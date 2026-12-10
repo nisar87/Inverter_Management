@@ -208,7 +208,7 @@ fun GridControl() {
             }
             asked?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         }
-        d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull()?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
+        d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull { it != "INTERLOCK" }?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
             color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
         link.notice?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
