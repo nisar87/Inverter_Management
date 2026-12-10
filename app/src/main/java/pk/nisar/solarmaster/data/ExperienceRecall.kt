@@ -73,6 +73,9 @@ object ExperienceRecall {
             mapOf("demandMarginFactor" to it.second.demandMarginFactor, "extraReservePct" to it.second.extraReservePct)))) } ?: emptyMap())
         scope = runCatching { currentScope() }.getOrNull()
     }
-    /** Forces the next [refresh] (after an equipment change or a restore). */
-    fun invalidate() { lastAt = 0L; scope = null }
+    /**
+     * Forces the next [refresh] (after new knowledge, an equipment change or a restore). What was recalled stays in use until then:
+     * the scope check alone keeps it from applying to other equipment, and clearing it would briefly plan with less caution.
+     */
+    fun invalidate() { lastAt = 0L }
 }

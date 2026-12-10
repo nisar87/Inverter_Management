@@ -215,6 +215,10 @@ object ArchiveRepository {
     }
 
     private fun problem(text: String) { Store.quiet(k("problem"), text); refreshStatus(text) }
+    /** After the owner reconnects Google Drive. */
+    fun clearProblem() { Store.quiet(k("problem"), ""); refreshStatus() }
+    /** After the owner disconnected Google Drive: backups paused, said plainly until reconnected. */
+    fun disconnected() = problem("Google access removed. Backups are paused; reconnect Google Drive to resume.")
 
     /** LAI-10: archives this Google account holds (opaque ids). */
     fun discover(svc: DriveService): List<Pair<String, Long?>> {

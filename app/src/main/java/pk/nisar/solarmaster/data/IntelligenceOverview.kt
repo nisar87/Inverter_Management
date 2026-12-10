@@ -9,7 +9,7 @@ import pk.nisar.solarmaster.core.*
  */
 object IntelligenceOverview {
     data class NightRow(val date: String, val strategy: String?, val demandWithinBand: Boolean?, val reserveChecked: Boolean, val note: String?)
-    data class ConsultRow(val date: String, val trigger: String, val validation: String, val reason: String, val model: String?)
+    data class ConsultRow(val date: String, val trigger: String, val validation: String, val reason: String, val model: String?, val costMicroUsd: Long? = null)
     data class KnowledgeRow(val revision: Int, val status: String, val origin: String, val factor: Double?, val extraPct: Double?, val support: Int, val contradict: Int, val note: String?,
                             val kind: PrincipleKind = PrincipleKind.NIGHT_DEMAND, val values: String = "")
     data class BankRow(val epoch: String, val chemistry: String, val nominalKwh: Double?, val since: String, val retired: String?, val share: String?, val ledger: String? = null)
@@ -27,7 +27,7 @@ object IntelligenceOverview {
         val decisions = episodes.map { e -> val o = e.outcome?.let { runCatching { JSONObject(it) }.getOrNull() }
             NightRow(date(e.startedAt), e.chosen, o?.let { if (it.isNull("demandWithinBand")) null else it.getBoolean("demandWithinBand") },
                 o?.optBoolean("reserveComparable") == true, o?.optString("note")?.ifEmpty { null } ?: if (e.outcomeStatus == "PENDING") "Night not finished yet." else null) }
-        val consult = db?.experience()?.consultations(10).orEmpty().map { ConsultRow(date(it.createdAt), it.trigger, it.validation, it.validationReason, it.model) }
+        val consult = db?.experience()?.consultations(10).orEmpty().map { ConsultRow(date(it.createdAt), it.trigger, it.validation, it.validationReason, it.model, it.costMicroUsd) }
         val knowledge = PrincipleKind.values().flatMap { kind -> db?.experience()?.knowledgeHistory(kind.key).orEmpty().map { kind to it } }
             .sortedByDescending { it.second.updatedAt }.take(12).map { (kind, k) ->
             val p = Principle.of(kind, JSONObject(k.parameters))

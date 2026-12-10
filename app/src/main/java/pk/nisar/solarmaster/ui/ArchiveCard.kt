@@ -50,6 +50,7 @@ fun ArchiveCard() {
                     if (key == null) note = "Google Drive could not be reached. Try again later." else recoveryShown = key }
                 "recover" -> { archives = withContext(Dispatchers.IO) { runCatching { ArchiveRepository.discover(svc).map { it.first } }.getOrDefault(emptyList()) }
                     wantRecover = true; if (archives.isEmpty()) note = "No Solar Master archive was found in this Google account." }
+                else -> { ArchiveRepository.clearProblem(); note = "Google Drive connected again. Backups resume on their own." }
             }
             busy = false
         }
@@ -75,6 +76,17 @@ fun ArchiveCard() {
                 ?: "No verified backup yet.", color = C.text, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             st.pendingSince?.let { Text("Changes waiting since ${java.time.Instant.ofEpochMilli(it).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDate()}", color = C.dim, fontSize = 13.sp) }
             st.problem?.let { Text(it, color = C.warn, fontSize = 13.sp) }
+            st.verifiedThroughMs?.let { Text("Recoverable up to: " + java.time.Instant.ofEpochMilli(it).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDateTime().toString().replace('T', ' ').take(16), color = C.dim, fontSize = 13.sp) }
+            // LAI-FINAL-08: the owner can withdraw Google access at any time; backups pause, everything else keeps working.
+            if (!Store.b("archive_drive_authorised", false)) Button(enabled = !busy, onClick = { authorise("reconnect") }, modifier = Modifier.padding(top = 6.dp)) { Text("Reconnect Google Drive") }
+            else TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    withContext(Dispatchers.IO) { GoogleAuth.tokenOrNull(ctx)?.let { GoogleAuth.revoke(it); GoogleAuth.clearToken(ctx, it) } }
+                    Store.set("archive_drive_authorised", false); ArchiveRepository.disconnected()
+                    note = "Google access removed. The archive already on Drive stays there; nothing on this phone was deleted."; busy = false
+                }
+            }, contentPadding = PaddingValues(0.dp)) { Text("Disconnect Google Drive") }
         } else Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy, onClick = { authorise("setup") }) { Text("Set up backups") }
             OutlinedButton(enabled = !busy, onClick = { authorise("recover") }) { Text("Recover from Drive") }

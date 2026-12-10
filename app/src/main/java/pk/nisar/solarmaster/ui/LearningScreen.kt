@@ -37,7 +37,8 @@ fun LearningScreen() {
         }
         Fold("AI consultations", if (v.consultations.isEmpty()) "None yet (AI is optional and off by default)." else "${v.consultations.size} recent consultations.") {
             v.consultations.forEach { c -> Line("${c.date} · ${c.trigger.lowercase().replace('_', ' ')} · ${c.validation.lowercase().replace('_', ' ')}" +
-                (c.model?.let { " · $it" } ?: "") + (if (c.reason.isNotEmpty()) "\n${c.reason}" else "")) }
+                (c.model?.let { " · $it" } ?: "") + (c.costMicroUsd?.let { " · US$ ${"%.4f".format(it / 1_000_000.0)}" } ?: "") +
+                (if (c.reason.isNotEmpty()) "\n${c.reason}" else "")) }
         }
         Fold("Knowledge development", if (v.knowledge.isEmpty()) "No planning knowledge beyond the built-in rules yet." else "${v.knowledge.size} revisions.") {
             v.knowledge.forEach { k -> Line("${k.kind.title}, revision ${k.revision} (${k.origin.lowercase()}): ${k.status.lowercase().replace('_', ' ')}" +

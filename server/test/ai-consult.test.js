@@ -112,3 +112,17 @@ test('consult-2 over the advisor: daytime evidence and the phone\'s triggers are
   const wrong = new AiAdvisor({ budget: new AiBudget({ file: null, now: () => NOW }), provider: new Fake(reply(good())), prices, enabled: true });
   assert.equal((await wrong.consult(day)).status, 'rejected_output', 'a consult-1 reply to a consult-2 request is not kept');
 });
+
+test('the last quarter of the monthly allowance is kept for safety-relevant and equipment consultations', async () => {
+  const { ESSENTIAL_TRIGGERS } = require('../ai-advisor');
+  const budget = new AiBudget({ file: null, now: () => NOW, capMicroUsd: 20_000 });
+  const provider = new Fake(reply(good2()));
+  const a = new AiAdvisor({ budget, provider, prices, enabled: true });
+  const ask = (trigger, n) => a.consult({ schema: 'consult-2', trigger, evidence: { forecastLowKwh: 10 + n, actualHarvestKwh: 7, shortfallDays: 5, judgedDays: 7, period: 'midday' } });
+  let routine = 0, n = 0;
+  for (; n < 40; n++) { const r = await ask('SEASON_CHANGE', n); if (r.status !== 'ok') { assert.equal(r.status, 'deferred_for_priority'); break; } routine++; }
+  assert.ok(routine > 0 && budget.spent() <= budget.cap * 0.75 + 1, 'routine consultations stop at three quarters');
+  assert.ok(!ESSENTIAL_TRIGGERS.has('SEASON_CHANGE'));
+  assert.equal((await ask('NEW_EQUIPMENT', n + 1)).status, 'ok', 'an equipment change still gets its consultation');
+  assert.ok(budget.spent() <= budget.cap, 'the cap itself is never exceeded');
+});

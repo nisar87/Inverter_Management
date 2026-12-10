@@ -19,6 +19,7 @@ object AiCodec {
     fun reason(code: String?): String = when (code) {
         "disabled", "not_configured" -> "AI is not turned on for this installation."
         "over_cap" -> "This month's AI budget is used up. It renews next month."
+        "deferred_for_priority" -> "Not asked: the rest of this month's AI budget is kept for equipment changes and poor outcomes."
         "suspended" -> "AI spending is paused by the owner."
         "no_evidence" -> "There is not enough qualified evidence from the controller phone yet."
         "not_controller" -> "Only the controller phone requests new AI reports."
