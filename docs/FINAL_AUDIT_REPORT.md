@@ -169,3 +169,19 @@ reviewed; green CI alone never closes an item. `NoActuator` is unchanged; every 
 - A device test of a full-year restore.
 - A device end-to-end test of first and recurring bills for both meters.
 - The next phase, LAI-01 … LAI-14 (received 10 December 2026), starts from this head.
+
+
+## Follow-up: review items R1 … R8 (10 December 2026)
+
+All eight items are complete. Evidence comes from run 48476511642 at `c15f79f` (that head also carries LAI packages 1–7). Results: JVM tests 789 of 789; emulator 104 of 104 (95 main and 9 Room↔Node); lint Error 0 / Warning 27 (unchanged); server tests 192 of 192.
+
+| Item | Result on the device or in CI |
+|---|---|
+| R1 Replay through the planner | `PlanReplayTest` proves no future data leaks into a night's plan; the replay card shows the result. |
+| R2 Frame timing | Measured in-process with FrameMetrics while production screens scroll on the CI emulator (software GPU, debug build): Energy meters p50 52 ms / p90 84 ms; Data p50 51 / p90 84; Maintenance p50 67 / p90 100; Settings p50 50 / p90 84. The demo Home does not scroll, so it draws no frames. These numbers reflect the emulator's software rendering. A release build on the owner's phone is still to be measured (GATE). The adb `gfxinfo` route records 0 frames even with the app focused; the in-process figures are the evidence. |
+| R3 Full-year recovery | `FullYearRecoveryTest`: 525 600 rows, encrypted file 4.24 MB. Export 17.6 s, validation 11.0 s, restore 18.4 s, repeat 26.6 s (nothing added). Peak heap 35 MB of 192 MB. An interrupted restore changed nothing; the result was row-for-row identical. |
+| R4 Bills, both meters, account replacement | Passed against the real server and Room. |
+| R5 The strategy steers decisions | `DecisionPipelineTest`: the plan moves the evening onto the battery in simulation; interlocks still overrule it; manual intent wins. |
+| R6 Honest outcome learning | Episodes are SIMULATED and bound to installation, inverter and authority; only the deciding phone writes them. |
+| R7 Portable knowledge | Restore re-keys installation knowledge to the replacement phone; no authority is restored (device test). |
+| R8 Traceability | `docs/TRACEABILITY.md` is the single current list. |
