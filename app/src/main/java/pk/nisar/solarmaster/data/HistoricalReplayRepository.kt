@@ -33,3 +33,29 @@ object HistoricalReplayRepository {
         return report.takeIf { ProductAnalysis.allowed() && configuration(SystemProfile.current()) == key }
     }
 }
+
+/** Item 1: replay of saved history through the unified planner. Off the main thread; one day of minutes in memory at a time. */
+object PlanReplayRepository {
+    const val DUSK_HOUR = 18; const val DAWN_HOUR = 6
+
+    fun analyze(now: Long = System.currentTimeMillis(), days: Int = 60): PlanReplayReport? {
+        if (!ProductAnalysis.allowed() || days !in 8..365) return null
+        val db = History.meterDatabase() ?: return null
+        val profile = SystemProfile.current()
+        val bank = profile.bankWh.takeIf { it > 0 } ?: return null
+        val zone = MeterAccounting.zone
+        val through = MeterAccounting.date(now).minusDays(2)          // the last night must have ended and its next day too
+        val list = (0 until days).map { through.minusDays((days - 1 - it).toLong()) }.map { date ->
+            fun minute(d: java.time.LocalDate, h: Int) = d.atTime(h, 0).atZone(zone).toEpochSecond() / 60
+            val dayRows = History.trusted(db, minute(date, 0), minute(date.plusDays(1), 0))
+            val harvest = if (dayRows.count { it.pvW != null } >= 1440 * 0.9) dayRows.sumOf { it.pvW ?: 0.0 } / 60_000.0 else null
+            val duskMin = minute(date, DUSK_HOUR)
+            val dusk = dayRows.filter { kotlin.math.abs(it.minute - duskMin) <= 15 && it.reportedSoc != null }.minByOrNull { kotlin.math.abs(it.minute - duskMin) }?.reportedSoc
+            val nightRows = History.trusted(db, duskMin, minute(date.plusDays(1), DAWN_HOUR))
+            val span = (DAWN_HOUR + 24 - DUSK_HOUR) * 60
+            val night = if (nightRows.count { it.loadW != null } >= span * 0.9) nightRows.sumOf { it.loadW ?: 0.0 } / 60_000.0 else null
+            ReplayDay(date, night, harvest, dusk?.takeIf { it in 0.0..100.0 })
+        }
+        return PlanReplay.run(list, bank, Policy(reservePct = profile.reservePct)).takeIf { ProductAnalysis.allowed() }
+    }
+}

@@ -26,6 +26,7 @@ internal fun HistoricalReplayCard() {
     var run by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<HistoricalReplayReport?>(null) }
+    var plans by remember { mutableStateOf<PlanReplayReport?>(null) }
     var expanded by remember { mutableStateOf(false) }
     val allowed = remember(link, version, run) { ProductAnalysis.allowed() }
     LaunchedEffect(run, allowed) {
@@ -33,10 +34,20 @@ internal fun HistoricalReplayCard() {
         if (run == 0 || !allowed) { loading = false; return@LaunchedEffect }
         loading = true
         report = withContext(Dispatchers.IO) { HistoricalReplayRepository.analyze() }
+        plans = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.PlanReplayRepository.analyze() }.getOrNull() }
         loading = false
     }
     Section("Automation replay")
     GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        plans?.takeIf { it.evaluated > 0 }?.let { r ->
+            Text("Night plans on saved data: ${r.evaluated} nights", color = C.text, fontWeight = FontWeight.SemiBold)
+            Text("Planned: " + r.byStrategy.entries.joinToString(", ") { (k, v) -> "$v " + when (k) { Strategy.GRID_ON -> "grid on"
+                Strategy.SOLAR_BATTERY_THROUGH_NIGHT -> "battery all night"; Strategy.SOLAR_BATTERY_THEN_GRID -> "battery then grid"; null -> "no plan" } } +
+                ". Demand inside the planned band on ${r.demandCovered} of ${r.demandChecked} nights. Battery nights below the protected level: ${r.unsafeNights}." +
+                (if (r.cautiousNights > 0) " ${r.cautiousNights} grid nights could have used the battery." else "") +
+                " Nothing was carried out; this checks the planner against what was measured.", color = C.dim, fontSize = T.cap,
+                modifier = Modifier.padding(bottom = 8.dp))
+        }
         Text("Evaluate the switching policy on saved data", color = C.text, fontWeight = FontWeight.SemiBold)
         Text("Read-only analysis of up to 30 completed historical dates. Nothing is sent to the breaker.", color = C.dim, fontSize = T.cap)
         OutlinedButton(onClick = { run++; expanded = false }, enabled = allowed && !loading) {
