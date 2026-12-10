@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import pk.nisar.solarmaster.core.ProviderBudget
 import pk.nisar.solarmaster.core.RateWindow
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -46,28 +47,46 @@ object SolarApi {
     }
 
     @Volatile private var stampsLoaded = false
+    private fun mono() = android.os.SystemClock.elapsedRealtime()
 
     val requestsLastMinute: Int
         @Synchronized get() {
-            val now = System.currentTimeMillis()
-            while (stamps.isNotEmpty() && now - stamps.first() > 60_000) stamps.removeFirst()
+            val live = ProviderBudget.live(stamps.toList(), mono()); stamps.clear(); stamps.addAll(live)
             return stamps.size
         }
 
+    /** The provider pause in force, if any; both clocks must agree it is over (AUD-07). */
+    fun pause(): ProviderBudget.Pause? {
+        val wallUntil = Store.l("paused_until", 0)
+        if (wallUntil <= 0) return null
+        return ProviderBudget.Pause(wallUntil, Store.l("paused_mono_set", Long.MAX_VALUE), Store.l("paused_mono_until", 0))
+    }
+
+    private fun startPause(durationMs: Long) {
+        val p = ProviderBudget.pause(System.currentTimeMillis(), mono(), durationMs)
+        // Never shorten a pause already in force.
+        val old = pause()
+        if (old != null && old.active(System.currentTimeMillis(), mono()) && old.remainingMs(System.currentTimeMillis(), mono()) >= durationMs) return
+        Store.quiet("paused_until", p.wallUntil); Store.quiet("paused_mono_set", p.monoSetAt); Store.quiet("paused_mono_until", p.monoUntil)
+    }
+
     @Synchronized
     private fun permit() {
-        val now = System.currentTimeMillis()
-        val paused = Store.l("paused_until", 0)
-        if (now < paused) throw ApiException(-2, "API paused for safety until " +
-                java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(paused)))
+        val now = System.currentTimeMillis(); val m = mono()
+        pause()?.takeIf { it.active(now, m) }?.let {
+            throw ApiException(-2, "API paused for safety until " +
+                java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(now + it.remainingMs(now, m))))
+        }
         if (!stampsLoaded && Store.ready) {
             stampsLoaded = true
-            RateWindow.parse(Store.s("api_stamps", ""), now).forEach { if (it !in stamps) stamps.addLast(it) }
+            ProviderBudget.restore(Store.s("api_stamps", "").split(",").mapNotNull { it.trim().toLongOrNull() }, now, m)
+                .forEach { stamps.addLast(it) }
         }
-        while (stamps.isNotEmpty() && now - stamps.first() > 60_000) stamps.removeFirst()
+        val live = ProviderBudget.live(stamps.toList(), m); stamps.clear(); stamps.addAll(live)
         if (stamps.size >= MAX_PER_MIN) throw ApiException(-1, "Safety limit: too many requests, wait a minute")
-        stamps.addLast(now)
-        if (Store.ready) Store.quiet("api_stamps", RateWindow.encode(stamps.toList()))
+        stamps.addLast(m)
+        // Persist as wall times so a restart cannot reset the window.
+        if (Store.ready) Store.quiet("api_stamps", RateWindow.encode(stamps.map { now - (m - it) }))
     }
 
     private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {
@@ -100,8 +119,14 @@ object SolarApi {
         transport.newCall(built).execute().use { r ->
             val body = r.body?.string() ?: ""
             if (r.code == 403) {
-                Store.quiet("paused_until", System.currentTimeMillis() + 65 * 60_000L)
+                startPause(ProviderBudget.MAX_PAUSE_MS)
                 throw ApiException(403, "Access denied or rate-limited. Requests paused for 1 hour.")
+            }
+            if (r.code == 429) {
+                // Bounded Retry-After; never an immediate retry (AUD-07).
+                val wait = ProviderBudget.retryAfterMs(r.header("Retry-After"), System.currentTimeMillis())
+                startPause(wait)
+                throw ApiException(429, "The provider asked the app to slow down. Requests paused for ${wait / 60_000} min.")
             }
             if (r.code == 401) throw ApiException(401, "API key rejected (401)")
             val o = try { JSONObject(body) } catch (e: Exception) {
@@ -115,7 +140,21 @@ object SolarApi {
     private fun get(path: String, generation: String? = null) = exec(Request.Builder().url(BASE + path).get(),generation)
 
     private val numRe = Regex("-?\\d+(\\.\\d+)?")
-    fun num(s: String?): Double = s?.let { numRe.find(it)?.value?.toDoubleOrNull() } ?: 0.0
+
+    /**
+     * Strict reading of a provider number (AUD-07): a blank, missing, null-text or non-numeric field is unknown, never 0.
+     * Accepts a number optionally followed by a unit ("12.5", "12.5 kWh"); anything else is unknown.
+     */
+    private val strictNum = Regex("^\\s*(-?\\d+(?:\\.\\d+)?)\\s*[A-Za-z%]{0,4}\\s*$")
+    fun numOrNull(s: String?): Double? {
+        if (s == null || s.equals("null", ignoreCase = true)) return null
+        val v = strictNum.matchEntire(s)?.groupValues?.get(1)?.toDoubleOrNull() ?: return null
+        return v.takeIf { it.isFinite() }
+    }
+
+    /** Days the provider reported with a missing or invalid figure in the last usage request. They are not stored. */
+    @Volatile var incompleteDays: List<String> = emptyList()
+        private set
     private fun nums(s: String?): List<Double> = s?.let { numRe.findAll(it).mapNotNull { m -> m.value.toDoubleOrNull() }.toList() } ?: emptyList()
 
     private fun JSONObject.str(vararg keys: String): String {
@@ -196,20 +235,24 @@ object SolarApi {
         return if (elapsed < 0) -1 else elapsed/60_000L
     }
 
-    private fun day(o: JSONObject, date: String, prefix: String) = DayUsage(
-        date, num(o.str(prefix + "PV_Watt")), num(o.str(prefix + "PV_Batt_Charge")),
-        num(o.str(prefix + "Grid_Batt_Charge")), num(o.str(prefix + "Battery_Load")),
-        num(o.str(prefix + "Grid_Load")), num(o.str(prefix + "Output_Load")),
-        num(o.str(prefix + "Peak_PV")), num(o.str(prefix + "Peak_Load"))
-    )
-
-    private fun dayList(d: JSONObject): List<DayUsage> {
-        val a = d.optJSONArray("Day_Data") ?: return emptyList()
-        return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.has("Date") }
-            .map { day(it, it.getString("Date"), "") }
+    /** A day with any missing, malformed or negative figure is not a day of measurements: null, never a row of zeros. */
+    internal fun day(o: JSONObject, date: String, prefix: String): DayUsage? {
+        val keys = listOf("PV_Watt", "PV_Batt_Charge", "Grid_Batt_Charge", "Battery_Load", "Grid_Load", "Output_Load", "Peak_PV", "Peak_Load")
+        val v = keys.map { k -> numOrNull(o.str(prefix + k))?.takeIf { it >= 0 } ?: return null }
+        return DayUsage(date, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
     }
 
-    fun usageToday(): DayUsage = day(get("usage.php?period=today").getJSONObject("data"), LocalDate.now().toString(), "T_")
+    internal fun dayList(d: JSONObject): List<DayUsage> {
+        val a = d.optJSONArray("Day_Data") ?: return emptyList()
+        val rows = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.has("Date") }
+        val (good, bad) = rows.map { it.getString("Date") to day(it, it.getString("Date"), "") }.partition { it.second != null }
+        incompleteDays = bad.map { it.first }
+        return good.map { it.second!! }
+    }
+
+    /** Today's totals, or null when the provider left any figure out. */
+    fun usageToday(): DayUsage? = day(get("usage.php?period=today").getJSONObject("data"), LocalDate.now().toString(), "T_")
+        .also { incompleteDays = if (it == null) listOf(LocalDate.now().toString()) else emptyList() }
 
     fun usageRange(from: LocalDate, to: LocalDate): List<DayUsage> {
         val out = ArrayList<DayUsage>()
@@ -261,9 +304,10 @@ object SolarApi {
     fun chart(minutes: Int): List<ChartPoint> {
         val a = get("chart.php?duration=${minutes.coerceIn(15, 1440)}").optJSONArray("data") ?: return emptyList()
         return (0 until a.length()).map { a.getJSONObject(it) }.map {
-            ChartPoint(it.optString("timestamp"), num(it.optString("output_load_w")).toFloat(),
-                num(it.optString("pv_watt")).toFloat(), num(it.optString("battery_volt")).toFloat(),
-                num(it.optString("ac_volt")).toFloat())
+            // A missing chart value is a gap (NaN), not a reading of zero.
+            ChartPoint(it.optString("timestamp"), (numOrNull(it.optString("output_load_w", "")) ?: Double.NaN).toFloat(),
+                (numOrNull(it.optString("pv_watt", "")) ?: Double.NaN).toFloat(), (numOrNull(it.optString("battery_volt", "")) ?: Double.NaN).toFloat(),
+                (numOrNull(it.optString("ac_volt", "")) ?: Double.NaN).toFloat())
         }.sortedBy { it.time }
     }
 }

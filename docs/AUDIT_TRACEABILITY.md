@@ -44,10 +44,10 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-08 / AUD-10 | Tariff catalog evidence ends 31 Dec 2026 | 11 | OPEN | |
 | GAP-09 / AUD-09 | No unified, time-consistent decision context | 9 | OPEN | |
 | GAP-10 / AUD-01 | Unenrolled or reinstalled phone with vendor credentials acts as standalone; entry points disagree on membership | 3 (rule), 7 (custody) | IN PROGRESS | `DecisionAuthority` rule used by every decision entry point; design in `docs/OWNERSHIP_AND_ENROLLMENT.md`; host custody and standalone declaration scheduled with step 7 |
-| GAP-11 / AUD-07 | Missing usage and chart values parsed as zero | 4 | OPEN | |
-| GAP-12 / AUD-07 | 429/Retry-After, clock rollback and transfer handling in the provider budget | 4 | OPEN | |
+| GAP-11 / AUD-07 | Missing usage and chart values parsed as zero | 4 | IN PROGRESS | |
+| GAP-12 / AUD-07 | 429/Retry-After, clock rollback and transfer handling in the provider budget | 4 | IN PROGRESS | Transfer: the existing 90 s quiet period after authority change and the server-shared vendor wait cover the 60 s provider window (`work-lease.test.js`) |
 | GAP-13 / AUD-05 | Bill corrections bypass authority | 6 | OPEN | |
-| GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | IN PROGRESS | Room v12 operation identity; PREPARED → lease → REQUESTED; NOT_SENT vs UNCONFIRMED; review from fresh reading, never confirmed |
+| GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | CI VERIFIED | `5d48516`, run 48439517794: JVM 642/642, emulator 72/72 (device `UpgradeTest` validates 11→12 against Room). Room v12 operation identity; PREPARED → lease → REQUESTED; NOT_SENT vs UNCONFIRMED; review from a fresh reading, recorded as REVIEWED, never CONFIRMED |
 | GAP-15 / AUD-12 | Backup is plaintext and limited; needs encrypted, versioned recovery | 13 | OPEN | |
 | GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | OPEN | |
 | GAP-17 | Automatic whole-subnet breaker rediscovery | 5 | OPEN | |

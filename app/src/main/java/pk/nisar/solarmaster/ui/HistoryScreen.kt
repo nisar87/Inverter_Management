@@ -87,7 +87,7 @@ fun HistoryScreen(v: Int) {
             chartMsg?.let { Text(it, color = C.danger, fontSize = 13.sp) }
             if (chart.size > 1) {
                 LineChart(chart)
-                Text("pink = load, yellow = solar  ·  peak load ${chart.maxOf { it.loadW }.toInt()} W", color = C.dim, fontSize = 12.sp)
+                Text("pink = load, yellow = solar  ·  peak load ${chart.map { it.loadW }.filter { it.isFinite() }.maxOrNull()?.toInt()?.toString() ?: "—"} W", color = C.dim, fontSize = 12.sp)
             } else if (!busy) Text("Choose a period to load the curve.", color = C.dim, fontSize = 13.sp)
         }
 
@@ -133,15 +133,20 @@ private fun DayBars(days: List<DayUsage>) {
 
 @Composable
 private fun LineChart(pts: List<ChartPoint>) {
-    val max = (pts.maxOf { maxOf(it.loadW, it.pvW) }).coerceAtLeast(100f)
+    // Missing values are NaN gaps: they are skipped, never drawn as zero.
+    val max = (pts.flatMap { listOf(it.loadW, it.pvW) }.filter { it.isFinite() }.maxOrNull() ?: 0f).coerceAtLeast(100f)
     Canvas(Modifier.fillMaxWidth().height(170.dp)) {
         for (i in 1..3) drawLine(C.line, Offset(0f, size.height * i / 4f), Offset(size.width, size.height * i / 4f), 1f)
         fun line(sel: (ChartPoint) -> Float, color: Color) {
             val p = Path()
+            var pen = false
             pts.forEachIndexed { i, c ->
+                val v = sel(c)
+                if (!v.isFinite()) { pen = false; return@forEachIndexed }
                 val x = size.width * i / (pts.size - 1)
-                val y = size.height - sel(c) / max * size.height
-                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                val y = size.height - v / max * size.height
+                if (!pen) p.moveTo(x, y) else p.lineTo(x, y)
+                pen = true
             }
             drawPath(p, color, style = Stroke(2.dp.toPx()))
         }

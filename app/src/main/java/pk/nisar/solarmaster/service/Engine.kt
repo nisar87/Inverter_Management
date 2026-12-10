@@ -117,7 +117,7 @@ object Engine {
                         Store.quiet("range_synced", today.toString())
                     }
                     // Just after midnight the provider may still send yesterday's totals as "today": wait until 00:20.
-                    if (!java.time.LocalTime.now().isBefore(java.time.LocalTime.of(0, 20))) Store.putDays(listOf(SolarApi.usageToday()))
+                    if (!java.time.LocalTime.now().isBefore(java.time.LocalTime.of(0, 20))) SolarApi.usageToday()?.let { Store.putDays(listOf(it)) }
                     Store.quiet("last_usage_sync", now)
                 }
                 if (force || (!did && now - Store.l("last_fault_sync", 0) > 30 * 60_000L)) {
