@@ -11,9 +11,9 @@ W=$(mktemp -d)
 pull() {  # databases and settings of the stopped app into $1
   mkdir -p "$1"
   for f in history.db history.db-wal history.db-shm shared_minutes.db shared_minutes.db-wal shared_minutes.db-shm; do
-    adb exec-out run-as $PKG cat "databases/$f" > "$1/$f" 2>/dev/null; [ -s "$1/$f" ] || rm -f "$1/$f"
+    adb exec-out run-as $PKG sh -c "test -f databases/$f && cat databases/$f" > "$1/$f" 2>/dev/null; [ -s "$1/$f" ] || rm -f "$1/$f"
   done
-  adb exec-out run-as $PKG cat shared_prefs/solar.xml > "$1/solar.xml" 2>/dev/null; [ -s "$1/solar.xml" ] || rm -f "$1/solar.xml"
+  adb exec-out run-as $PKG sh -c "test -f shared_prefs/solar.xml && cat shared_prefs/solar.xml" > "$1/solar.xml" 2>/dev/null; [ -s "$1/solar.xml" ] || rm -f "$1/solar.xml"
   python3 - "$1" <<'PY'
 import sqlite3, sys, os
 for n in ("history.db", "shared_minutes.db"):

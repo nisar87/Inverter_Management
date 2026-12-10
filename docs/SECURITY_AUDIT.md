@@ -43,6 +43,15 @@ only location, kind and a 10-character fingerprint — never a value. No value w
 - **Diagnostics.** Batches are signed by each phone's Keystore key and validated (signature, identity, time, schema) by pinned,
   reviewed intake code with hash-pinned dependencies; raw lines never enter Git.
 
+## Integration review (11 Dec, 02:02)
+- **Signed release verified as a file and on a device:** `release-verify` checks the signed APK's package, version, certificate and
+  non-debuggable flag against the latest published release and runs it on an emulator, fresh and as an update; only then can
+  `publish` run (main only).
+- **Intake credentials out of the agent's reach:** the intake workflow and its three secrets live in a repository the agent can only
+  read; the agent writes only to a secret-free ledger repository.
+- **Recovery keeps the installation identity** but always creates a new TLS key and a new authority journal; phones re-pair
+  explicitly and retire the lost host's keys.
+
 ## Kept in place
 - CI scans the tree and the full history on every build, the APK of every build, and the added lines of every maintenance change.
 - Recommended owner setting (free for public repositories): Settings → Code security → enable **Secret scanning** and **Push protection**.

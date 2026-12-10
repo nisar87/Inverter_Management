@@ -121,7 +121,8 @@ def snapshot(d):
         con = sqlite3.connect(p)
         tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('android_metadata','room_master_table')")]
         snap["databases"][name] = {"version": con.execute("PRAGMA user_version").fetchone()[0],
-                                   "identity": (con.execute("SELECT identity_hash FROM room_master_table WHERE id=42").fetchone() or [None])[0],
+                                   "identity": (con.execute("SELECT identity_hash FROM room_master_table WHERE id=42").fetchone() or [None])[0]
+                                   if "room_master_table" in [r[0] for r in con.execute("SELECT name FROM sqlite_master")] else None,
                                    "rows": {t: con.execute(f"SELECT COUNT(*) FROM `{t}`").fetchone()[0] for t in tables},
                                    "integrity": con.execute("PRAGMA integrity_check").fetchone()[0]}
         con.close()
