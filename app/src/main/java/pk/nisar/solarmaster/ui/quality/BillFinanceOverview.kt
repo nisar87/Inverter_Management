@@ -152,7 +152,9 @@ private fun BillForecastContent(result: MeterBillProjectionResult?) {
                 ProjectionUnavailable.INVALID_RANGE -> "The usage scenario range is invalid."
                 ProjectionUnavailable.TARIFF_ASSUMPTIONS_UNKNOWN -> "The applicable residential tariff and classification assumptions are not established."
                 ProjectionUnavailable.TARIFF_VERSION_MISMATCH -> "The confirmed tariff version does not match the supported schedule for this billing period."
-                ProjectionUnavailable.TARIFF_NOT_APPLICABLE_TO_FULL_RANGE -> "The full usage range is not supported by the assumed tariff or billing period."
+                ProjectionUnavailable.TARIFF_NOT_APPLICABLE_TO_FULL_RANGE -> pk.nisar.solarmaster.core.finance.TariffRenewal.message(
+                    pk.nisar.solarmaster.core.MeterAccounting.date(System.currentTimeMillis()))
+                    ?: "The full usage range is not supported by the assumed tariff or billing period."
             }, color = C.dim, fontSize = T.cap)
         }
         null -> {

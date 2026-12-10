@@ -92,6 +92,8 @@ internal class TariffSchedule(
  * to carry forward a rate from another billing period. */
 internal class TariffCatalog(schedules: List<TariffSchedule>) {
     private val versions = schedules.sortedBy { it.effectiveFrom }
+    /** Every verified schedule, oldest first (GAP-08 renewal reads their dates). */
+    val schedules: List<TariffSchedule> get() = versions
     init {
         require(versions.map { it.version }.distinct().size == versions.size)
         require(versions.zipWithNext().all { (a, b) -> a.supportedThrough < b.effectiveFrom })
@@ -170,6 +172,23 @@ internal object IescoTariff2026 {
         )
     )
     val catalog = TariffCatalog(listOf(schedule))
+}
+
+/**
+ * GAP-08: what the owner is told when a period is not covered by a verified schedule. Costs are never guessed: they come back only
+ * when a schedule from an official notification (with its source and effective dates) is added to the catalog. Adding one is a
+ * data change in [IescoTariff2026.catalog]'s list, reviewed like code.
+ */
+internal object TariffRenewal {
+    fun lastVerifiedDay(catalog: TariffCatalog = IescoTariff2026.catalog): LocalDate? = catalog.schedules.maxOfOrNull { it.supportedThrough }
+    fun covered(day: LocalDate, catalog: TariffCatalog = IescoTariff2026.catalog): Boolean =
+        catalog.schedules.any { !day.isBefore(it.effectiveFrom) && !day.isAfter(it.supportedThrough) }
+    fun message(today: LocalDate, catalog: TariffCatalog = IescoTariff2026.catalog): String? {
+        if (covered(today, catalog)) return null
+        val last = lastVerifiedDay(catalog) ?: return "No verified tariff schedule is available, so costs are not estimated."
+        return "The tariff for this period is not yet verified. The verified IESCO schedule ends on ${last}; costs are estimated again " +
+            "once the official notification for the new period is added. Units and meter budgets are not affected."
+    }
 }
 
 internal object DomesticTariffEngine {
