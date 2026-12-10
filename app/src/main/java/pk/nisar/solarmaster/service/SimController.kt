@@ -124,10 +124,10 @@ object SimController {
             solarSustainedMin = sustained, minutesSinceSwitch = sinceSwitch, transitionsLastHour = perHour,
             commissioning = Commissioning.SIMULATION, deficitSustainedMin = deficitMin,
             batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
-            reserveRequiredPct = required.pct, pumpEvidence = pumpEvidence,
+            pumpEvidence = pumpEvidence,
             openCause = rec.openCauseNow(now),
             exceptionRemainingHundredths = exceptionRemaining(now)
-        )
+        ).let { DecisionPipeline.snapshot(it, intelligence, planIntent, DecisionPipeline.inWindow(now, night?.fromMinute, night?.toMinute)) }
         lastRequiredPct = required.pct
         lastPumpEvidence = pumpEvidence
         lastLoadW = liveLoad
@@ -146,8 +146,8 @@ object SimController {
             d = when {
                 shared == null -> Decision(Action.HOLD, listOf("LINK_NOT_CONFIRMED"), false)
                 !repo.mayDecide(mono) -> Decision(Action.HOLD, listOf("NOT_CONTROLLER"), false)
-                else -> CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, shared, policy),
-                    scopedEvidence(now, mono, otherUnresolved = repo.gridCommandsUnresolved(mono), manual = shared == Intent.KEEP_ON), policy).let { e ->
+                else -> DecisionPipeline.decide(snap, shared, policy,
+                    scopedEvidence(now, mono, otherUnresolved = repo.gridCommandsUnresolved(mono), manual = shared == Intent.KEEP_ON)).let { e ->
                     // A request needs a live approval for this exact operation; the cached cycle approval is not enough.
                     if ((e.action == Action.REQUEST_ON || e.action == Action.REQUEST_OFF) && !repo.authorizeFor("sim:${now}:${e.action}", mono))
                         Decision(Action.HOLD, listOf("SERVER_APPROVAL_REFUSED") + e.reasons, false) else e
@@ -156,8 +156,7 @@ object SimController {
         } else {
             mode = repo.decisionIntent(mono) ?: Intent.AUTO; roleText = "STANDALONE"
             // A standalone phone has no grid request path at all (no server, no actuator), so no other command can be unresolved.
-            d = CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, mode, policy),
-                scopedEvidence(now, mono, otherUnresolved = false, manual = mode == Intent.KEEP_ON), policy)
+            d = DecisionPipeline.decide(snap, mode, policy, scopedEvidence(now, mono, otherUnresolved = false, manual = mode == Intent.KEEP_ON))
         }
         record(now, d, snap, mode, roleText)
         latest.value = d

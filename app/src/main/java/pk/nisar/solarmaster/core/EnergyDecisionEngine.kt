@@ -24,7 +24,12 @@ data class Snapshot(
     val pumpEvidence: PumpEvidence = PumpEvidence.UNKNOWN,  // disconnection needs CLEAR; the default is deliberately not
     val openCause: OpenCause = OpenCause.UNKNOWN,            // why an open breaker is open; only a confirmed controller opening is ordinary
     /** GAP-07: remaining allowance under the owner's budget exception for the active meter; null when none is in force. */
-    val exceptionRemainingHundredths: Long? = null
+    val exceptionRemainingHundredths: Long? = null,
+    /**
+     * Item 5: the unified plan's strategy for the coming night, present only inside the planning window and only in Auto. It
+     * changes what the engine prefers once every safety, data, dwell, load, pump and reserve gate has passed; it never relaxes one.
+     */
+    val plannedStrategy: Strategy? = null
 )
 
 data class Policy(
@@ -47,6 +52,8 @@ data class Decision(val action: Action, val reasons: List<String>, val actuate: 
  * "Hold" is always a valid answer. The command door runs its own checks again before anything is sent.
  */
 object EnergyDecisionEngine {
+    /** A planned evening opening needs this much reserve above the requirement. */
+    const val PLAN_MARGIN_PCT = 5.0
     /** Necessary, never sufficient: the command interlocks still decide whether a close may be sent (see [CommandInterlocks]). */
     fun reclosable(c: OpenCause) = c == OpenCause.CONTROLLER_CONFIRMED || c == OpenCause.POWER_RESTORE
 
@@ -97,13 +104,20 @@ object EnergyDecisionEngine {
         if (closed) {
             // Grid is on. Candidate OFF only on a stable surplus with a safe reserve and no grid-only load.
             val surplus = s.solarW >= p.solarOffW && s.solarW >= s.loadW
-            if (!surplus) return d(Action.HOLD, "SOLAR_NOT_SUFFICIENT")
+            // The plan may move the evening onto the battery: only a battery strategy, with the same gates as a surplus opening,
+            // and with a margin above the requirement so the grid is not closed again moments later.
+            val planBattery = s.plannedStrategy == Strategy.SOLAR_BATTERY_THROUGH_NIGHT || s.plannedStrategy == Strategy.SOLAR_BATTERY_THEN_GRID
+            if (!surplus && !planBattery) return d(Action.HOLD, if (s.plannedStrategy == Strategy.GRID_ON) "PLAN_GRID_ON" else "SOLAR_NOT_SUFFICIENT")
             if (heavy) return d(Action.HOLD, if (!externalKnown) "EXTERNAL_LOAD_UNKNOWN" else "HEAVY_LOAD_ACTIVE")
             // Positive evidence that the pump is not running is required, not merely the absence of a heavy reading.
             if (s.pumpEvidence != PumpEvidence.CLEAR) return d(Action.HOLD, "PUMP_EVIDENCE_" + s.pumpEvidence.name)
             if (!reserveOk || low == null) return d(Action.HOLD, "RESERVE_UNKNOWN")
             if (uncertain) return d(Action.HOLD, "RESERVE_UNCERTAIN")
             if (low < needPct) return d(Action.HOLD, "RESERVE_LOW")
+            if (!surplus) {
+                if (low < needPct + PLAN_MARGIN_PCT) return d(Action.HOLD, "PLAN_BATTERY_MARGIN")
+                return d(Action.REQUEST_OFF, "PLAN_" + s.plannedStrategy!!.name)
+            }
             if (s.solarSustainedMin < p.dwellMin) return d(Action.HOLD, "WAITING_FOR_STABLE_SUN")
             return d(Action.REQUEST_OFF, "SOLAR_SUFFICIENT")
         } else {
@@ -120,6 +134,10 @@ object EnergyDecisionEngine {
             if (!reserveNeeded && !deficit) return d(Action.HOLD, if (lowSolar) "LOW_SOLAR_NO_DEFICIT" else "SOLAR_IN_BAND")
             if (!budgetOk) return d(Action.ALERT_ONLY, "METER_LOCKED")
             if (reserveNeeded) return d(Action.REQUEST_ON, "RESERVE_NEEDED")
+            // A battery plan carries the night on the battery while the reserve stays above the requirement (and is certain enough);
+            // the requirement itself already includes tonight's high demand. Grid-on plans keep the existing behaviour.
+            if ((s.plannedStrategy == Strategy.SOLAR_BATTERY_THROUGH_NIGHT || s.plannedStrategy == Strategy.SOLAR_BATTERY_THEN_GRID) &&
+                reserveOk && low != null && !uncertain && low >= needPct) return d(Action.HOLD, "PLAN_" + s.plannedStrategy.name)
             // A passing cloud must not bring the grid back: the shortfall has to persist.
             if (s.shortfall == Shortfall.PASSING_CLOUD || s.deficitSustainedMin < p.deficitSustainedMin) return d(Action.HOLD, "WAITING_FOR_SUSTAINED_DEFICIT")
             if (!reserveOk) return d(Action.REQUEST_ON, "RESERVE_UNKNOWN_DISCHARGING")

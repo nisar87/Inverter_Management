@@ -137,6 +137,17 @@ object DeviceLinkRepository {
     /** The scope local evidence is bound to: this installation membership, or this phone alone (CP1-03). */
     fun evidenceScope(): String = identity()?.let { "i-" + scopeOf(it) } ?: if (member) "member-unlinked" else "standalone"
 
+    /**
+     * Item 7: the scope PORTABLE installation knowledge is kept under (plan outcomes, whole-house history, shared reports). It names
+     * the installation, not this phone's membership: the host's TLS installation id when pinned, otherwise the server origin; a phone
+     * alone is "standalone". A replacement phone of the same installation therefore finds the same knowledge, while everything that
+     * carries authority (alerts outbox, billing epochs, exceptions, breaker record) stays bound to [evidenceScope] and is never carried.
+     */
+    fun installationScope(): String = identity()?.let { id ->
+        tlsAnchor()?.installation?.takeIf { it.isNotBlank() }?.let { "inst-" + it.take(40) }
+            ?: ("origin-" + java.security.MessageDigest.getInstance("SHA-256").digest(id.origin.toByteArray()).take(8).joinToString("") { "%02x".format(it) })
+    } ?: if (member) "member-unlinked" else "standalone"
+
     private fun scopeOf(id: Identity) = java.security.MessageDigest.getInstance("SHA-256").digest((id.origin + "|" + deviceId()).toByteArray()).take(6).joinToString("") { "%02x".format(it) }
     val configured: Boolean get() = identity() != null
     /**

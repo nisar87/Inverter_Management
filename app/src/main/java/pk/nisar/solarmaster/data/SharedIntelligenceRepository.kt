@@ -54,7 +54,7 @@ object SharedIntelligenceRepository {
             SharedMaintenance(m.task.name.lowercase(), m.task.title.take(120), when { m.outcome == MaintenanceOutcome.ATTENTION -> "ATTENTION"; overdue -> "DUE"; else -> "OK" },
                 m.due.atStartOfDay(zone).toInstant().toEpochMilli()) }
         val abnormal = PlanOutcomeRepository.scores().takeLast(7).filter { it.optBoolean("demandWithinBand", true) == false }
-            .map { val d = java.time.Instant.ofEpochSecond(it.optLong("night") * 60).atZone(MeterAccounting.zone).toLocalDate()
+            .map { val d = java.time.Instant.ofEpochSecond(it.optLong("from") * 60).atZone(MeterAccounting.zone).toLocalDate()
                 "Night of ${d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH))}: demand ${"%.1f".format(it.optDouble("actualNightKwh"))} kWh, above the learned high" }.take(10)
         val evidence = pk.nisar.solarmaster.service.SimController.lastPumpEvidence?.name ?: "UNKNOWN"
         val reports = ReportShare.local(now).take(10)
@@ -94,7 +94,7 @@ object SharedIntelligenceRepository {
 
 /** Reports shared with every phone: the controller's own periodic health report text; AI reports join through [AiReports]. */
 object ReportShare {
-    private fun key() = "shared_reports_" + DeviceLinkRepository.evidenceScope()
+    private fun key() = PortableKnowledge.key("shared_reports_")
     fun local(now: Long): List<SharedReport> = runCatching {
         val a = org.json.JSONArray(Store.s(key(), "[]"))
         (0 until a.length()).map { a.getJSONObject(it) }.map { SharedReport(it.getString("kind"), it.getString("period"), it.getString("text"),

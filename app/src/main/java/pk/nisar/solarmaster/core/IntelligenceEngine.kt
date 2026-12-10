@@ -174,3 +174,21 @@ object PlanScoring {
         conservative = if (p.dawnLowPct == null || actualDawnPct == null) null else actualDawnPct >= p.dawnLowPct - 2.0,
         demandWithinBand = if (p.nightHighKwh == null || actualNightKwh == null) null else actualNightKwh <= p.nightHighKwh * 1.05)
 }
+
+/**
+ * Item 5: the production decision path in one pure function, used by [pk.nisar.solarmaster.service.SimController]. The plan sets the
+ * reserve requirement always and the strategy only inside its planning window and only in Auto; the engine then decides, and the
+ * command interlocks — computed from independent evidence — have the last word.
+ */
+object DecisionPipeline {
+    /** From one hour before the night begins until it ends. */
+    fun inWindow(nowMs: Long, fromMinute: Long?, toMinute: Long?): Boolean {
+        if (fromMinute == null || toMinute == null) return false
+        val m = nowMs / 60_000L
+        return m in (fromMinute - 60)..toMinute
+    }
+    fun snapshot(base: Snapshot, plan: IntelligencePlan, intent: Intent, window: Boolean): Snapshot =
+        base.copy(reserveRequiredPct = plan.requiredReservePct, plannedStrategy = if (intent == Intent.AUTO && window) plan.chosen else null)
+    fun decide(snap: Snapshot, intent: Intent, policy: Policy, evidence: InterlockEvidence): Decision =
+        CommandInterlocks.apply(EnergyDecisionEngine.evaluate(snap, intent, policy), evidence, policy)
+}

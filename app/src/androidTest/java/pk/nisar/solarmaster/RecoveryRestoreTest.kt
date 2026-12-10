@@ -29,6 +29,7 @@ class RecoveryRestoreTest {
         source.sources().add(HistorySourceRow("live-inverter", "inverter", "live", 1, "local-digest", 1, "VERIFIED", "live"))
         source.telemetry().insert((0 until 2000L).map { row(29_000_000 + it, it.toDouble()) })
         repeat(3) { source.decisions().add(DecisionRow(0, 1_765_000_000_000 + it, "AUTO", "HOLD", "SIMULATION", false, "SIMULATION", "inputs $it")) }
+        Store.quiet("plan_outcomes_i-0ldphone01", "[{\"from\":1}]"); Store.quiet("plan_outcomes_standalone", "")
         RecoveryRepository.database = { source }
         file.bufferedWriter().use { RecoveryRepository.create(it, pass) }
         RecoveryRepository.database = { target }
@@ -47,6 +48,13 @@ class RecoveryRestoreTest {
         assertNull(again.added["telemetry"]); assertEquals(2000L, again.present["telemetry"]); assertEquals(3L, again.present["decision"])
         assertTrue(again.summary().contains("already here"))
         assertFalse(RecoveryRepository.interrupted())
+    }
+
+    @Test fun portableKnowledgeFromAnOldPhoneScopeBelongsToThisInstallationAfterRestore() {
+        Store.quiet("plan_outcomes_i-0ldphone01", ""); Store.quiet("plan_outcomes_standalone", "")
+        RecoveryRepository.apply(file, pass, RecoveryRepository.review(file, pass))
+        assertEquals("[{\"from\":1}]", Store.s(pk.nisar.solarmaster.data.PortableKnowledge.key("plan_outcomes_"), ""))
+        assertTrue("no authority-bound pending record is restored", Store.s("plan_pending_standalone", "").isEmpty())
     }
 
     @Test fun existingRowsAreKeptNotReplaced() {

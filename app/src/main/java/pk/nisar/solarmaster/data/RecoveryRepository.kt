@@ -226,8 +226,9 @@ object RecoveryRepository {
             val config = LinkedHashMap<String, Any>()
             for (p in prefs) {
                 val v: Any = when (p.getString("type")) { "B" -> p.getBoolean("v"); "I" -> p.getInt("v"); "L" -> p.getLong("v"); "F" -> p.getDouble("v").toFloat(); else -> p.getString("v") }
-                val k = p.getString("k")
-                if (Store.allPrefs()[k] != null) continue          // nothing already on this phone is replaced
+                // Item 7: portable installation knowledge saved under any phone's scope belongs to this installation now.
+                val k = PortableKnowledge.family(p.getString("k"))?.let { PortableKnowledge.key(it) } ?: p.getString("k")
+                val existing = Store.allPrefs()[k]; if (existing != null && existing != "") continue          // nothing already on this phone is replaced
                 if (p.getString("kind") == "config") { if (pk.nisar.solarmaster.core.Backup.portableValue(k, v)) { config[k] = v; settings++ } }
                 else if (evidencePref(k, v)) { Store.restoreEvidence(k, v); settings++ }
             }

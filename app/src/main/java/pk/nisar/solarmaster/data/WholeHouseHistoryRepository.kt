@@ -5,7 +5,7 @@ import pk.nisar.solarmaster.core.*
 
 /** T03: the owner's whole-house history, kept per installation scope on this phone and in the recovery package. */
 object WholeHouseHistoryRepository {
-    private fun key() = "whole_house_history_" + DeviceLinkRepository.evidenceScope()
+    private fun key() = PortableKnowledge.key("whole_house_history_")
     val entries = MutableStateFlow<List<WholeHouseEntry>>(emptyList())
     fun load(): List<WholeHouseEntry> = WholeHouseHistory.decode(Store.s(key(), "[]")).also { entries.value = it }
     private fun save(list: List<WholeHouseEntry>) { Store.quiet(key(), WholeHouseHistory.encode(list)); entries.value = list }
