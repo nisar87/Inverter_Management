@@ -144,7 +144,7 @@ jobs:
 
   android-device:
     # M04: maintenance and rollback branches get the complete device suite before anything can be published.
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/claude/maint-') || startsWith(github.ref, 'refs/heads/claude/rollback-') || github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/claude/maint-') || startsWith(github.ref, 'refs/heads/claude/rollback-') || github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration' || github.ref == 'refs/heads/chatgpt/v2-final-integration' || github.ref == 'refs/heads/chatgpt/intensive-learning'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
