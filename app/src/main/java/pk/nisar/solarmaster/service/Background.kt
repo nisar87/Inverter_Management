@@ -14,7 +14,7 @@ import pk.nisar.solarmaster.data.Store
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: Exception) { }
         if (!Engine.serviceRunning) {
             Engine.pollStatus(applicationContext)
             Engine.syncUsage(applicationContext)
@@ -28,7 +28,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 class TunerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: Exception) { }
         if (!pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) return Result.success()
         try { pk.nisar.solarmaster.core.TunerRun.daily(applicationContext) } catch (e: Exception) { }
         return Result.success()
@@ -42,7 +42,7 @@ class MaintenanceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         Store.init(applicationContext)
         // Only the eligible master or genuine standalone phone issues autonomous reminders/reports.
         if (pk.nisar.solarmaster.data.DeviceLinkRepository.member) {
-            try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+            try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
         }
         if (!pk.nisar.solarmaster.data.ProductAnalysis.allowed()) return@withContext Result.success()
         // Due inspections take precedence over optional energy report work.
@@ -109,7 +109,7 @@ class AiReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         if (pk.nisar.solarmaster.ui.Demo.on) return@withContext Result.success()
         Store.init(applicationContext)
         if (!Store.b("ai_auto", false) || !pk.nisar.solarmaster.data.DeviceLinkRepository.configured) return@withContext Result.success()
-        try { pk.nisar.solarmaster.data.DeviceLinkRepository.sync() } catch (e: Exception) { }
+        try { pk.nisar.solarmaster.data.DeviceLinkRepository.backgroundSync() } catch (e: Exception) { }
         if (!pk.nisar.solarmaster.data.ProductAnalysis.allowed()) return@withContext Result.success()
         try {
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))

@@ -130,7 +130,8 @@ object HistoricalAutomationReplay {
                 reserveLowPct = ASSUMED_RESERVE, reserveUncertaintyPct = 0.0,
                 reserveRequiredPct = policy.reservePct, externalLoadW = 0.0,
                 remainingHundredths = ASSUMED_ALLOWANCE, baselineKnown = true,
-                minutesSinceSwitch = lastSwitch?.let { ((now - it) / 60_000L).toInt() },
+                // Scenario assumption, like the reserve above: the scenario breaker starts settled, with no change before the segment.
+                minutesSinceSwitch = lastSwitch?.let { ((now - it) / 60_000L).toInt() } ?: Int.MAX_VALUE,
                 transitionsLastHour = switches.size, pumpEvidence = PumpEvidence.CLEAR,
                 // The scenario breaker starts closed; any opening in it is the replay's own controller decision.
                 openCause = OpenCause.CONTROLLER_CONFIRMED

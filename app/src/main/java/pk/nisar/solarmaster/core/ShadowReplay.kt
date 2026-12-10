@@ -27,7 +27,9 @@ object ShadowReplay {
             mode: Commissioning = Commissioning.SIMULATION, startClosed: Boolean = true,
             // Replay assumption, stated explicitly: a replay that starts open treats that opening as the controller's own.
             // Openings made by the replay itself are always the controller's. Live operation classifies real openings instead.
-            initialOpenCause: OpenCause = OpenCause.CONTROLLER_CONFIRMED): ReplayResult {
+            initialOpenCause: OpenCause = OpenCause.CONTROLLER_CONFIRMED,
+            /** Scenario assumption: the replayed breaker had not changed for a long time before the first sample (CP1-03 makes it explicit). */
+            settledBeforeStart: Boolean = true): ReplayResult {
         val solarBand = SolarBand(policy.solarOffW)
         val deficitBand = ConditionBand()
         val peaks = ArrayDeque<Pair<Long, Double>>()
@@ -51,7 +53,8 @@ object ShadowReplay {
                 solarW = s.solarW, loadW = s.loadW, reservePct = s.reservePct, externalLoadW = s.externalW,
                 remainingHundredths = s.remainingHundredths, baselineKnown = s.remainingHundredths != null,
                 faultOrTrip = false, prepaidLow = false, solarSustainedMin = solarBand.update(s.tMs, sol),
-                minutesSinceSwitch = lastSwitch?.let { ((s.tMs - it) / 60_000L).toInt() }, transitionsLastHour = switches.size,
+                minutesSinceSwitch = lastSwitch?.let { ((s.tMs - it) / 60_000L).toInt() } ?: Int.MAX_VALUE.takeIf { settledBeforeStart },
+                transitionsLastHour = switches.size.takeIf { settledBeforeStart || lastSwitch != null },
                 commissioning = mode, deficitSustainedMin = deficitMin, batteryDischargeW = s.dischargeW, shortfall = shortfall,
                 reserveLowPct = s.reserveLowPct, reserveUncertaintyPct = s.reserveUncertaintyPct,
                 reserveRequiredPct = s.requiredReservePct, pumpEvidence = pump,

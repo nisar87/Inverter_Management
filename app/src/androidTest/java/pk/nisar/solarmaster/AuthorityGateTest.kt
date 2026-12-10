@@ -125,6 +125,26 @@ class AuthorityGateTest {
         assertTrue("an interleaved tick renews the work lease", DeviceLinkRepository.vendorAllowed())
     }
 
+    /**
+     * CP1-08, second mechanism, reproduced with latches (no sleeps): a sync withdraws the lease while it runs, so a scheduled worker's
+     * sync overlapping a test's assertion read "not allowed". Background callers therefore go through [DeviceLinkRepository.backgroundSync],
+     * which does nothing once the loops are stopped.
+     */
+    @Test fun anOverlappingSyncWithdrawsPermissionWhileItRunsAndBackgroundSyncsStayQuietInTests() {
+        server.iAmController = true; DeviceLinkRepository.sync(mono); assertTrue(DeviceLinkRepository.vendorAllowed())
+        val entered = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+        server.onLease = { entered.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        val other = Thread { DeviceLinkRepository.sync(mono) }; other.start()
+        assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        assertFalse("permission is withdrawn while another sync is in flight", DeviceLinkRepository.vendorAllowed())
+        release.countDown(); other.join(10_000); server.onLease = null
+        assertTrue(DeviceLinkRepository.vendorAllowed())
+        assertTrue(DeviceLinkRepository.quiesced)
+        server.iAmController = false
+        DeviceLinkRepository.backgroundSync()
+        assertTrue("a background caller changed nothing while quiesced", DeviceLinkRepository.vendorAllowed())
+    }
+
     @Test fun failedHeartbeatOrLeaseImmediatelyWithdrawsPermission(){
         server.iAmController=true;DeviceLinkRepository.sync(mono);assertTrue(DeviceLinkRepository.vendorAllowed())
         server.heartbeatOk=false;mono+=1000;DeviceLinkRepository.sync(mono)

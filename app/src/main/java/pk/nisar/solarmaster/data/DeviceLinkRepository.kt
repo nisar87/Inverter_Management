@@ -684,6 +684,7 @@ object DeviceLinkRepository {
      * authority (status, heartbeat, approval), shared data (bounded, cancellable, single-flight) and command requests.
      */
     @Synchronized fun startLoop() {
+        quiesced = false
         if (loops.any { it.isActive }) return
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
         fun every(ms: Long, body: () -> Unit) = scope.launch {
@@ -692,15 +693,27 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); retryCooldown(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { syncShared(); retryCooldown(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
     }
 
     /**
      * Stops the background loops. Instrumentation tests inject a transport and a clock into this singleton; a loop tick landing
      * between a test's clock step and its assertion would renew a lease the test expects to have expired (CP1-08).
      */
-    @Synchronized fun stopLoop() { loops.forEach { it.cancel() }; loops = emptyList() }
+    @Synchronized fun stopLoop() {
+        quiesced = true
+        loops.forEach { it.cancel() }; loops = emptyList()
+        synchronized(syncLock) { }   // drains a background sync already in flight; later ones see [quiesced] under the same lock
+    }
     val looping: Boolean get() = loops.any { it.isActive }
+    /** True after [stopLoop]: background callers (loops and scheduled workers) do nothing. */
+    @Volatile var quiesced = false; private set
+
+    /**
+     * The only entry point for background callers (the loops and the scheduled workers). A sync withdraws the work lease while it runs
+     * (fail-closed), so in tests that drive [sync] themselves no background caller may overlap them (CP1-08). Checked under the sync lock.
+     */
+    fun backgroundSync() = synchronized(syncLock) { if (!quiesced) sync() }
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
     @Volatile var actuator: GridActuator = NoActuator
