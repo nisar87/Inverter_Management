@@ -137,6 +137,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
             "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
         HomeEnergyCard(power,onBattery)
+        DecisionCard()
         // Keep the existing shared intent / simulation component untouched. No new actuator path.
         GridControl()
         val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
@@ -283,4 +284,18 @@ private fun BudgetExceptionRow() {
             }
         }) { Text("Open the exception") } },
         dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancel") } })
+}
+
+
+/** GAP-09: the one decision of this tick, why, and what would change it, from the same evidence the engine used. */
+@Composable
+private fun DecisionCard() {
+    val b by pk.nisar.solarmaster.service.SimController.brief.collectAsState()
+    val brief = b ?: return
+    GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp).semantics(mergeDescendants = true) { }) {
+        Text("Decision", color = C.dim, fontSize = T.cap)
+        Text(brief.action, color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+        Text("Why: " + brief.reason, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+        Text("What would change it: " + brief.whatWouldChange, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+    }
 }

@@ -16,6 +16,8 @@ object SimController {
     private val solarPeaks = ArrayDeque<Pair<Long, Double>>()
     private var loadAvgW: Double? = null     // slow average of whole-house demand, used as the expected overnight load
     val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
+    /** GAP-09: the single explanation of [latest], built from the same tick. */
+    val brief = kotlinx.coroutines.flow.MutableStateFlow<DecisionBrief?>(null)
     @Volatile private var last = 0L
     /** Wall-clock steps make dwell and transition timing untrustworthy; the newest wall time survives restarts. */
     private val clock by lazy { ClockIntegrity(Store.l("clock_newest_wall_ms", -1).takeIf { it > 0 }) }
@@ -137,6 +139,8 @@ object SimController {
         }
         record(now, d, snap, mode, roleText)
         latest.value = d
+        // GAP-09: the Home card is built from this very snapshot and decision, never recomputed elsewhere.
+        brief.value = DecisionBriefs.build(d, snap, mode, policy, now)
         return d
     }
 
