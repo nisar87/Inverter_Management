@@ -54,7 +54,8 @@ object SharedIntelligenceRepository {
             SharedMaintenance(m.task.name.lowercase(), m.task.title.take(120), when { m.outcome == MaintenanceOutcome.ATTENTION -> "ATTENTION"; overdue -> "DUE"; else -> "OK" },
                 m.due.atStartOfDay(zone).toInstant().toEpochMilli()) }
         val abnormal = PlanOutcomeRepository.scores().takeLast(7).filter { it.optBoolean("demandWithinBand", true) == false }
-            .map { "Night demand above the learned high on night ${it.optLong("night")}: ${"%.1f".format(it.optDouble("actualNightKwh"))} kWh" }.take(10)
+            .map { val d = java.time.Instant.ofEpochSecond(it.optLong("night") * 60).atZone(MeterAccounting.zone).toLocalDate()
+                "Night of ${d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH))}: demand ${"%.1f".format(it.optDouble("actualNightKwh"))} kWh, above the learned high" }.take(10)
         val evidence = pk.nisar.solarmaster.service.SimController.lastPumpEvidence?.name ?: "UNKNOWN"
         val reports = ReportShare.local(now).take(10)
         return SharedIntelligence(now, EquipmentIdentity.current(EquipmentIdentity.INVERTER), days.takeIf { it.isNotEmpty() }, quality, night, reserve, recovery,

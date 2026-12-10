@@ -307,7 +307,7 @@ private fun DecisionCard() {
 /** FINAL-02: what the controller phone has learned and decided, shown on a viewer phone instead of learning it again. */
 @Composable fun SharedIntelligenceView() {
     val received by pk.nisar.solarmaster.data.SharedIntelligenceRepository.state.collectAsState()
-    var tick by remember { mutableStateOf(0) }
+    var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); tick++ } }
     val shared = remember(received, tick) { pk.nisar.solarmaster.data.SharedIntelligenceRepository.current(received) } ?: return
     SharedIntelligencePanel(shared)
@@ -321,7 +321,7 @@ private fun DecisionCard() {
         Text("Safe reserve tonight: ${shared.reserve.requiredPct.toInt()} %" + (shared.reserve.lowPct?.let { " · battery at least ${it.toInt()} %" } ?: ""),
             color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
         shared.night?.let { Text("Tonight's learned demand: ${"%.1f".format(it.lowKwh)}–${"%.1f".format(it.highKwh)} kWh (${it.nights} nights)", color = C.dim, fontSize = T.cap) }
-        shared.forecastDays?.firstOrNull { it.kwh != null }?.let { Text("Learned solar ${it.date}: ${"%.1f".format(it.lowKwh ?: it.kwh)}–${"%.1f".format(it.kwh)} kWh", color = C.dim, fontSize = T.cap) }
+        shared.forecastDays?.firstOrNull { it.kwh != null }?.let { Text("Learned solar ${runCatching { java.time.LocalDate.parse(it.date).format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)) }.getOrDefault(it.date)}: ${"%.1f".format(it.lowKwh ?: it.kwh)}–${"%.1f".format(it.kwh)} kWh", color = C.dim, fontSize = T.cap) }
         shared.maintenance.filter { it.status != "OK" }.take(3).forEach { Text("Maintenance: ${it.title} — ${if (it.status == "DUE") "due" else "needs attention"}", color = C.warn, fontSize = T.cap) }
         shared.pump.abnormal.take(2).forEach { Text(it, color = C.warn, fontSize = T.cap) }
     }

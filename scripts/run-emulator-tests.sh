@@ -51,7 +51,10 @@ for i in 1 2 3; do
   adb shell am force-stop $PKG; sleep 2
   adb shell am start -W -n $PKG/.MainActivity 2>/dev/null | grep -E "TotalTime|WaitTime" | tr '\n' ' ' | sed "s/^/PROFILE_COLD_START run=$i /"; echo
 done
-sleep 5
+# Frames are measured on the populated demo Home (synthetic readings; no keys, no network, no commands).
+adb shell am force-stop $PKG; sleep 2
+adb shell am start -W -n $PKG/.MainActivity --ez demo true 2>/dev/null | grep -E "TotalTime" | sed 's/^/PROFILE_DEMO_START /'
+sleep 8
 adb shell dumpsys gfxinfo $PKG reset >/dev/null 2>&1
 for i in 1 2 3 4 5; do adb shell input swipe 540 1800 540 700 250; sleep 1; adb shell input swipe 540 700 540 1800 250; sleep 1; done
 adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile" | sed 's/^ */PROFILE_FRAMES /'

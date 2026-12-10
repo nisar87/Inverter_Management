@@ -36,7 +36,7 @@ class FinalReviewUiTest {
         SharedNight(29_000_000, 29_000_660, 2.0, 2.6, 3.2, 14), SharedReserve(54.0, listOf("NIGHT_DEMAND_HIGH"), 71.0, 9.0, "ANCHORED"), null,
         SharedPlan("SOLAR_BATTERY_THEN_GRID", "The battery can safely cover more of the night; it uses the least grid energy (cost not verified, not used).", emptyList()),
         SharedDecision("HOLD", "Simulation only: the grid stays as it is.", "Nothing.", listOf("SIMULATION"), t - 1000),
-        listOf(SharedMaintenance("panels", "Solar panel cleanliness", "DUE", t)), SharedPump("CLEAR", listOf("Night demand above the learned high on night 29000000: 4.1 kWh")), emptyList())
+        listOf(SharedMaintenance("panels", "Solar panel cleanliness", "DUE", t)), SharedPump("CLEAR", listOf("Night of Wed 9 Dec: demand 4.1 kWh, above the learned high")), emptyList())
     private fun steps(fresh: Boolean) = Readiness.evaluate(ReadinessInputs(false, false, false, inverterConfigured = fresh, inverterFresh = fresh, breakerConfigured = true,
         breakerFresh = false, locationConfirmed = fresh, inverterIdentity = fresh, unverifiedHistorySources = if (fresh) 2 else 0, equipmentBookHasInverter = false,
         meterBaselines = listOf(fresh, false), billsPerMeter = listOf(1, 0), reconciliationNeeded = listOf(false, false), batteryAnchored = fresh, qualifiedNights = 3,
