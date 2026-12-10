@@ -97,3 +97,14 @@ test('the host collector honours the installation cooldown and records its own 4
   assert.strictEqual(retryAfterMs('1', T), MIN); assert.strictEqual(retryAfterMs('86400', T), 65 * MIN); assert.strictEqual(retryAfterMs('soon', T), 65 * MIN);
   close(s);
 });
+
+test('GAP-04: an alert the master raised is one shared fact every phone can read; only the controller records it', () => {
+  const s = installation();
+  const a = { alertId: 'batt_pct-1765346400000', rule: 'batt_pct', state: 'raised', atMs: T, title: 'Reported battery level: 18%', text: 'Inverter-reported percentage.' };
+  assert.strictEqual(s.shared.write({ deviceId: B, generation: s.authority.generation, opId: op(), type: 'alert.event', payload: a }).reason, 'not_controller');
+  assert.ok(s.shared.write({ deviceId: A, generation: s.authority.generation, opId: op(), type: 'alert.event', payload: a }).ok);
+  assert.ok(s.shared.write({ deviceId: A, generation: s.authority.generation, opId: op(), type: 'alert.event', payload: { ...a } }).duplicate);
+  assert.strictEqual(s.shared.write({ deviceId: A, generation: s.authority.generation, opId: op(), type: 'alert.event', payload: { ...a, rule: 'Bad Rule' } }).reason, 'invalid');
+  assert.ok(s.shared.read(0).events.some((e) => e.type === 'alert.event' && e.payload.alertId === a.alertId));
+  close(s);
+});

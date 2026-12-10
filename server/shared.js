@@ -101,6 +101,12 @@ const TYPES = {
     check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
       ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
 
+  // An alert the master raised or cleared (GAP-04, AUD-08): every phone of the installation shows the same alert, not only the master.
+  // First-hand: recorded by the controller only; one fact per alert id.
+  'alert.event': { col: 'alert', who: () => 'controller', natural: (p) => p.alertId,
+    check: (p) => only(p, ['alertId', 'rule', 'state', 'atMs', 'title', 'text']) && ID.test(p.alertId) && /^[a-z0-9_]{1,32}$/.test(p.rule) &&
+      ['raised', 'cleared'].includes(p.state) && ms(p.atMs) && str(p.title, 120) && str(p.text, 400) },
+
   // The owner's confirmation that readings and daily totals in a date range came from the installation's current equipment (CP1-04).
   // One fact, the same on every phone; each phone applies it to its own records. Confirming never changes the equipment identity.
   'history.confirm': { col: 'history', natural: (p) => `${p.kind}|${p.equipment}|${p.from}|${p.to}`,
@@ -596,6 +602,7 @@ class SharedLog {
       else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev; }
       else if (e.type === 'grid.switch' && p.atMs < t - 400 * DAY) k = false;
       else if (e.type === 'provider.cooldown' && t - e.at > 2 * DAY && e.at <= t) k = false;
+      else if (e.type === 'alert.event' && p.atMs < t - 60 * DAY) k = false;
       else if (e.type.startsWith('request.') || e.type.startsWith('command.') || e.type === 'sys.lapse') {
         const r = this.requests.get(p.requestId || p.commandId) || this.commands.get(p.requestId || p.commandId);
         k = !r || !(TERMINAL.has(r.state) || r.state === 'CONFIRMED' || r.state === 'REJECTED' || r.state === 'UNCONFIRMED' && false) || t - r.stateAt < 90 * DAY || r.state === NEEDS_REVIEW;

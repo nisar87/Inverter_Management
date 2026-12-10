@@ -41,10 +41,10 @@ object Notifier {
     /** Shows a normal notification (respects the phone's silent / do-not-disturb mode) and records it in the log. */
     fun show(
         ctx: Context, id: Int, channel: String, rule: String, title: String, text: String,
-        actionLabel: String? = null, action: PendingIntent? = null, log: Boolean = true
+        actionLabel: String? = null, action: PendingIntent? = null, log: Boolean = true, notify: Boolean = true
     ) {
         if (log) Store.addAlert(AlertEntry(System.currentTimeMillis(), rule, title, text))
-        if (Snooze.isSnoozed(rule)) return   // still written to the log, only the notification is held back
+        if (!notify || Snooze.isSnoozed(rule)) return   // still written to the log, only the notification is held back
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title).setContentText(text)

@@ -21,6 +21,7 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
             since[kind]?.let { Store.quiet(ns + "equip_${kind}_at", it) }
         }
     }
+    override fun applyAlert(payload: org.json.JSONObject) { SharedAlerts.Alert.parse(payload)?.let { SharedAlerts.receive(it) } }
     override fun applyConfirmation(kind: String, equipment: String, range: pk.nisar.solarmaster.core.DayBinding.Range) =
         HistoryConfirmations.record(kind, equipment, range)
     private fun db() = History.meterDatabase() ?: error("History is not ready")

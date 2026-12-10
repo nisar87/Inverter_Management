@@ -670,6 +670,15 @@ object DeviceLinkRepository {
         return r.ok
     }
 
+    /** GAP-04: records one alert this master raised or cleared; true when recorded (or already there). Controller only. */
+    fun publishAlert(a: SharedAlerts.Alert): Boolean {
+        val id = identity() ?: return false
+        if (!mayDecide()) return false
+        val gen = state.value.status?.generation ?: return false
+        val r = link(id).sharedEvent("alert.event", a.json(), opId = ("al-" + a.alertId).take(64), generation = gen)
+        return r.ok || r.reason == "invalid"   // an invalid record is dropped rather than retried for ever
+    }
+
     /** CP1-04: records the owner's history confirmation on the server; null when recorded (or already there), else why not. */
     fun publishConfirmation(kind: String, equipment: String, range: pk.nisar.solarmaster.core.DayBinding.Range): String? {
         val id = identity() ?: return "This phone is not connected to its installation's server."
@@ -716,7 +725,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { syncShared(); retryCooldown(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
     }
 
     /**

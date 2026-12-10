@@ -10,6 +10,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
+        pk.nisar.solarmaster.data.SharedAlerts.appContext = this
         Notifier.channels(this)
         Engine.schedule(this)
         pk.nisar.solarmaster.data.DeviceLinkRepository.defaultServer = getString(R.string.default_server_url)

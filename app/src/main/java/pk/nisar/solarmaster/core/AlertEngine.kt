@@ -87,8 +87,11 @@ object AlertEngine {
         }
     }
 
-    private fun fire(ctx: Context, id: String, title: String, text: String) =
+    private fun fire(ctx: Context, id: String, title: String, text: String) {
         Notifier.show(ctx, 100 + rules.indexOfFirst { it.id == id }, Notifier.CH_ALERT, id, title, text)
+        // GAP-04: the same alert reaches every phone of the installation.
+        runCatching { pk.nisar.solarmaster.data.SharedAlerts.record(id, "raised", title, text) }
+    }
 
     @Synchronized fun evaluate(ctx: Context, s: Status) {
         val now=System.currentTimeMillis()
@@ -175,6 +178,7 @@ object AlertEngine {
             val r=byId[id] ?:continue
             Notifier.show(ctx,200+rules.indexOf(r),Notifier.CH_ALERT,id+"_clear",
                 "Condition cleared: ${r.title}","A fresh eligible observation no longer meets this warning condition.")
+            runCatching{pk.nisar.solarmaster.data.SharedAlerts.record(id,"cleared",r.title,"A fresh eligible observation no longer meets this warning condition.")}
         }
         cleared.clear()
         val lastMode=Store.s("last_mode","")
