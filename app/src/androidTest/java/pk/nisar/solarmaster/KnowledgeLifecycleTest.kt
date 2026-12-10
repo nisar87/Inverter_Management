@@ -126,4 +126,28 @@ class KnowledgeLifecycleTest {
         assertFalse(AsyncAuthority.still(a))
         AsyncAuthority.current = { PlanOutcomeRepository.binding()?.let { b -> AsyncAuthority.Token(b.installation, b.authority, b.equipment, EquipmentProfiles.epochs()) } }
     }
+
+    /** LAI-FINAL-03: one bank's ledger from its own epoch window only (one reading per minute across sources). */
+    @Test fun aBanksLedgerCountsOnlyItsOwnWindowOnce() {
+        val zone = MeterAccounting.zone
+        val day = LocalDate.of(2026, 11, 2); val start = day.atStartOfDay(zone).toEpochSecond() / 60
+        db.sources().add(HistorySourceRow("live-inverter", "inverter", "live", 1, null, 1, "VERIFIED", "live"))
+        db.sources().add(HistorySourceRow("import-a", "inverter", "import", 1, null, 1, "VERIFIED", "import"))
+        fun row(src: String, i: Long) = TelemetryRow(src, start + i, "x", null, null, null, null, 400.0, null,
+            battV = when { i < 30 -> 28.5; i in 1000L until 1020L -> 23.5; else -> 25.6 }, chargeA = if (i < 600) 10.0 else 0.0, dischargeA = if (i < 600) 0.0 else 5.0,
+            reportedSoc = null, pvV = null, pvW = null, temps = "", mode = "L", faultCode = "0")
+        db.telemetry().insert((0 until 1440L).map { row("live-inverter", it) })
+        db.telemetry().insert((0 until 600L).map { row("import-a", it) })                 // overlapping minutes from a second source
+        db.telemetry().insert((0 until 1440L).map { row("live-inverter", it + 2 * 1440) }) // a later day: after this bank was retired
+        val p = EquipmentProfile("bank-1", "battery", "standalone", start * 60_000, (start + 1440) * 60_000, null,
+            JSONObject().put("chemistry", "Tubular flooded").put("cellVolts", 12.0).put("series", 2).put("capacityAh", 200.0).toString(), "OWNER_ENTERED", "{}", 1L)
+        db.experience().insertProfile(p)
+        val l = BatteryLifetimeRepository.ledger(db, p, (start + 4 * 1440) * 60_000)
+        assertEquals("charged once, not twice where sources overlap", 100.0, l.chargeAh, 1e-6)
+        assertEquals(70.0, l.dischargeAh, 1e-6)
+        assertEquals(1, l.measuredDays); assertEquals(1, l.fullChargeDays)
+        assertEquals(20L, l.lowVoltMinutes); assertEquals(0L, l.highVoltMinutes)
+        BatteryLifetimeRepository.refreshLedgers(db, 5L)
+        assertEquals(100.0, JSONObject(db.experience().profiles("battery").single().learned).getJSONObject("ledger").getDouble("chargeAh"), 1e-6)
+    }
 }

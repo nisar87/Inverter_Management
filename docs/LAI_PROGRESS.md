@@ -1,4 +1,4 @@
-# LAI-01 … LAI-14 — progress (final)
+# LAI-01 … LAI-14 and LAI-FINAL-01 … 08 — progress
 
 Branch `chatgpt/v2-final-integration`. CI-verified head: `821b14d` (run 48539567770: JVM 791/791, server 189/189, emulator 99/99 + Room↔Node 10/10, schema history 1..16, lint I1/W28 — the one extra warning is the dependency-version notice for play-services-auth). Requirement-level detail: `LAI_TRACEABILITY.md`.
 
@@ -18,3 +18,18 @@ Branch `chatgpt/v2-final-integration`. CI-verified head: `821b14d` (run 48539567
 | 12 Audit | all | CI verified (`ee15cb4`, run 48541510259); report `LAI_FINAL_REPORT.md` | `LAI_TRACEABILITY.md`; added acceptance tests for old-backup restore and provider change (`ec7a1f5`); four further consultation reasons (`2b6ed96`) | `RecoveryRestoreTest`, `AiConsultantTest`, `ConsultationTriggerTest` |
 
 All eighteen section-19 scenarios have a named automated test (see `LAI_TRACEABILITY.md`).
+
+## LAI-FINAL round (review of 10 December, evening)
+
+| Commit | What |
+|---|---|
+| `8309e0e` | Maven 429 retry, writable Gradle cache, release signing evidence |
+| `636bce8` | Archive integrity (change capture, atomic exports, streaming, Drive-derived chain) and qualified retention; schema 17 |
+| `835fe6b` | Principles beyond night demand, consult-2, daytime consultations, transfer by physics, measured-only capacity, drift, async authority |
+| `4ef8e07` | Schema 17 export, Drive token/session handling per Google guidance |
+| `ee3f476` | Three-year archive test; frame time split UI vs render; release-configuration profiling |
+| `edb28f2` | Lifecycle tests, Drive disconnect/reconnect, AI allowance priority, owner guides — CI run 48564362864 fully green (JVM 805, server 192, emulator 118 + Room/Node 10) |
+| `a3f1e60` | Change capture bounded on phones without authority |
+| final | This report, the ledger device test — see the commit and run quoted in the reply to the owner |
+
+Requirement detail: `LAI_TRACEABILITY.md`. Evidence: `LAI_FINAL_REPORT.md`. Owner setup: `GOOGLE_DRIVE_SETUP.md`, `AI_CONFIGURATION.md`.

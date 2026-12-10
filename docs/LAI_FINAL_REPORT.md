@@ -1,107 +1,190 @@
-# LAI-01 … LAI-14 — final evidence report
+# LAI-01 … LAI-14 and LAI-FINAL-01 … 08 — final evidence report
 
-Branch `chatgpt/v2-final-integration`. Final verified commit `ee15cb4`, CI run 48541510259 (both jobs green). Nothing was merged to
-`main` or `dev`, deployed or released. Real actuation stays disabled (`NoActuator`, simulation only). No paid AI call was made, no
-Google account was authorised, and no live vendor API was used. Requirement-level status, including every PARTIAL, GATE and NOT DONE
-item, is in `LAI_TRACEABILITY.md`.
+Branch `chatgpt/v2-final-integration`. The final commit and its CI run are named in `LAI_PROGRESS.md`. Nothing has been merged to
+`main` or `dev`, deployed or released. Real actuation stays disabled (`NoActuator`, simulation only). No paid AI call was made, the
+owner's Google account was not authorised, and no live vendor API was used. Status of every requirement, including what remains
+PARTIAL or GATE: `LAI_TRACEABILITY.md`.
 
-## CI evidence of the final commit
+## CI evidence (run 48564362864, commit `edb28f2`; later commits are listed in LAI_PROGRESS.md)
 
 | Check | Result |
 |---|---|
-| JVM unit tests | 794 / 794 in 113 suites |
-| Node server tests | 189 / 189 |
-| Emulator instrumentation | 101 / 101 |
+| JVM unit tests | 805 / 805 in 115 suites |
+| Node server tests | 192 / 192 |
+| Emulator instrumentation | 118 / 118 |
 | Real Room ↔ real Node server | 10 / 10 |
-| Room schema history | versions 1 … 16 consistent; `16.json` committed |
-| Lint | Information 1, Warning 28. The one added since the FINAL phase is Gradle's notice that a newer `play-services-auth` exists |
-| APK | CI artifact `SolarMaster-apk` (debug build of `ee15cb4`) |
+| Room schema history | versions 1 … 17 consistent; `17.json` committed |
+| Lint | Information 1, Warning 28 (unchanged; the extra one since FINAL is a newer `play-services-auth` notice) |
+| Maven HTTP 429 | resolved: `scripts/gradle_retry.sh` retries only refused or interrupted downloads, and the Gradle cache is writable on this branch; every run since `8309e0e` resolved dependencies |
+| App crashes during the emulator run | 0 (`PROFILE_APP_CRASHES 0`) |
 
-## Packages
+## The installable artifact
 
-| # | LAI | Commit(s) | Production code | Tests (all passing on the final run) |
-|---|---|---|---|---|
-| 1 | 01 | `f39aaa6` | `data/db/Experience.kt`, `HistoryDb.kt` (v16, `MIGRATION_15_16`), `core/ExperienceModel.kt`, `data/ExperienceRepository.kt` | `ExperienceModelTest`, `ExperienceRepositoryTest`, `UpgradeTest`, `MigrationFailureTest` |
-| 2 | 07 | `76a2543` | `core/DataRetention.kt`, `data/RetentionRepository.kt`, Data screen deletion | `RetentionTest`, `RetentionDeviceTest` |
-| 3 | 02 | `644a33e` | `core/CaseBasedReasoning.kt`, `data/ExperienceRecall.kt` | `CaseBasedReasoningTest` |
-| 4–5 | 03, 04, 12 | `299f692`, `2b6ed96` | server `ai-advisor.js` (`consult`), `server.js` route; `core/Knowledge.kt`, `data/KnowledgeRepository.kt`, `data/AiConsultant.kt` | `ai-consult.test.js`, `KnowledgeTest`, `ConsultationTriggerTest`, `AiConsultantTest` (5) |
-| 6 | 05 | `36b4a1c` | `core/EquipmentRecalibration.kt`, `EquipmentProfiles` | `EquipmentRecalibrationTest`, `ExperienceRepositoryTest` |
-| 7 | 06 | `c15f79f` | `core/BatteryLifetime.kt`, `BatteryLifetimeRepository` | `BatteryLifetimeTest` |
-| 8 | 09 | `0064572`, `2933b5c`, `ec7a1f5` | `core/ArchiveKeys.kt`, `core/RecoveryStream.kt` (format 3), `data/RecoveryRepository.kt` | `ArchiveKeysTest`, `RecoveryStreamTest`, `RecoveryRestoreTest` (7), `FullYearRecoveryTest` |
-| 9 | 08, 10 | `95da682`, `821b14d`, `ee15cb4` | `core/DriveArchive.kt`, `data/ArchiveRepository.kt`, `data/GoogleDrive.kt`, `ui/ArchiveCard.kt` | `ArchiveDriveTest` (3) |
-| 10 | 11 | `b38c273`, `ee15cb4` | server `shared.js` `knowledge.row`; `SharedSyncEngine`, `RoomSyncStore` | `knowledge-sync.test.js`, `RoomSyncIntegrationTest#permanentKnowledgeReplicates…` |
-| 11 | 13, 14 | `2e603d7`, `2b6ed96` | `ui/LearningScreen.kt`, `data/IntelligenceOverview.kt`, Home plan basis, backup attention | build, lint, existing UI and frame-timing tests |
-| 12 | all | `ec7a1f5`, `b23e246`, `ee15cb4` | audit corrections listed below | as listed |
+- CI artifact **`SolarMaster-apk`** (file `SolarMaster-1.0.<run>.apk`) is the **release** build, not a debug build. The earlier
+  report called it a debug build; that was wrong.
+- It is signed with the owner's release key from GitHub secrets and is not debuggable. Every build checks and prints this:
+  - signing: APK Signature Scheme v2, one signer, certificate `CN=Solar Master, O=Nisar Ahmad, C=PK`;
+  - SHA-1 `faac6aaf8314114d1133ed519cc28d988ae317f3`;
+  - SHA-256 `109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261`;
+  - the build fails on a debug certificate or a debuggable release.
+- Run 48564362864 produced versionCode 302, targetSdk 35, APK SHA-256 `d248e7a7225fbd5851042f069122059f85e1a1add63e69351394e803a49638c7`.
+- A `benchmark` build type exists only for profiling: it is the release configuration signed with the debug key and is never
+  distributed.
 
-## Corrections made by the audit (package 12)
+## What was corrected in this round
 
-- No test showed that an old backup could not bring back a command, a lease, an approval or knowledge that was later contradicted.
-  The test `anOldBackupDoesNotResurrectCommandsAuthorityOrContradictedKnowledge` now exercises this on real Room.
-- A change of AI provider was untested; `aChangedProviderKeepsEarlierKnowledgeAndItsProvenance` now covers it.
-- Only five of the eleven consultation reasons in the specification existed. Four more were added, each based on measured evidence:
-  repeated ineffective plans, declining backup, demand clearly above plan, and a change of season.
-- The Drive recovery flow did not ask the owner to confirm the installation; it now stops on the review and asks.
-- A consultation answered after it was first shared never reached the other phones; its time is now the answer time.
-- Home did not say whether tonight's plan rests on an AI-derived idea; it now does.
+### LAI-FINAL-01 Comprehensive AI-assisted learning
+- **Six bounded principle kinds** (`core/Principles.kt`):
+  - night demand and reserve;
+  - how much expected solar to count on;
+  - extra reserve while recovering;
+  - share of the bank's energy to plan with;
+  - meter allowance to keep in hand;
+  - when cost decides between safe options.
+- **How the planner applies them.** It reads them through `PlanAdjustments` and clamps them again. Cautious kinds can only raise the
+  reserve or lower what is counted on; ranking kinds only order options that already passed every safety test.
+- **Each kind has its own deterministic test** (`PrincipleValidation`):
+  - replay of saved nights through the real planner;
+  - or issued forecasts against measured harvest.
 
-## Migration and data preservation
+  An AI reply is never evidence.
+- **Consultation schema `consult-2`** on server and phone: up to three proposals, refused if out of bounds or command-like.
+- **Consultations through the day** (`DaytimeIntelligence`):
+  - recovery (morning);
+  - measured solar shortfall, i.e. equipment performance (midday);
+  - improvement opportunity from replay (evening);
+  - drift (daily);
+  - missing knowledge after an equipment change.
+- **Server trigger fix.** The server now accepts every reason the phone uses. Earlier it would have refused three of them.
 
-- `MIGRATION_15_16` only adds tables. The upgrade from released v1 through v16 is device-tested (`UpgradeTest`), and the committed
-  schema history 1 … 16 is checked on every CI run.
-- The 180-day decision prune is removed. Raw data is kept for 3 years, and it is pruned only after these steps:
-  - daily summaries exist;
-  - a verified archive exists (when one is configured);
-  - no open episode depends on the data.
-  
-  Knowledge, consultations, significant episodes, summaries, bills and maintenance are kept permanently (`RetentionDeviceTest`).
-- A restore never replaces newer local data. Experience tables use a newest-copy-wins rule by natural key; all other tables are
-  insert-only.
+### LAI-FINAL-02 Transferable intelligence
+- **Transfer by physics** (`PrincipleTransfer`, `KnowledgeRepository.transfer`):
+  - household numbers carry over; a reserve is re-expressed as the same energy on the new bank;
+  - chemistry-family numbers carry over within the family only, and are re-tested first;
+  - bank-specific and array-specific numbers never carry over;
+  - what is missing is asked about.
+- **Equipment epochs** for the solar array and the breaker.
+- **No crossing of boundaries.** The recall cache is bound to the installation, battery bank and array. Background jobs re-check
+  authority and identity before every commit.
 
-## Security and privacy
+### LAI-FINAL-03 Battery intelligence and outcome quality
+- **Capacity of a replacement bank** moves only with physical measurement, never because predictions were successful:
+  - the measurement is amp-hours delivered from a full-charge reference to the bank's low-voltage point;
+  - the value used is the lower fifth of those measurements, never above 0.9;
+  - a lower measurement lowers it at once.
+- **Per-bank ledger:**
+  - charge and discharge throughput;
+  - days that reached full charge;
+  - minutes of high- and low-voltage exposure;
+  - measured nights, and how many started from full;
+  - maintenance records.
+- **Episodes keep three judgements apart** — prediction accuracy, measured battery behaviour, and action effectiveness (always "not
+  applicable, simulated") — together with:
+  - the day's harvest;
+  - the issued forecast and its error;
+  - outages in the previous 24 hours;
+  - the relevant settings;
+  - the next day's harvest, once known.
+- **Drift detection.** When recent nights are clearly worse than earlier ones, the knowledge is taken out of use and re-tested.
 
-- Archives use chunked AES-GCM with a fresh nonce for each chunk. The random archive key is wrapped under the owner's 26-character
-  recovery key, which the app shows once and never stores.
-- Drive manifests are HMAC-authenticated and chained. A part counts only after it has been read back and its hash matched; any
-  corruption refuses the whole restore.
-- The following are never exported or uploaded:
-  - credentials, tokens, keys or leases;
-  - approvals or pairing data;
-  - pending commands;
-  - the server URL or membership;
-  - bill authority and meter-account identity.
-  
-  Coverage: `RecoveryRepository.NEVER`, the excluded tables, and the old-backup test.
-- Drive uses only the `drive.file` scope. Cloud file names are opaque. The OAuth token is never written by the app.
-- AI replies are bounded to a planned-demand factor (1.0 – 1.5) and extra reserve (0 – 15 %), and are checked against the schema on
-  both the server and the phone. Code, commands and links are refused.
+### LAI-FINAL-04 Google Drive archive integrity
+- **Change capture** (triggers and the `archive_change` table, schema 17). Incremental archives carry exactly what was inserted or
+  corrected since the last verified one, whatever the rows' own timestamps say:
+  - late imports;
+  - contradicted knowledge;
+  - answered consultations;
+  - re-made summaries.
+- **Exports are never mistaken for finished.** Each export is written to a temporary file, hashed while streamed, recorded, and
+  only then renamed into place.
+- **Bounded memory.** Uploads read 1 MiB slices from disk; downloads stream to files while being hashed; manifests are bounded.
+- **Chain state comes from Drive.**
+  - A manifest that reached Drive before the phone recorded it is committed, not repeated.
+  - A manifest number is never written twice.
+  - A damaged or ambiguous newest record starts a fresh full chain.
+  - A restore never presents an older state as complete.
+- **Authority is re-checked** before the manifest is written and before anything is recorded.
+- **Pairing a replacement phone after recovery moves the archive with it** — never into another installation.
+- **Behaviour of an upload session matches Google's published guidance:**
+  - any 4xx inside a session starts a new session;
+  - retries use jittered backoff capped at 64 s;
+  - a rejected token is cleared and asked for once more.
+- **Phones without authority.** Their change-capture bookkeeping is cleared rather than left to grow; their next archive, if any,
+  is then a full snapshot.
 
-## Performance (emulator, software rendering, no GPU)
+### LAI-FINAL-05 Permanent data quality and retention
+- **Qualified summaries:**
+  - verified sources of this installation only;
+  - one reading per minute;
+  - conflicts counted and left out;
+  - unconfirmed sources kept apart;
+  - battery figures tied to the bank in use that day.
+- **One transaction per day.** Each day is re-summarised and pruned in the same transaction.
+- **Unarchived rows stay.** Rows changed since the last verified archive are kept, whatever their age.
+- **Late arrivals.** Readings that arrive after a day was pruned are counted on its summary, never merged into it.
 
-- Full-year recovery (525 600 rows, 4.24 MB file):
-  - export 17.6 s, review 11.0 s, restore 18.4 s;
-  - a repeat restore adds nothing (26.6 s);
-  - peak heap 35 MB of 192 MB.
-- In-process frame timing (p50 / p90): energy-meters 52 / 84 ms, data 51 / 84 ms, maintenance 67 / 100 ms, settings 50 / 84 ms.
-  - The adb gfxinfo run on the final commit gives p50 150 ms and p90 200 ms on the demo Home.
-  - These are emulator figures without a GPU. They are not phone performance, and the target phone has not been profiled.
-- Cold start on the final commit: 1.7 – 2.0 s (earlier runs 1.3 – 1.5 s, same emulator class; runs vary).
-- The profile's crash buffer on the final run held a native crash inside the emulator's system WebView. This app uses no WebView,
-  and no crash or ANR of `pk.nisar.solarmaster` was logged. The profile script now prints which process crashed and a count of the
-  app's own crashes, so the next run is unambiguous.
+### LAI-FINAL-06 Authority and asynchronous work
+- `AsyncAuthority` re-checks authority and identity at every commit point:
+  - learning results;
+  - AI requests (a request after authority was lost is not sent and spends nothing);
+  - knowledge sharing (checked per row);
+  - archive state;
+  - retention (checked per day).
+- Restore and replication never take a contradicted, answered, observed or retired state back to an earlier one.
+
+### LAI-FINAL-07 Performance
+See the next section.
+
+### LAI-FINAL-08 Integration readiness
+- `GOOGLE_DRIVE_SETUP.md`: exact OAuth configuration, with the release certificate's SHA-1, and recovery-key handling.
+- `AI_CONFIGURATION.md`: cost sizing and steps.
+- The server keeps the last quarter of the owner's monthly cap for safety-relevant and equipment questions. The cap is never
+  exceeded.
+- The Data screen can disconnect and reconnect Google Drive.
+
+## Measurements (emulator: x86_64, API 34, no GPU — software rendering)
+
+| Measurement | Debug build | Release configuration |
+|---|---|---|
+| Cold start (3 runs) | 1.84 – 1.95 s | 1.03 – 1.05 s |
+| Scripted scrolling, app's UI-thread work per frame (p50 / p90) | 11.0 / 43.1 ms | **3.8 / 20.2 ms** |
+| Same frames, render thread (p50 / p90) | 85.6 / 109.2 ms | 85.2 / 102.1 ms |
+| Same frames, total (p50 / p90) | 200 / 252 ms | 200 / 261 ms |
+| Memory (PSS) | 59 MB | 59 MB |
+
+In-process frame metrics for the production screens:
+- UI thread: 0.2 – 0.6 ms (p50).
+- Render thread: 19 – 35 ms (p50).
+- Totals: 54 – 100 ms.
+
+**Conclusion.** On this emulator the slow frames come from rendering, not from the app's own work:
+- the render thread and buffer handling dominate in both builds;
+- in the release configuration the app's own work per frame is about 4 ms at the median;
+- the debug build's extra UI-thread time is debug-build overhead.
+
+One app-side change was made: cards no longer clip every frame unless they are clickable. Its effect is not separable on this
+emulator. The target phone (Galaxy S26 Ultra) has not been profiled, so no claim is made about its frame rate.
+
+Archive and recovery at scale (through the production repositories, fake Drive):
+
+| Dataset | Result |
+|---|---|
+| 3 years + late import (1 620 000 minute rows), snapshot 12.7 MB, delta 0.35 MB | the upload was resumed after a dropped connection and a killed process, and only the rest of the file was sent; recovery onto an empty database took 139 s; a repeat recovery added 0 rows; peak heap 38 MB of 192 MB |
+| 1 year (525 600 rows), passphrase package 4.2 MB | export 23.5 s, review 15.3 s, restore 32.0 s, repeat 46.4 s, peak heap 19 MB |
 
 ## Remaining limitations
 
-- The solar array and breaker have no equipment identity of their own.
-- Solar harvest, charging exposure and forecast error are kept permanently but not linked into each episode.
-- No consultation reason exists yet for an unexplained change in equipment performance or for an improvement opportunity, because
-  neither has a defined measured signal.
-- There is no formal drift statistic. Season change and battery-epoch binding are the safeguards.
-- Only night plans are experience episodes. Minute decisions stay in the permanent decision log.
+- The benefit of the grid-budget and economic principles cannot be scored per night while switching is simulated. They are verified
+  only not to change safety outcomes.
+- Full-charge reference and exposure thresholds of the per-bank ledger are fixed by chemistry family (lead-acid or lithium); the maker's
+  own voltages are not used for them yet.
+- Recovery of three years takes about 2.5 minutes on the emulator, because the archive is read twice: once to review it, once to
+  apply it.
 
-## External blockers (need the owner; nothing done)
+## External blockers (owner; nothing done)
 
-- Google: an OAuth client and consent screen in the owner's Google Cloud project, the owner's own sign-in, and a re-read of the
-  current upload and quota guidance before Drive is switched on.
-- AI: a paid provider key and the owner's spending approval. AI stays off by default.
-- Physical commissioning: verified battery and inverter limits, and qualified commissioning before any real actuation.
-- Merge, release and deployment: owner approval.
+- **Google:** create the Cloud project, the Android OAuth client for package `pk.nisar.solarmaster` with SHA-1
+  `FA:AC:6A:AF:83:14:11:4D:11:33:ED:51:9C:C2:8D:98:8A:E3:17:F3`, and the consent screen. Publish it to In production to avoid
+  Testing's seven-day limit. Then authorise on the phone.
+- **AI:** a provider key, current prices and a monthly cap on the owner's server (`AI_CONFIGURATION.md`).
+- **Physical commissioning:** verified battery and inverter limits, and qualified commissioning, before any real actuation.
+- **Merge, release and deployment:** owner approval.
