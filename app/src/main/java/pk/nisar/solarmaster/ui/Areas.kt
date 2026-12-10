@@ -6,6 +6,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import pk.nisar.solarmaster.core.ChangeLog
@@ -20,15 +25,45 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * GAP-19: three Energy tabs and four Activity tabs instead of five and seven. Related views share a tab and are chosen with a small
+ * selector inside it (progressive disclosure). [startTab] keeps the earlier view numbering, so every link into a view still works.
+ */
 @Composable
-fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
-    AreaScaffold("Energy", listOf("Meters", "History", "Forecast", "Battery", "Loads"), onGear, startTab) { i -> when(i) { 0 -> MetersScreen(v); 1 -> HistoryScreen(v); 2 -> ForecastScreen(); 3 -> BatteryScreen(); else -> LoadsScreen() } }
+fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
+    val (tab, sub) = when (startTab) { 1 -> 1 to 0; 2 -> 2 to 0; 3 -> 2 to 1; 4 -> 1 to 1; else -> 0 to 0 }
+    AreaScaffold("Energy", listOf("Meters", "Usage", "Outlook"), onGear, tab) { i -> when (i) {
+        0 -> MetersScreen(v)
+        1 -> SubViews(listOf("History", "Loads"), if (tab == 1) sub else 0) { j -> if (j == 0) HistoryScreen(v) else LoadsScreen() }
+        else -> SubViews(listOf("Forecast", "Battery"), if (tab == 2) sub else 0) { j -> if (j == 0) ForecastScreen() else BatteryScreen() }
+    } }
+}
 
 @Composable
-fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) =
-    AreaScaffold("Activity", listOf("Decisions", "Switching", "Alerts", "Changes", "Maintenance", "Reports", "Phones"), onGear, startTab) { i ->
-        when (i) { 0 -> DecisionsScreen(v); 1 -> SwitchingScreen(); 2 -> AlertsScreen(v); 3 -> ChangesScreen(v); 4 -> MaintenanceScreen(); 5 -> ReportsScreen(); else -> PhonesScreen() }
+fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
+    val (tab, sub) = when (startTab) { 1 -> 0 to 1; 2 -> 1 to 0; 3 -> 0 to 2; 4 -> 2 to 0; 5 -> 2 to 1; 6 -> 3 to 0; else -> 0 to 0 }
+    AreaScaffold("Activity", listOf("Log", "Alerts", "Care", "Phones"), onGear, tab) { i -> when (i) {
+        0 -> SubViews(listOf("Decisions", "Switching", "Changes"), if (tab == 0) sub else 0) { j ->
+            when (j) { 0 -> DecisionsScreen(v); 1 -> SwitchingScreen(); else -> ChangesScreen(v) } }
+        1 -> AlertsScreen(v)
+        2 -> SubViews(listOf("Maintenance", "Reports"), if (tab == 2) sub else 0) { j -> if (j == 0) MaintenanceScreen() else ReportsScreen() }
+        else -> PhonesScreen()
+    } }
+}
+
+/** A small chooser between related views of one tab; the views keep their own screens. */
+@Composable
+private fun SubViews(labels: List<String>, start: Int, content: @Composable (Int) -> Unit) {
+    var current by rememberSaveable { mutableIntStateOf(start.coerceIn(0, labels.size - 1)) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            labels.forEachIndexed { i, label ->
+                Pill(label, if (i == current) C.accent else C.glass, modifier = Modifier.semantics { selected = i == current; role = Role.Tab }) { current = i }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp)) { content(current) }
     }
+}
 
 private val stamp = SimpleDateFormat("d MMM HH:mm", Locale.US)
 
