@@ -14,5 +14,24 @@ disabled (`NoActuator`); no paid service, Google account, deployment or release 
 | M07 audit | `scripts/secret_scan.py`; `SECURITY_AUDIT.md`. CI scans tree, full history, every APK. | CI log `SECRET_SCAN_SUMMARY` lines |
 | M08 | Production paths above; `MAINTENANCE_SETUP.md`. | CI table below |
 
-## CI evidence
-(filled in from the final run)
+## CI evidence — run 48602520335, code commit `7b8e55b` (all jobs green)
+
+| Check | Result |
+|---|---|
+| Credential scan | tree 0 findings, complete history 0 findings (allowlist: synthetic fixtures and the retired key, by fingerprint), APK 0 findings |
+| Maintenance tools (Python) | 12/12 |
+| Diagnostic format cross-check | batch sealed by the Kotlin code opened by the Python intake: ok |
+| JVM | 823/823 (117 suites; new: `DiagnosticsTest` 13, `CredentialVaultTest` 4) |
+| Server (Node) | 200/200 (new: `maintenance.test.js` 8) |
+| Emulator | 126/126 + Room/Node 10/10 (new: `MaintenanceDeviceTest` 4); app crashes 0 |
+| Room schema history | 1..17 ok (no schema change) |
+| Lint | Information 1, Warning 28, all in the triaged baseline |
+| Signed APK | `SolarMaster-1.0.310.apk`, versionCode 310, SHA-256 `3b67ea68aa5bed93b8a1ac4bea2c0e6acbe9a78625140818478557d9bf809e74`, 54,111,512 bytes; signer `CN=Solar Master, O=Nisar Ahmad, C=PK`, SHA-1 `faac6aaf8314114d1133ed519cc28d988ae317f3`; artifact `SolarMaster-apk` (id 16432793534, kept until 2027-03-10) |
+
+This build carries no diagnostics key (the `DIAG_PUBLIC_KEY` variable is not set yet), so it keeps diagnostics on the phone only
+until the owner completes `MAINTENANCE_SETUP.md` §1 and a new build is made.
+
+## Not activated (needs the owner)
+- `DIAG_PUBLIC_KEY`, the service account, the private diagnostics repository and its secrets; the scheduled maintenance task.
+- `MAINTENANCE_AUTOPUBLISH` (unattended publication) — unset, so every maintenance pull request waits for the owner.
+- No release, merge to `main`, deployment, Google access, paid AI call or physical actuation was made.
