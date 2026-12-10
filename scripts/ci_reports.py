@@ -22,7 +22,7 @@ def summary(text):
             f.write(text + "\n")
 
 
-def lint(xml_path, max_errors=None):
+def lint(xml_path, max_errors=None, baseline=None):
     if not os.path.exists(xml_path):
         print(f"Lint report missing: {xml_path}")
         summary(f"### Lint\nReport missing: `{xml_path}`")
@@ -53,8 +53,23 @@ def lint(xml_path, max_errors=None):
     if errors:
         md += ["", "Errors and fatal issues:", ""] + [f"- `{r[1]}` {r[2]}: {r[3][:200]}" for r in errors]
     summary("\n".join(md))
+    failed = False
     if max_errors is not None and len(errors) > max_errors:
         print(f"Lint Error/Fatal count {len(errors)} exceeds allowed {max_errors}")
+        failed = True
+    if baseline:
+        allowed = []
+        for line in open(baseline):
+            if line.strip() and not line.startswith("#"):
+                parts = line.rstrip("\n").split("\t")
+                allowed.append((parts[0], parts[1]))
+        new = [r for r in rows if r[0] == "Warning" and not any(r[1] == i and r[2].split(":")[0].endswith(f) for i, f in allowed)]
+        for r in new:
+            print("LINT_NEW_WARNING\t" + "\t".join(r))
+        if new:
+            print(f"{len(new)} lint warning(s) not in the triaged baseline {baseline}")
+            failed = True
+    if failed:
         sys.exit(1)
 
 
@@ -91,7 +106,7 @@ def junit(results_dir, manifest):
 if __name__ == "__main__":
     kind = sys.argv[1]
     if kind == "lint":
-        lint(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else None)
+        lint(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else None, sys.argv[4] if len(sys.argv) > 4 else None)
     elif kind == "junit":
         junit(sys.argv[2], sys.argv[3])
     else:

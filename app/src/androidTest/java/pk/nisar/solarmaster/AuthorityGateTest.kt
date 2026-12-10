@@ -46,6 +46,7 @@ class AuthorityGateTest {
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Before fun setUp() {
+        DeviceLinkRepository.stopLoop()   // CP1-08: no production loop may tick through the injected transport and clock
         Store.init(ctx)
         Store.set("server_url", "https://solar.example.com"); Store.set("device_token_origin", "https://solar.example.com"); Store.deviceToken = "tok"
         Store.set("install_member", "https://solar.example.com")
@@ -110,6 +111,18 @@ class AuthorityGateTest {
         assertTrue(DeviceLinkRepository.vendorAllowed())
         mono += 15_000; assertFalse("work permission expires independently of UI role", DeviceLinkRepository.vendorAllowed())
         server.down = true; mono += 1_000; DeviceLinkRepository.sync(mono); assertFalse(DeviceLinkRepository.vendorAllowed())
+    }
+
+    /**
+     * CP1-08 root cause, reproduced deterministically: one production-loop tick between the clock step and the assertion renews the lease.
+     * The loops therefore stay stopped in these tests; this test performs the tick explicitly where the race used to put it.
+     */
+    @Test fun aLoopTickAfterTheClockStepRenewsTheLeaseWhichIsWhyLoopsAreStoppedInTests() {
+        assertFalse(DeviceLinkRepository.looping)
+        server.iAmController = true; DeviceLinkRepository.sync(mono)
+        mono += 15_000
+        DeviceLinkRepository.sync()                                   // exactly what the 10 s loop calls, using the injected clock
+        assertTrue("an interleaved tick renews the work lease", DeviceLinkRepository.vendorAllowed())
     }
 
     @Test fun failedHeartbeatOrLeaseImmediatelyWithdrawsPermission(){

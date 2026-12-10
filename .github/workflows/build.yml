@@ -66,7 +66,7 @@ jobs:
       - name: Lint findings
         if: always()
         # abortOnError=false means a green lint task proves nothing; every finding is printed here and in the job summary.
-        run: python3 scripts/ci_reports.py lint app/build/reports/lint-results-debug.xml
+        run: python3 scripts/ci_reports.py lint app/build/reports/lint-results-debug.xml 0 scripts/lint_baseline.tsv
       - name: Preserve lint and unit test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

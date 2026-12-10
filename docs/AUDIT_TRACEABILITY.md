@@ -69,7 +69,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | CP1-05 | Re-import duplicates readings (new source per import) | OPEN | |
 | CP1-06 | Rate window still reconstructed from wall time; server/phone accounting; longer cooldowns across transfer | OPEN | |
 | CP1-07 | Linked billing lifecycle incomplete (account identity, epochs, predecessor, pending/rejected, replacement, reconciliation) | OPEN | |
-| CP1-08 | Intermittent `AuthorityGateTest`; no lint error gate; warnings untriaged | OPEN | |
+| CP1-08 | Intermittent `AuthorityGateTest`; no lint error gate; warnings untriaged | IMPLEMENTED | Root cause: `App.onCreate` starts the production loops inside the instrumentation process; a 10 s `sync()` tick through the injected transport and clock between `mono += 15_000` and the assertion renewed the lease. Loops stopped in tests that inject a transport (`stopLoop()`); `AuthorityGateTest#aLoopTick…` reproduces the mechanism deterministically. Lint gate: 0 Error/Fatal and no warning outside `scripts/lint_baseline.tsv` (each triaged). Fixed: boot receiver action check, Android 12+ extraction rules |
 
 ## Corrections to the audit accepted from review
 

@@ -72,6 +72,8 @@ class WeatherWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        // Only the system's own boot broadcasts; any other action delivered to this receiver is ignored.
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         Store.init(ctx)
         Engine.schedule(ctx)
         Engine.startService(ctx)

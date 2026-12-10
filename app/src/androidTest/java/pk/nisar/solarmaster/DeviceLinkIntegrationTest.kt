@@ -61,6 +61,7 @@ class DeviceLinkIntegrationTest {
     private var mono = 1_000_000L
 
     @Before fun setUp() {
+        DeviceLinkRepository.stopLoop()   // CP1-08: no production loop may tick through the injected transport and clock
         Store.init(InstrumentationRegistry.getInstrumentation().targetContext)
         Store.set("server_url", "https://solar.example.com"); Store.set("device_token_origin", "https://solar.example.com"); Store.deviceToken = "tok"
         Store.set("intent_pending", ""); Store.set("install_member", "")

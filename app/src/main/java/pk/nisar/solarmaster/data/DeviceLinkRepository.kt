@@ -640,6 +640,13 @@ object DeviceLinkRepository {
         loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
     }
 
+    /**
+     * Stops the background loops. Instrumentation tests inject a transport and a clock into this singleton; a loop tick landing
+     * between a test's clock step and its assertion would renew a lease the test expects to have expired (CP1-08).
+     */
+    @Synchronized fun stopLoop() { loops.forEach { it.cancel() }; loops = emptyList() }
+    val looping: Boolean get() = loops.any { it.isActive }
+
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
     @Volatile var actuator: GridActuator = NoActuator
     /** Held while a command is dispatched, and briefly by anything that changes this phone's role, so the two can never interleave. */
