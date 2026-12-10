@@ -69,7 +69,7 @@ object BatteryRepository {
         val live=liveRecoveryReference?.takeIf{it.source==source}?.status
         val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}.getOrNull()
         val liveAt=if(zone!=null && live!=null)VendorObservation.timestampMs(live.lastUpdate,zone)else null
-        val row=History.meterDatabase()?.telemetry()?.range(sample.minute,sample.minute+1)?.singleOrNull()
+        val row=History.meterDatabase()?.let{History.trusted(it,sample.minute,sample.minute+1)}?.singleOrNull()
         if(ProductAnalysis.allowed() && live!=null && liveAt!=null && liveAt/60_000==sample.minute &&
             now-liveAt in 0..120_000 && live.fetchedAt in liveAt..now && !live.stale &&
             row?.source=="live_verified_v3" && live.observedBattV==sample.volts &&
