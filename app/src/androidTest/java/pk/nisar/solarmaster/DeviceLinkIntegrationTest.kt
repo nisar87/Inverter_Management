@@ -159,7 +159,7 @@ class DeviceLinkIntegrationTest {
     @Test fun aLinkedPhoneThatLosesTheServerDoesNotActAlone() {
         DeviceLinkRepository.sync(mono); server.down = true; mono += 100_000; DeviceLinkRepository.sync(mono)
         assertTrue(DeviceLinkRepository.configured); assertNull(DeviceLinkRepository.sharedIntent(mono)); assertFalse(DeviceLinkRepository.automationAllowed(mono))
-        assertNotNull(DeviceLinkRepository.beginCommand("cX", "k", "1", "2"))
+        assertNull("a linked phone that lost the server gets no command session", DeviceLinkRepository.commandSession("e".repeat(32)))
     }
 
     @Test fun unenrolledPhoneIsNeverAController() {
@@ -169,11 +169,14 @@ class DeviceLinkIntegrationTest {
 
     @Test fun manualInverterWritesNeedTheControllerAndTheCommandLease() {
         DeviceLinkRepository.sync(mono)
-        assertNull(DeviceLinkRepository.beginCommand("c1", "ac_charging_current", "20", "30"))
-        assertNotNull("a second phone-side change while one is open", DeviceLinkRepository.beginCommand("c2", "other", "1", "2"))
-        DeviceLinkRepository.finishCommand("c1", "CONFIRMED"); assertEquals(listOf("CONFIRMED"), server.finished)
+        val session = DeviceLinkRepository.commandSession("e".repeat(32))!!
+        assertNull(DeviceLinkRepository.beginCommand(session, "c1", "ac_charging_current", "20", "30"))
+        assertNotNull("a second phone-side change while one is open", DeviceLinkRepository.beginCommand(session, "c2", "other", "1", "2"))
+        DeviceLinkRepository.finishCommand(session, "c1", "CONFIRMED"); assertEquals(listOf("CONFIRMED"), server.finished)
         server.controller = "phone-other"; server.generation++
-        assertNotNull(DeviceLinkRepository.beginCommand("c3", "ac_charging_current", "30", "20"))
+        assertNotNull(DeviceLinkRepository.beginCommand(session, "c3", "ac_charging_current", "30", "20"))
         assertNull("nothing was opened", server.openCommand)
+        // CP1-02: the old session's result is never published under the new authority.
+        DeviceLinkRepository.finishCommand(session, "c3", "UNCONFIRMED"); assertEquals(listOf("CONFIRMED"), server.finished)
     }
 }

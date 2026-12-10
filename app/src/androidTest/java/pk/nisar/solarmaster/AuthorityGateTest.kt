@@ -92,7 +92,7 @@ class AuthorityGateTest {
         assertFalse(DeviceLinkRepository.configured); assertFalse(DeviceLinkRepository.mayRunAutonomous(mono))
         DeviceLinkRepository.unlink()                                                   // an explicit disconnect keeps the lock
         assertTrue(DeviceLinkRepository.member); assertFalse(DeviceLinkRepository.mayRunAutonomous(mono))
-        assertNotNull("a manual inverter write is refused without a credential", DeviceLinkRepository.beginCommand("c1", "k", "a", "b"))
+        assertNull("a manual inverter write gets no command session without a credential", DeviceLinkRepository.commandSession(null))
     }
 
     @Test fun formerMembersCannotEscapeThroughStandaloneEvenWithFreshViewerStatus() {
