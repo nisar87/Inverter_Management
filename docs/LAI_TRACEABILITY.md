@@ -233,3 +233,8 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | 4 Maker-specific battery voltages for health analysis, full-charge references and exposure; provisional otherwise, no unsupported capacity conclusion | CI VERIFIED | `BatteryThresholds` (maker bulk, float, equalisation, end-of-discharge, owner-confirmed); `BatteryLifetime.observe(knee)`, ledger, `usableFraction(thresholdsVerified)`; Settings field for end-of-discharge | `EquipmentRecalibrationTest#withoutTheMakersConfirmedVoltages…`, `KnowledgeLifecycleTest#aBanksLedger…` |
 | 5 A dispatched AI request may be charged after authority changes; cost reconciled, recommendation not applied | CI VERIFIED | `AiConsultant.consult` records reply and cost as not used; server settles every call against the cap; `AI_CONFIGURATION.md` | `KnowledgeLifecycleTest#aConsultationBegunUnderAPreviousController…` |
 | 6 Stale traceability corrected; evidence consolidated; full CI | DONE | this file, `LAI_FINAL_REPORT.md` | final run quoted there |
+
+## Maintenance package M01–M08 and its audit (11 December)
+
+The full table — every M01–M08 requirement and every audit finding, with production code and regression tests — is in
+`MAINTENANCE_REPORT.md`; the credential audit is in `SECURITY_AUDIT.md`; the owner's setup in `MAINTENANCE_SETUP.md`.

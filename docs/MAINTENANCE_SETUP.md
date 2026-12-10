@@ -1,25 +1,27 @@
 # Solar Master — maintenance and credentials setup (owner, one time)
 
-Everything here is your own action; none of it has been done for you. Once done, nothing needs repeating: new phones get their
-credentials from the server, diagnostics flow on their own, and the maintenance task works on its own schedule.
+Everything here is your own action; none of it has been done for you. Once done nothing needs repeating: new phones get their
+credentials from the server, the server's credential vault is kept in Drive by the controlling phone, diagnostics flow by
+themselves, and the maintenance task works on its own schedule. Unattended releases stay off until section 7.
 
-## 1. GitHub (public repository `nisar87/Inverter_Management`)
-1. **Secrets** (already present): `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. See
-   `SECURITY_AUDIT.md` about rotating a signing password.
-2. **Make the diagnostics key pair** on your computer (`pip install cryptography`, then in `tools/maintenance`):
-   `python3 -m maint.keygen diag-private.pem`. It prints the public key and writes the private key to that file.
-3. **Variables** (Settings → Secrets and variables → Actions → Variables):
-   - `DIAG_PUBLIC_KEY` = the printed public key. From the next build on, phones can send diagnostics.
-   - `MAINTENANCE_AUTOPUBLISH` — leave it **unset** until you approve the policy in section 6.
-4. Settings → Code security: turn on **Secret scanning** and **Push protection**.
-5. Maintenance works against `main`. Merge the accepted baseline into `main` when you decide to (your action).
+## 1. Protect releases (GitHub, public repository)
+Run `scripts/protect-github.sh` once on your computer (GitHub CLI signed in as you). It:
+- protects `main`: changes only by pull request with passing `build` and `android-device` for the exact commit, up to date with
+  `main`, no force-push or deletion, rules applied to administrators as well (so also to any automated session acting for you);
+- creates the `release` environment, usable only from `main` and `chatgpt/v2-final-integration`;
+- asks you for the four signing secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) and stores them in
+  that environment, then offers to delete the repository-level copies. **Do delete them**: only then can no other branch, workflow
+  or maintenance session read the signing key. Optionally add yourself as required reviewer of the `release` environment.
 
-Nothing secret goes into the repository, a variable, or the app: GitHub Secrets hold only the signing key.
+From now on CI builds and tests an **unsigned** release; the separate `sign` job signs exactly that tested file after every
+mandatory job passed, checks it carries your certificate (SHA-256 `109b8931…1261`), and publishes only from `main`.
+Also: Settings → Code security → turn on **Secret scanning** and **Push protection**. See `SECURITY_AUDIT.md` about rotating a
+signing password.
 
 ## 2. Coordination server (credentials live here, once)
-1. Node 18+; copy `server/` to `/opt/solar-master/server`; create a user `solar-master` and `/var/lib/solar-master`.
-2. Passcode hash: `node hash.js '<your passcode>'`.
-3. Create `/etc/solar-master/server.env`, owned by `solar-master`, **chmod 600** (the server refuses anything looser):
+1. Node 18+; copy `server/` to `/opt/solar-master/server`; create user `solar-master` and `/var/lib/solar-master`.
+2. `node hash.js '<your passcode>'` for `PASSCODE_HASH`.
+3. `/etc/solar-master/server.env`, owned by `solar-master`, **chmod 600** (anything looser is refused):
    ```
    PASSCODE_HASH=...
    TLS_MODE=local
@@ -28,54 +30,67 @@ Nothing secret goes into the repository, a variable, or the app: GitHub Secrets 
    TUYA_DEVICE_ID=<breaker id>
    TUYA_LOCAL_KEY=<breaker local key>
    ```
-   Optional AI (section 4) is added to the same file.
-4. Install `server/solar-master.service` as a systemd unit; `systemctl enable --now solar-master`.
-5. **New phones:** install the APK, enroll the phone with your passcode. The server gives the inverter and breaker credentials to
-   the controlling phone over the authenticated channel. Nothing is typed on the phone.
+   Optional AI (section 4) goes into the same file.
+4. Credential vault: `sudo -u solar-master VAULT_STATE_FILE=/var/lib/solar-master/vault-state.json node vault.js init`.
+   **Write down the vault key it prints** and keep it away from the phone, from Drive and from the backup recovery key.
+5. Install `server/solar-master.service`; `systemctl enable --now solar-master`.
+6. **New phones:** install the APK and enroll the phone with your passcode. The server gives the inverter and breaker credentials
+   to the controlling phone over the authenticated channel. Nothing is typed on the phone.
+
+The server re-seals the vault whenever its configuration changes. The controlling phone stores it in Drive
+(`SolarMaster-vault/<installation>/`) once a day when it changed; it cannot read it, never restores from it, and never replaces a
+newer copy.
 
 ## 3. Google Drive
-1. Backups: as in `GOOGLE_DRIVE_SETUP.md` (unchanged). Diagnostics and the vault use the same authorisation — no extra sign-in.
-2. In the app, Data → **Diagnostics and credential vault**: "Send diagnostic reports" is on by default. Optional: **Turn on vault**
-   and write down the **vault key** (different from the backup recovery key; keep the two apart).
-3. **Restricted access for maintenance** (the app's Drive permission does not give Claude anything):
-   - Google Cloud console, same project → IAM → Service accounts → create `solar-diagnostics-reader` (no roles) → Keys → add a
-     JSON key (downloaded once).
-   - In Google Drive, after the first upload, share **only** the folder `SolarMaster-diagnostics` with that service account's
-     e-mail as **Viewer**. Never share `SolarMaster` (backups) or `SolarMaster-vault`.
+1. Backups: as in `GOOGLE_DRIVE_SETUP.md`. Diagnostics and the vault copy use the same authorisation.
+2. In the app, Data → **Diagnostics and credential vault**: "Send diagnostic reports" is on by default; the vault line shows when
+   the server's vault was last stored.
+3. Restricted access for maintenance (the app's Drive permission gives Claude nothing):
+   - Google Cloud console, same project → IAM → Service accounts → create `solar-diagnostics-reader` (no roles) → Keys → add a JSON key.
+   - In Drive, after the first upload, share **only** `SolarMaster-diagnostics` with that account's e-mail as **Viewer**. Never
+     share `SolarMaster` (backups) or `SolarMaster-vault`.
 
 ## 4. OpenAI (server only)
 Add to `server.env`: `AI_ENABLED=1`, `OPENAI_API_KEY`, `AI_MODEL`, `AI_INPUT_USD_PER_MTOK`, `AI_OUTPUT_USD_PER_MTOK`,
-`AI_CAP_MICRO_USD` (see `AI_CONFIGURATION.md`). OpenAI is the only provider; the server refuses other providers' keys. The key is
-never in GitHub, the APK or a phone.
+`AI_CAP_MICRO_USD` (see `AI_CONFIGURATION.md`). OpenAI is the only provider; other providers' keys are refused. The key is in the
+vault (encrypted), never in GitHub, the APK or a readable form on any phone.
 
-## 5. Private diagnostics repository and the scheduled maintenance task
-1. Create the **private** repository `nisar87/solar-master-diagnostics`. Copy
-   `tools/maintenance/private-repo/.github/workflows/intake.yml` into it.
-2. Its secrets: `GDRIVE_SA_JSON` = the service-account JSON key; `DIAG_PRIVATE_KEY` = the contents of `diag-private.pem`.
-   Then delete both local files.
-3. Every 30 minutes the intake opens new batches, drops anything credential-shaped, files them by day and updates the issue ledger.
-4. **Scheduled task:** a Claude scheduled task every 6 hours with the prompt in `tools/maintenance/AGENT_PROMPT.md` and access to
-   both repositories. It reviews every 6 hours for the first 15 days of use, then daily while stable (6-hourly again when problems
-   recur). Ask Claude to create it; it needs your approval.
+## 5. Diagnostics key and the private diagnostics repository
+1. On your computer (`tools/maintenance`, Python with `pip install --require-hashes --only-binary=:all: -r requirements-intake.txt`):
+   `python3 -m maint.keygen diag-private.pem`. It prints the public key.
+2. Public repository → Actions **variable** `DIAG_PUBLIC_KEY` = that public key (the next build can then send diagnostics).
+3. Create the **private** repository `nisar87/solar-master-diagnostics`; copy `tools/maintenance/private-repo/.github/workflows/intake.yml`.
+4. Its **secrets**: `GDRIVE_SA_JSON` (the service-account key), `DIAG_PRIVATE_KEY` (contents of `diag-private.pem`). Delete both files.
+5. Its **variables** — the code you reviewed: `INTAKE_TOOLS_COMMIT` = a full commit id of this repository, and `INTAKE_TOOLS_TREE`
+   = `git rev-parse <commit>:tools/maintenance` (every CI log prints both as `INTAKE_TOOLS_TREE …`). The intake refuses to give the
+   keys to any other code; update the two values only after reviewing a change.
+6. Every 30 minutes the intake verifies each batch (phone signature, name, time, content digest, every line's schema), files new
+   lines in an expiring 30-day store outside Git, and updates the sanitized ledger in Git.
 
-## 6. Unattended fixes (your decision)
-- Every fix arrives as a pull request from `claude/maint-…` with a regression test. CI runs everything (JVM, server, emulator,
-  credential scans). The **Maintenance gate** labels it `maintenance-routine` or `needs-owner-review`.
-- `needs-owner-review` (never automatic): electrical safety, protection limits, switching, commands and interlocks, authority and
-  enrollment, credentials, encryption, updater, diagnostics privacy, CI, dependencies and build settings, or anything large or
-  without a test.
-- When you set `MAINTENANCE_AUTOPUBLISH` = `true`, routine fixes that passed complete CI are merged and released through the
-  normal signed build, at most one release a day. Server-only fixes produce no app release (you deploy server changes yourself).
-- Until then every pull request waits for you.
+## 6. Scheduled maintenance task
+A Claude scheduled task every 6 hours with the prompt in `tools/maintenance/AGENT_PROMPT.md` and access to both repositories. It
+reviews 6-hourly for the first 15 days of actual use, then daily only while diagnostics arrive daily without unresolved errors;
+missing diagnostics or recurring errors bring back the 6-hour rhythm. Ask Claude to create it; it needs your approval.
 
-## 7. A defective update
-- Phones report crashes at once and, while the app is crash-looping, look for a corrected release every hour.
-- Actions → **Maintenance rollback** → enter the last good tag (e.g. `v1.0.306`). It rebuilds that release's code as a new,
-  higher version (Android cannot install an older version), fully tested, signed and published; the phones' updater offers it.
+## 7. Unattended fixes (your decision)
+- Every fix arrives as a pull request from `claude/maint-…` with a regression test; CI runs everything, including an update and a
+  rollback check on the emulator over a used installation.
+- Only a short allowlist can ever be routine: tests, documentation, texts and images, and presentation-only screens. Everything
+  else — battery, charging, decisions, switching, authority, credentials, security, CI, dependencies, build settings, new kinds of
+  files — waits for your review.
+- With `MAINTENANCE_AUTOPUBLISH` = `true`, routine fixes whose complete CI passed are merged (the merged tree must equal the tested
+  tree) and released through the normal signed build, at most one a day; a delayed one is reconsidered every hour.
 
-## 8. If the phone and the server are both lost
-- Server: download the newest `vault-….smv` from `SolarMaster-vault` in Drive; on the new host, `node vault.js open vault-….smv /etc/solar-master/server.env` (type the vault key; works with a vault made
-  by the phone or by the old server), then section 2. To keep a server-side copy: `node vault.js seal /etc/solar-master/server.env vault.smv`
-  and upload `vault.smv` to `SolarMaster-vault` in Drive; it prints a new vault key once.
-- Phone: Data → Diagnostics and credential vault → **Restore credentials** fills empty fields only.
-- Either way, control of the installation is **not** restored: enroll the phones again; switching stays as it was commissioned.
+## 8. A defective update
+- Phones report crashes at once and, while crash-looping, look for a corrected release every hour.
+- Actions → **Maintenance rollback** → the last good tag. It refuses a release that cannot open the databases in use, prepares a
+  `claude/rollback-…` branch with that release's app and server code, runs the complete CI including the rollback check over a used
+  installation, and opens a pull request. It is published as a new, higher version through section 7 or by you. (Releases made
+  before this version were built with the old pipeline; roll back only to releases made by this one.)
+
+## 9. If the phone and the server are both lost
+1. Download the newest `vault-….smv` from `SolarMaster-vault` in Drive.
+2. On the new server: `node vault.js open vault-….smv /etc/solar-master/server.env` and type the vault key: every credential
+   (inverter, breaker, passcode hash, OpenAI and AI settings) is back; nothing is typed again. Then section 2 from step 4.
+3. Enroll the new phone (section 2, step 6). Control of the installation is **not** restored from the vault: phones are enrolled
+   again and switching stays as it was commissioned.

@@ -1,4 +1,4 @@
-# M07 — Public repository credential audit (10 Dec 2026)
+# M07 — Public repository credential audit (10 Dec 2026; updated 11 Dec after the independent audit)
 
 Scope: every tracked file, the complete Git history (all branches, every blob, every commit message), the logs of every CI run
 (371 runs, all jobs), the release APK, the server's HTTP endpoints, the new diagnostic uploads and the backups.
@@ -27,6 +27,21 @@ only location, kind and a 10-character fingerprint — never a value. No value w
   (PKCS12 keystores use one password for both), then update `KEYSTORE_PASSWORD`/`KEY_PASSWORD` (and `KEYSTORE_BASE64`) in
   GitHub Secrets. Use a long random password.
 - **Retired:** the old fallback keystore above — do not use it.
+
+## Changes after the independent audit of `093bbd9` (11 Dec)
+- **Signing isolated.** Build and test jobs no longer receive any secret; the release is built and tested unsigned. Only the `sign`
+  job — environment `release`, `main` and the integration branch only, after `build` and `android-device`, without checking out or
+  running repository code — signs, and only the exact tested file (SHA-256 compared) with the owner's certificate (compared).
+  `screenshots.yml` no longer loads the key. **Owner action:** `scripts/protect-github.sh` moves the four signing secrets into the
+  `release` environment and deletes the repository-level copies; until then any workflow on any branch could still read them.
+- **`main` protection** (PR-only, mandatory CI, admins included, no force-push/deletion) is set by the same script; this session's
+  GitHub access may not write repository settings (attempt refused). CI prints `MAIN_PROTECTED` every run.
+- **Maintenance cannot reach credentials.** The fail-closed gate sends every change to CI, workflows, build, dependencies, security,
+  battery, decisions or authority code to the owner; the agent writes only to `claude/maint-*` branches and its own ledger files.
+- **Vault.** Server-authored, installation- and sequence-bound; phones never decrypt or restore it; the OpenAI key never reaches a
+  phone in readable form.
+- **Diagnostics.** Batches are signed by each phone's Keystore key and validated (signature, identity, time, schema) by pinned,
+  reviewed intake code with hash-pinned dependencies; raw lines never enter Git.
 
 ## Kept in place
 - CI scans the tree and the full history on every build, the APK of every build, and the added lines of every maintenance change.
