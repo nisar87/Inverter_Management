@@ -45,12 +45,17 @@ fun DataScreen(onBack: () -> Unit) {
     var note by remember { mutableStateOf<String?>(null) }
     var imp by remember { mutableStateOf<ImportResult?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf<String?>(null) }
+    var askBackup by remember { mutableStateOf(false) }
+    var phrase by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { all = withContext(Dispatchers.IO) { History.all() } }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val text = withContext(Dispatchers.IO) { try { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() } catch (e: Exception) { null } }
+            val text = withContext(Dispatchers.IO) { try { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().take(32 * 1024 * 1024).toByteArray().toString(Charsets.UTF_8) } } catch (e: Exception) { null } }
+            // GAP-15: an encrypted recovery package asks for its passphrase; an older plain backup is still accepted.
+            if (text != null && pk.nisar.solarmaster.core.RecoveryPackage.isPackage(text)) { pendingRestore = text; return@launch }
             val d = text?.let { Backup.decode(it) }
             if (d == null) note = "That file is not a Solar Master backup."
             else {
@@ -84,6 +89,33 @@ fun DataScreen(onBack: () -> Unit) {
         }
     }
 
+    if (askBackup) AlertDialog(onDismissRequest = { askBackup = false }, title = { Text("Passphrase for the recovery file") },
+        text = { Column {
+            Text("At least ${pk.nisar.solarmaster.core.RecoveryPackage.MIN_PASSPHRASE} characters. Without it the file cannot be opened, by anyone, including you.", fontSize = 13.sp)
+            OutlinedTextField(phrase, { phrase = it.take(200) }, label = { Text("Passphrase") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        } },
+        confirmButton = { TextButton(enabled = phrase.length >= pk.nisar.solarmaster.core.RecoveryPackage.MIN_PASSPHRASE, onClick = {
+            askBackup = false; val p = phrase.toCharArray(); phrase = ""
+            scope.launch {
+                val file = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RecoveryRepository.create(p) }.getOrNull() }
+                java.util.Arrays.fill(p, ' ')
+                if (file == null) note = "The recovery file could not be made." else share(ctx, "solar-master-recovery-${LocalDate.now()}.txt", file, "text/plain")
+            }
+        }) { Text("Make the file") } },
+        dismissButton = { TextButton(onClick = { askBackup = false; phrase = "" }) { Text("Cancel") } })
+    pendingRestore?.let { text -> AlertDialog(onDismissRequest = { pendingRestore = null }, title = { Text("Passphrase of the recovery file") },
+        text = { OutlinedTextField(phrase, { phrase = it.take(200) }, label = { Text("Passphrase") }, singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()) },
+        confirmButton = { TextButton(onClick = {
+            pendingRestore = null; val p = phrase.toCharArray(); phrase = ""
+            scope.launch {
+                note = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RecoveryRepository.restore(text, p) }.getOrElse { "Nothing was restored." } }
+                java.util.Arrays.fill(p, ' ')
+                all = withContext(Dispatchers.IO) { History.all() }
+            }
+        }) { Text("Restore") } },
+        dismissButton = { TextButton(onClick = { pendingRestore = null; phrase = "" }) { Text("Cancel") } }) }
     Screen("Data", "History, export and backup", action = { Pill("Back", C.dim, onClick = onBack) }) {
         note?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.batt) { Text(it, color = C.text, fontSize = 13.sp) } }
         Section("Import inverter data")
@@ -103,10 +135,10 @@ fun DataScreen(onBack: () -> Unit) {
             RowItem("Export history as CSV", "Share", "${all.size} days, opens in Excel or Sheets") {
                 share(ctx, "solar-history-${LocalDate.now()}.csv", Backup.csv(all), "text/csv")
             }
-            RowItem("Back up settings and history", "Share", "Includes daily energy history, meter labels, billing days, rate and monitoring preferences. Keep the file private.") {
-                share(ctx, "solar-master-backup-${LocalDate.now()}.txt", Backup.encode(Store.allPrefs(), all), "text/plain")
+            RowItem("Make an encrypted recovery file", "Share", "Daily history with its inverter, bills, meter labels and preferences, locked with a passphrase you choose. No keys or passwords are included.") {
+                phrase = ""; askBackup = true
             }
-            RowItem("Restore from a backup", "Choose file", "Asks for your passcode. Automation settings are never restored.") { gate(true) { picker.launch(arrayOf("*/*")) } }
+            RowItem("Restore from a recovery file", "Choose file", "Asks for your passcode, then the file's passphrase. Automation settings are never restored; restored bills are held for your review on a linked installation.") { gate(true) { picker.launch(arrayOf("*/*")) } }
         }
         Section("History by month")
         val months = all.groupBy { it.date.take(7) }.toSortedMap(reverseOrder())
