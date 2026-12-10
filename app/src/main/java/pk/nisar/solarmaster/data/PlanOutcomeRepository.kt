@@ -52,6 +52,8 @@ object PlanOutcomeRepository {
                 val rows = pk.nisar.solarmaster.data.db.History.household(db, rec.nightFrom, rec.nightTo)
                 val actualKwh = if (rows.count { it.loadW != null } >= (rec.nightTo - rec.nightFrom) * 0.9) rows.sumOf { it.loadW ?: 0.0 } / 60_000.0 else null
                 val breaker = db.breaker().since(rec.nightFrom * 60).filter { it.epochSec < rec.nightTo * 60 }.map { it.epochSec / 60 to it.closed }
+                // LAI-06: the bank's own measured behaviour through the same night, kept permanently.
+                runCatching { BatteryLifetimeRepository.record(db, current.installation, rec.nightFrom, rec.nightTo, now) }
                 // A binding that no longer matches (other installation, inverter or authority) is not scored: the episode expires.
                 ExperienceRepository.complete(db, e, PlanOutcomes.evaluate(rec, current, PlanOutcomes.gridDuring(breaker, rec.nightFrom, rec.nightTo), actualKwh, reserveLowPct), now)
             }

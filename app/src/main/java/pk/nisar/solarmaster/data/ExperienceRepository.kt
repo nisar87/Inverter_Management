@@ -61,8 +61,10 @@ object EquipmentProfiles {
     fun recalibrate(db: HistoryDatabase, now: Long) {
         val dao = db.experience()
         val active = dao.activeProfile("battery") ?: run { usableShare = 1.0; recalibration = null; return }
+        // LAI-06: a measurably declining backup on this bank makes planning more cautious, whatever its age.
+        val trend = BatteryLifetimeRepository.trend(db, active.installation)?.planningFactor ?: 1.0
         val previous = active.predecessor?.let { pid -> dao.profiles("battery").firstOrNull { it.epochId == pid } }
-        if (previous == null) { usableShare = 1.0; recalibration = null; return }
+        if (previous == null) { usableShare = trend; recalibration = null; return }
         val newSpec = spec(JSONObject(active.specs)); val r = EquipmentRecalibration.assess(spec(JSONObject(previous.specs)), newSpec)
         val nights = dao.recent("NIGHT_PLAN", active.installation, 200).filter { e -> e.startedAt >= active.startedAt &&
             runCatching { JSONObject(e.equipment).optString("battery") == active.epochId }.getOrDefault(false) }
@@ -72,7 +74,7 @@ object EquipmentProfiles {
         learned.put("usableFraction", JSONObject().put("value", share).put("status", status).put("conservativeNights", nights.count { it })
             .put("contradictingNights", nights.count { !it }).put("updatedAt", now))
         if (learned.toString() != active.learned) dao.updateProfile(active.copy(learned = learned.toString(), updatedAt = now))
-        usableShare = share; recalibration = r
+        usableShare = minOf(share, trend); recalibration = r
     }
 
     /** The battery bank's epoch: a stable id for the current bank configuration (changes when the owner records a different bank). */
@@ -106,5 +108,37 @@ object EquipmentProfiles {
             .put("nominalWh", p.bankWh).put("installed", p.installed).put("makerMaxChargeA", p.makerMaxChgA)
             .put("ownerVerified", !Store.b("sp_confirm_needed", false) && p.makerMaxChgA > 0))
         recalibrate(db, now)
+    }
+}
+
+/** LAI-06: permanent per-bank night observations (experience episodes of kind BATTERY_NIGHT) and the backup trend they show. */
+object BatteryLifetimeRepository {
+    const val KIND = "BATTERY_NIGHT"
+
+    /** Records the night [from]..[to] (epoch minutes) for the current bank from its own trusted readings. Idempotent. */
+    fun record(db: HistoryDatabase, installation: String, from: Long, to: Long, now: Long): BatteryNight? {
+        val epoch = EquipmentProfiles.batteryEpoch() ?: return null
+        val p = SystemProfile.current()
+        val month = java.time.Instant.ofEpochSecond(from * 60).atZone(MeterAccounting.zone).monthValue
+        val rows = History.trusted(db, from, to)
+        val night = BatteryLifetime.observe(rows.map { NightMinute(it.minute, it.battV, it.dischargeA, it.chargeA, it.loadW) }, from, to, epoch, p.battType, p.bankV,
+            ExperienceModel.season(month)) ?: return null
+        db.experience().insertEpisode(ExperienceEpisode(episodeKey = ExperienceRepository.key(installation, KIND, from), installation = installation, kind = KIND,
+            startedAt = from * 60_000L, endedAt = to * 60_000L, equipment = ExperienceRepository.equipmentJson(), engineVersion = ExperienceModel.ENGINE_VERSION,
+            policyVersion = ExperienceModel.POLICY_VERSION, situation = "{}", features = night.json().toString(), strategies = "[]", chosen = null, confidence = "MEASURED",
+            consultationKey = null, knowledgeUsed = "{}", decisionStatus = "OBSERVATION", authority = "measurement", outcome = night.json().toString(),
+            outcomeStatus = "OBSERVED", objectiveMet = null, permanent = true, createdAt = now, updatedAt = now))
+        return night
+    }
+
+    fun nights(db: HistoryDatabase, installation: String, limit: Int = 400): List<BatteryNight> =
+        db.experience().recent(KIND, installation, limit).mapNotNull { e -> runCatching { BatteryNight.of(JSONObject(e.features)) }.getOrNull() }
+
+    /** The trend at the band with the most measured nights on the current bank. */
+    fun trend(db: HistoryDatabase, installation: String): BatteryTrendReport? {
+        val epoch = EquipmentProfiles.batteryEpoch() ?: return null
+        val all = nights(db, installation).filter { it.epoch == epoch && it.ahToKnee != null }
+        val band = all.groupingBy { it.loadBand }.eachCount().maxByOrNull { it.value }?.key ?: return null
+        return BatteryLifetime.trend(all, epoch, band)
     }
 }
