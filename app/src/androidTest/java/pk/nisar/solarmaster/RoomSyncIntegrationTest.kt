@@ -98,6 +98,64 @@ class RoomSyncIntegrationTest {
         assertEquals(2, db.meterJournal().pendingAfter(0, 50).size)
     }
 
+    /**
+     * Item 4: first and recurring bills for BOTH meters, each bound to its account, through real Room and the real server; then an
+     * account replacement on meter 1: a bill confirmed under the retired account is held on the controller and refused by the
+     * server, the new account's bill is accepted, and the second phone receives exactly the accepted bills.
+     */
+    @Test fun firstAndRecurringBillsForBothMetersSurviveAnAccountReplacement() {
+        val (master, second, gen) = masterAndSecond()
+        val stream = master.link.minuteHistory(null).value!!.streamId
+        fun key(consumer: String) = BillIdentity.key(mapOf(BillIdentity.CONSUMER to consumer, BillIdentity.REFERENCE to "12345678901234", BillIdentity.SERIAL to "AB 123456"))!!
+        val source = BillingEvidenceCodec.newEpoch()
+        val acct = arrayOf(BillingEvidenceCodec.newEpoch(), BillingEvidenceCodec.newEpoch())
+        var rev = 0L
+        for (m in 0..1) {
+            val ack = master.link.confirmBillingEvidence(stream, gen, rev, "bind-$m", BillingChange.Bind(m, acct[m], source, BillAccountDigest.of(stream, key("12345678$m$m"))!!))
+            assertTrue(ack.reason, ack.ok); rev = ack.value!!.rev
+        }
+        val bound = acct.copyOf()                        // what the controller knows is bound now, per meter
+        fun record(meter: Int, date: String, units: Long, epoch: String): Long {
+            val id = db.bills().add(BillRecord(meter = meter, revision = 1, previousId = null, savedAt = System.currentTimeMillis(), provenance = "confirmed_entry",
+                details = BillDetails(date, units, units * 4500, null, 9000, "Protected", null, 1200, null, null)))
+            db.billAuthority().put(BillAuthorityRow(id, "controller", epoch)); return id
+        }
+        val room = RoomSyncStore("emu-master-0001", "billing") { id, meter -> db.billAuthority().get(id)?.accountEpoch == bound[meter] }
+        fun sync() = SharedSyncEngine(master.link, room, master.id, { gen }, { true }).cycle().also { assertTrue(it.error, it.ok) }
+
+        // First bills, then the next month's bills, for both meters.
+        record(0, "2026-10-01", 300, acct[0]); record(1, "2026-10-02", 120, acct[1])
+        assertEquals(2, sync().pushed)
+        record(0, "2026-11-01", 310, acct[0]); record(1, "2026-11-02", 130, acct[1])
+        assertEquals(2, sync().pushed)
+
+        // Meter 1's account is replaced explicitly, naming the exact predecessor.
+        val next = BillingEvidenceCodec.newEpoch()
+        val repl = master.link.confirmBillingEvidence(stream, gen, rev, "replace-1", BillingChange.Replace(1, next, acct[1], source, BillAccountDigest.of(stream, key("9999999911"))!!))
+        assertTrue(repl.reason, repl.ok); bound[1] = next
+        // A bill confirmed under the retired account is held here, never uploaded ...
+        val stale = record(1, "2026-12-02", 140, acct[1])
+        assertEquals(0, sync().pushed)
+        assertNotNull(db.bills().pendingAfter(0, 50).firstOrNull { it.id == stale })
+        // ... and the server refuses it even from an old client that would send it anyway.
+        val raw = JSONObject().put("meter", 1).put("revision", 1).put("accountEpoch", acct[1]).put("readingDate", "2026-12-02").put("savedAt", 1L)
+            .put("provenance", "confirmed_entry").put("details", JSONObject(RoomSyncStore.detailsOf(BillDetails("2026-12-02", 140, 630000, null, 9000, "Protected", null, 1200, null, null)).mapValues { it.value ?: JSONObject.NULL }))
+        assertEquals("account_changed", master.link.sharedEvent("bill.record", raw, "old-client-bill", gen).reason)
+        // The new account's first bill is accepted.
+        record(1, "2026-12-03", 145, next)
+        assertEquals(1, sync().pushed)
+
+        val mem = MemStore()
+        assertTrue(SharedSyncEngine(second.link, mem, second.id, { null }, { false }).cycle().ok)
+        assertEquals("exactly the five accepted bills reach the second phone", 5, mem.bills.size)
+        assertEquals(listOf(2, 3), (0..1).map { m -> mem.bills.count { it.meter == m } })
+        assertEquals(setOf(acct[0], acct[1], next), mem.bills.mapNotNull { it.accountEpoch }.toSet())
+        assertTrue(mem.bills.none { it.readingDate == "2026-12-02" })
+        repeat(2) { sync() }
+        val fresh = MemStore(); assertTrue(SharedSyncEngine(second.link, fresh, second.id, { null }, { false }).cycle().ok)
+        assertEquals("nothing is sent twice", 5, fresh.bills.size)
+    }
+
     @Test fun anInterruptedPullKeepsTheCursorBehindWhatWasCommittedAndTheNextRunFinishes() {
         val (master, second, gen) = masterAndSecond()
         seedMaster()

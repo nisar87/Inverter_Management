@@ -51,19 +51,25 @@ for i in 1 2 3; do
   adb shell am force-stop $PKG; sleep 2
   adb shell am start -W -n $PKG/.MainActivity 2>/dev/null | grep -E "TotalTime|WaitTime" | tr '\n' ' ' | sed "s/^/PROFILE_COLD_START run=$i /"; echo
 done
-# Frames are measured on the populated demo Home (synthetic readings; no keys, no network, no commands).
+# Frames are measured on the populated demo Home (synthetic readings; no keys, no network, no commands). The screen must be awake
+# and unlocked or nothing is drawn.
+adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard 2>/dev/null; adb shell svc power stayon true; adb shell settings put system screen_off_timeout 1800000
 adb shell am force-stop $PKG; sleep 2
 adb shell am start -W -n $PKG/.MainActivity --ez demo true 2>/dev/null | grep -E "TotalTime" | sed 's/^/PROFILE_DEMO_START /'
 sleep 8
 adb shell dumpsys gfxinfo $PKG reset >/dev/null 2>&1
-for i in 1 2 3 4 5; do adb shell input swipe 540 1800 540 700 250; sleep 1; adb shell input swipe 540 700 540 1800 250; sleep 1; done
-adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile" | sed 's/^ */PROFILE_FRAMES /'
+adb shell dumpsys window 2>/dev/null | grep -m1 -E "mCurrentFocus" | sed 's/^ */PROFILE_FOCUS /'
+for i in $(seq 1 10); do adb shell input swipe 540 1900 540 500 300; sleep 1; adb shell input swipe 540 500 540 1900 300; sleep 1; done
+adb shell dumpsys gfxinfo $PKG | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile|Slow UI thread|Slow issue draw" | sed 's/^ */PROFILE_FRAMES /'
+adb exec-out screencap -p > product-review/final-profile-screen.png 2>/dev/null || true
 adb shell dumpsys meminfo $PKG | grep -E "TOTAL PSS|TOTAL RSS|Java Heap|Native Heap|TOTAL:" | sed 's/^ */PROFILE_MEMORY /'
 adb shell top -b -n 1 -o PID,%CPU,RES,NAME 2>/dev/null | grep "$PKG" | sed 's/^ */PROFILE_CPU /'
 adb shell run-as $PKG ls -l databases 2>/dev/null | sed 's/^/PROFILE_DB /'
 APPUID=$(adb shell dumpsys package $PKG | grep -m1 -oE "userId=[0-9]+" | cut -d= -f2)
 adb shell dumpsys netstats detail 2>/dev/null | grep -A4 "uid=$APPUID " | grep -E "rb=|tb=" | head -6 | sed 's/^ */PROFILE_NETWORK /'
 cat product-review/profile-import.txt 2>/dev/null
+cat product-review/profile-frames.txt 2>/dev/null
+cat product-review/profile-recovery.txt 2>/dev/null
 # FINAL-09: the final-audit screenshots, for review from the job log (artifacts are not always reachable by the reviewer).
 for f in product-review/final-*.png; do [ -f "$f" ] && echo "SCREENSHOT_B64 $(basename "$f") $(base64 -w0 "$f")"; done
 exit $FAIL

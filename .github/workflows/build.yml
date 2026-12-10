@@ -116,7 +116,7 @@ jobs:
   android-device:
     if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
