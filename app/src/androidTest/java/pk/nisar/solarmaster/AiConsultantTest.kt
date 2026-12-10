@@ -40,7 +40,7 @@ class AiConsultantTest {
         db = Room.inMemoryDatabaseBuilder(ctx, HistoryDatabase::class.java).allowMainThreadQueries().build()
         ExperienceRepository.database = { db }; ExperienceRecall.set(CaseBasedReasoning.assess(CaseFeatures(null, null, null, null, "winter", null, null, null, null), emptyList()), null)
     }
-    @After fun tearDown() { AiRepository.optedIn = false; db.close(); ExperienceRepository.database = { History.meterDatabase() }; ExperienceRecall.set(null, null) }
+    @After fun tearDown() { AiRepository.optedIn = false; DeviceLinkRepository.unlink(); Store.set("server_url",""); Store.set("install_member",""); db.close(); ExperienceRepository.database = { History.meterDatabase() }; ExperienceRecall.set(null, null) }
 
     @Test fun anUnfamiliarSituationConsultsOnceAndTheReplyIsOnlyASuggestionUntilSimulated() {
         respond(reply(1.2, 3.0))
@@ -98,5 +98,39 @@ class AiConsultantTest {
         assertEquals("fake-1", JSONObject(kept.provenance).getString("model"))
         assertEquals(first.parameters, kept.parameters)
         assertEquals("other-2", JSONObject(history.first { it.revision != first.revision }.provenance).getString("model"))
+    }
+
+    @Test fun campaignReceiptsArePortableAndCachedRepliesCannotCreateAnotherRevision() {
+        val start=1_800_000_000_000L
+        val campaignId="12345678-1234-1234-1234-123456789abc"
+        Store.set("server_url","https://solar.example.com");Store.set("device_token_origin","https://solar.example.com");Store.deviceToken="tok"
+        AiRepository.optedIn=true
+        val campaign=IntensiveStatus("active","anthropic",campaignId,start,start+25*86_400_000L,start+25*86_400_000L,
+            1,"household_discovery",1,1,100_000_000,0,0,99_000_000,0,0,false,"claude-sonnet-5-5",null)
+        DeviceLinkRepository.state.value=LinkState(ai=AiStatus(true,99_000_000,0,99_000_000,null,campaign),aiStatusAtMono=DeviceLinkRepository.monoClock())
+        val inst=DeviceLinkRepository.installationScope()
+        val receipt="il:"+"a".repeat(56)
+        var responseStatus="ok"
+        AiConsultant.transport={ body ->
+            calls++
+            assertEquals(campaignId,body.getString("campaignId"));assertEquals("intensive",body.getString("providerMode"))
+            responseStatus to JSONObject().put("key",receipt).put("consultation",JSONObject()
+                .put("provider","anthropic").put("model","claude-sonnet-5-5").put("campaignId",campaignId)
+                .put("phase","household_discovery").put("costMicroUsd",1200).put("evidence",JSONObject().put("observedMinutes",12))
+                .put("response",reply(1.2,3.0)))
+        }
+        fun run(at:Long)=AiConsultant.consult(db,"UNFAMILIAR",JSONObject(),inst,at,ValidationEvidence(days,9600.0,Policy()),
+            epochs=mapOf("battery" to "b".repeat(32)),expectedCampaign=campaignId)
+        run(start)
+        assertEquals(1,calls)
+        val key=inst+"|il-receipt|"+campaignId+"|"+receipt
+        val kept=db.experience().consultation(key)!!
+        assertEquals(12,JSONObject(kept.evidence).getJSONObject("serverEvidence").getInt("observedMinutes"))
+        assertEquals(1200L,kept.costMicroUsd)
+        assertEquals("already-slot",run(start+1000));assertEquals(1,calls)
+        responseStatus="cached"
+        assertEquals("cached",run(start+1_800_000));assertEquals(2,calls)
+        assertEquals(1,db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).size)
+        assertEquals(1,db.experience().consultations(20).count{it.costMicroUsd!=null})
     }
 }

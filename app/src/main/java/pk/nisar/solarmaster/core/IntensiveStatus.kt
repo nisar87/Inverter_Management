@@ -15,8 +15,9 @@ data class IntensiveStatus(
     fun slot(now:Long):Long? {
         if(state!="active" || provider!="anthropic" || campaignId==null || startedAt==null || plannedEndAt==null || creditExpiresAt==null)return null
         if(now<startedAt || now>=minOf(plannedEndAt,creditExpiresAt))return null
-        return ((now-startedAt)/1_800_000L).takeIf { it in 0..1199 }
+        return ((now-startedAt)/1_800_000L).takeIf { it in 0L..1199L }
     }
+    fun attemptKey(installation:String, now:Long):String? = slot(now)?.let { installation+"|il|"+campaignId+"|"+it }
     companion object {
         private val id=Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val states=setOf("not_authorized","awaiting_observation","active","finishing","complete","suspended","reconciliation_required")

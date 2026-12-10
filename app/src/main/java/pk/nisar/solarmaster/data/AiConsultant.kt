@@ -66,20 +66,23 @@ object AiConsultant {
 
     /** Runs synchronously on the experience worker. Returns what happened, for logs and tests. */
     fun consider(db: HistoryDatabase, ctx: PlanningContext, plan: IntelligencePlan, installation: String, batteryEpoch: String?, now: Long,
-                 days: () -> List<ReplayDay>?, bankWh: Double, policy: Policy, valid: () -> Boolean = { true }): String {
+                 days: () -> List<ReplayDay>?, bankWh: Double, policy: Policy, valid: () -> Boolean = { true }, expectedCampaign: String? = null): String {
         if (!AiRepository.optedIn) return "off"
         val a = ExperienceRecall.assessment
         val recent = ExperienceRecall.pastCases(installation, 14)
         val newBattery = db.experience().activeProfile("battery")?.let { now - it.startedAt < 7 * 86_400_000L && it.predecessor != null } ?: false
         val month0 = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
         val sig = signals(recent, runCatching { BatteryLifetimeRepository.trend(db, installation) }.getOrNull(), ExperienceModel.season(month0))
-        val active=DeviceLinkRepository.currentAiStatus()?.intensive?.slot(now)!=null
+        val campaign=DeviceLinkRepository.currentAiStatus()?.intensive
+        val active=campaign?.slot(now)!=null
+        if(expectedCampaign!=null && (!active || campaign?.campaignId!=expectedCampaign))return "campaign_changed"
+        if(active && campaign?.attemptKey(installation,now)?.let { db.experience().consultation(it)!=null }==true)return "already-slot"
         val t = trigger(a, recent.firstOrNull()?.reserveConservative == false, newBattery, ExperienceModel.confidence(plan), sig)
             ?: if(active) "CAMPAIGN_DISCOVERY" else return "no-trigger"
         val month = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
         return consult(db, t, evidence(ctx, plan, a, month, recent).put("period", if(active) DaytimeIntelligence.period(now) else "evening"), installation, now,
             ValidationEvidence(runCatching { days() }.getOrNull(), bankWh, policy, runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())),
-            valid, runCatching { EquipmentProfiles.epochs() }.getOrDefault(emptyMap()) + ("battery" to batteryEpoch))
+            valid, runCatching { EquipmentProfiles.epochs() }.getOrDefault(emptyMap()) + ("battery" to batteryEpoch), expectedCampaign)
     }
 
     /** The validated principles in force, as evidence for the reply to build on. */
@@ -94,7 +97,7 @@ object AiConsultant {
      * equipment neither spends the allowance nor writes knowledge.
      */
     fun consult(db: HistoryDatabase, t: String, evidence: JSONObject, installation: String, now: Long, ev: ValidationEvidence, valid: () -> Boolean = { true },
-                epochs: Map<String, String?> = EquipmentProfiles.epochs()): String {
+                epochs: Map<String, String?> = EquipmentProfiles.epochs(), expectedCampaign: String? = null): String {
         if (!AiRepository.optedIn) return "off"
         if (!valid()) return "not-controller"
         // Real linked work must have recently confirmed server permission. A local slot never grants spending.
@@ -102,16 +105,18 @@ object AiConsultant {
         val statusAtStart=if(linked) DeviceLinkRepository.currentAiStatus() ?: return "status-unavailable" else null
         val campaign=statusAtStart?.intensive
         val slot=campaign?.slot(now)
+        if(expectedCampaign!=null && (slot==null || campaign?.campaignId!=expectedCampaign))return "campaign_changed"
         if(linked && slot==null && (statusAtStart?.enabled!=true || campaign?.normalAllowed==false)) return "campaign-inactive"
         val day=MeterAccounting.date(now).toString()
-        val requestKey=if(slot!=null) installation+"|il|"+campaign!!.campaignId+"|"+slot else "$installation|$t|$day"
+        val requestKey=if(slot!=null) campaign!!.attemptKey(installation,now)!! else "$installation|$t|$day"
         if(db.experience().consultation(requestKey)!=null)return if(slot!=null) "already-slot" else "already-today"
         val body=JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger",t).put("evidence",evidence.put("currentPrinciples",currentPrinciples()))
         if(linked)body.put("providerMode",if(slot!=null) "intensive" else "normal")
         if(slot!=null)body.put("campaignId",campaign!!.campaignId)
         // Recorded before it is sent: an interruption leaves a PENDING row, never a silent repeat.
-        db.experience().insertConsultation(AiConsultation(requestKey = requestKey, installation = installation, trigger = t, schemaVersion = 2, evidence = body.toString(),
+        val inserted=db.experience().insertConsultation(AiConsultation(requestKey = requestKey, installation = installation, trigger = t, schemaVersion = 2, evidence = body.toString(),
             provider = null, model = null, response = null, validation = "PENDING", validationReason = "", costMicroUsd = null, createdAt = now, answeredAt = null))
+        if(inserted==-1L)return if(slot!=null) "already-slot" else "already-today"
         val row = db.experience().consultation(requestKey)!!
         if (!valid()) { db.experience().updateConsultation(row.copy(validation = "UNAVAILABLE", validationReason = "Authority changed before it was sent; not sent.", answeredAt = now)); return "not-controller" }
         val (status, payload) = transport(body) ?: ("unreachable" to null)
@@ -137,6 +142,9 @@ object AiConsultant {
         // Stable receipt key is shared across slots and phones. Keep the original attempt for audit;
         // only the canonical receipt records billed cost. A recovered cache entry is held for reconciliation.
         val receiptKey=receipt?.let { installation+"|il-receipt|"+campaign!!.campaignId+"|"+it }
+        val receiptEvidence=if(receiptKey==null) row.evidence else JSONObject(row.evidence)
+            .put("serverEvidence",cc.optJSONObject("evidence") ?: JSONObject.NULL).put("receipt",receipt)
+            .put("phase",cc.optString("phase")).put("costEstimated",cc.optBoolean("costEstimated")).toString()
         var verdict="REJECTED"
         db.runInTransaction(Runnable {
         if(!valid()) {
@@ -148,7 +156,7 @@ object AiConsultant {
             verdict="cached";return@Runnable
         }
         if(receiptKey!=null && status=="cached") {
-            check(db.experience().insertConsultation(row.copy(id=0,requestKey=receiptKey,provider=cc.optString("provider"),model=cc.optString("model"),
+            check(db.experience().insertConsultation(row.copy(id=0,requestKey=receiptKey,evidence=receiptEvidence,provider=cc.optString("provider"),model=cc.optString("model"),
                 response=cc.optJSONObject("response")?.toString(),validation="RECOVERED_REVIEW",validationReason="Recovered paid response; requires reconciliation before learning.",
                 costMicroUsd=cc.optLong("costMicroUsd",-1).takeIf{it>=0},answeredAt=now))!=-1L)
             db.experience().updateConsultation(row.copy(validation="RECEIPT_RECORDED",validationReason="See recovered receipt.",answeredAt=now))
@@ -170,7 +178,7 @@ object AiConsultant {
         }
         val accepted = results.any { it.endsWith(KnowledgeStatus.SIMULATION_TESTED.name) || it.endsWith(KnowledgeStatus.HYPOTHESIS.name) }
         verdict = if (reply.proposals.isEmpty() || accepted) "ACCEPTED_AS_HYPOTHESIS" else "REJECTED"
-        val answered=row.copy(provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
+        val answered=row.copy(evidence=receiptEvidence,provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
             response = cc.optJSONObject("response")?.toString(), validation = verdict,
             validationReason = if (results.isEmpty()) "Interpretation kept; no planning change proposed." else "Simulation: " + results.joinToString("; "),
             costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt = now)

@@ -284,7 +284,7 @@ object RecoveryRepository {
      */
     private val TERMINAL = mapOf("knowledge_item" to ("status" to setOf("CONTRADICTED", "REJECTED", "RETIRED")),
         "experience_episode" to ("outcomeStatus" to setOf("OBSERVED", "VERIFIED", "NOT_COMPARABLE", "EXPIRED")),
-        "ai_consultation" to ("validation" to setOf("ACCEPTED_AS_HYPOTHESIS", "REJECTED", "UNAVAILABLE")))
+        "ai_consultation" to ("validation" to setOf("ACCEPTED_AS_HYPOTHESIS", "REJECTED", "UNAVAILABLE", "RECOVERED_REVIEW", "RECEIPT_RECORDED", "DUPLICATE_RECEIPT")))
     private fun regresses(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, where: String, keyValues: List<Any?>): Boolean {
         if (t == "equipment_profile") {
             val ri = cols.indexOf("retiredAt"); if (ri < 0 || values[ri] != null) return false

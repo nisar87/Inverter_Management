@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.data.IntelligenceOverview
+import pk.nisar.solarmaster.data.DeviceLinkRepository
 
 /**
  * LAI-14: the optional intelligence views — household patterns, planned nights and what happened, AI consultations, knowledge
@@ -22,8 +23,15 @@ import pk.nisar.solarmaster.data.IntelligenceOverview
 @Composable
 fun LearningScreen() {
     var o by remember { mutableStateOf<IntelligenceOverview.Overview?>(null) }
+    val link by DeviceLinkRepository.state.collectAsState()
     LaunchedEffect(Unit) { while (true) { o = withContext(Dispatchers.IO) { runCatching { IntelligenceOverview.load() }.getOrNull() }; delay(60_000) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+        val campaign=link.ai?.intensive
+        if(campaign!=null) {
+            val fresh=DeviceLinkRepository.currentAiStatus()?.intensive
+            if(fresh==null) Fold("Intensive learning", "Campaign status is not current.") {}
+            else CampaignCard(fresh)
+        }
         val v = o ?: run { Text("Loading what the app has learned…", color = C.dim, fontSize = 13.sp); return@Column }
         Fold("Household pattern", v.nightBand?.let { (l, t, h) -> "Nights use ${"%.1f".format(l)}–${"%.1f".format(h)} kWh (typically ${"%.1f".format(t)}), from ${v.nights} complete nights." }
             ?: "Not enough complete nights yet.") {
@@ -69,5 +77,43 @@ fun LearningScreen() {
         Text(summary, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
         TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "Less" else "More") }
         if (open) Column(content = details)
+    }
+}
+
+
+/** Read-only status from the shared server; elapsed days are not a learning-quality score. */
+@Composable private fun CampaignCard(c:pk.nisar.solarmaster.core.IntensiveStatus) {
+    fun money(v:Long)="US$ "+String.format(java.util.Locale.US,"%.2f",v/1_000_000.0)
+    val phase=when(c.phase){
+        "household_discovery"->"Household discovery"
+        "battery_and_charging"->"Battery and charging"
+        "energy_and_finance"->"Energy and finance"
+        "advanced_decisions"->"Advanced decisions"
+        "knowledge_consolidation"->"Knowledge consolidation"
+        else->"Awaiting observations"
+    }
+    val summary=when(c.state){
+        "active"->"Day "+c.day+" of 25 · "+phase
+        "awaiting_observation"->"Authorized; waiting for qualified measurements."
+        "complete"->if(c.normalAllowed)"Completed · normal OpenAI mode" else "Completed · local intelligence"
+        "finishing"->"Finishing outstanding requests."
+        "reconciliation_required"->"Paid learning blocked pending reconciliation."
+        "suspended"->"Paid learning paused."
+        else->"Not authorized."
+    }
+    Fold("Intensive learning",summary) {
+        if(c.state=="active") {
+            LinearProgressIndicator(progress={c.day.coerceIn(0,25)/25f},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp))
+            Line("Elapsed campaign day; not a measure of learning quality.")
+        }
+        Line("Provider: "+when(c.provider){"anthropic"->"Claude";"openai"->"OpenAI";else->"Local intelligence"})
+        c.model?.let{Line("Model: "+it)}
+        if(c.possibleSlots>0)Line(c.observedSlots.toString()+" of "+c.possibleSlots+" observation windows contain qualified readings.")
+        Line("Recorded responses: "+c.usableResponses+" usable for review, "+c.heldResponses+" held.")
+        if(c.allowanceMicroUsd>0){
+            Line("Accounted cost: "+money(c.consumedMicroUsd)+" · outstanding/reserved: "+money(c.reservedMicroUsd))
+            Line("Remaining safe allowance: "+money(c.remainingMicroUsd)+" of "+money(c.allowanceMicroUsd)+". This is not the provider's credit balance.")
+        }
+        c.completionReason?.let{Line("Completion reason: "+it.replace('_',' '))}
     }
 }

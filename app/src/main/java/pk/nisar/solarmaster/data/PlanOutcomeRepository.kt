@@ -75,7 +75,8 @@ object PlanOutcomeRepository {
 
     fun tick(now: Long, plan: IntelligencePlan?, reserveLowPct: Double?) {
         val night = BatteryRepository.state.value.nightPlan?.demand
-        val activeCampaign=DeviceLinkRepository.currentAiStatus()?.intensive?.slot(now)!=null
+        val campaign=DeviceLinkRepository.currentAiStatus()?.intensive
+        val activeCampaign=campaign?.slot(now)!=null
         if(night==null && !activeCampaign)return
         val current = binding() ?: return
         // LAI-FINAL-06: authority, installation and equipment as they are now; every commit below checks they still are.
@@ -135,15 +136,17 @@ object PlanOutcomeRepository {
                         { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(reservePct = profile.reservePct), ::still)
                 }
             }
+            // Existing significant daytime opportunities get first consideration, then ordinary campaign discovery.
+            if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
             // Intensive discovery uses the same worker and validation pipeline, including before night forecasts exist.
             // The server owns actual cadence and measured observation qualification.
             if(activeCampaign && ctx!=null && plan!=null && still() && System.currentTimeMillis()-ctx.atMs in 0..120_000L) runCatching {
                 val profile=SystemProfile.current()
                 AiConsultant.consider(db,ctx,plan,current.installation,EquipmentProfiles.batteryEpoch(),now,
-                    { runCatching { PlanReplayRepository.days(now,60) }.getOrNull() },profile.bankWh,Policy(reservePct=profile.reservePct),::still)
+                    { runCatching { PlanReplayRepository.days(now,60) }.getOrNull() },profile.bankWh,Policy(reservePct=profile.reservePct),::still,
+                    expectedCampaign=campaign?.campaignId)
             }
-            // LAI-FINAL-01/03: daytime consultations and drift reassessment, each at most once per period per day.
-            if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
+
         }
     }
 }
