@@ -36,8 +36,8 @@ fun AiCard() {
             Switch(on, { v -> on = v; AiRepository.optedIn = v })
         }
         if (!on) return@GCard
-        st.status?.let { s ->
-            Text("This month: US$${"%.2f".format(s.spentMicroUsd / 1e6)} of US$${"%.2f".format(s.capMicroUsd / 1e6)} used" + (if (s.suspended) " · paused" else ""),
+        link.ai?.let { s ->
+            Text("This month: US$${"%.2f".format(s.spentMicroUsd / 1e6)} of US$${"%.2f".format(s.capMicroUsd / 1e6)} used" + (if (s.suspended != null) " · paused" else ""),
                 color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
         }
         st.note?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
@@ -53,10 +53,11 @@ fun AiCard() {
             Text(a.text, color = C.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             Text(listOfNotNull(a.confidence?.let { "$it confidence" }, if (a.cached) "already answered, no new charge" else null).joinToString(" · "), color = C.dim, fontSize = T.cap)
         }
-        if (st.reports.isNotEmpty()) Text("Recent", color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
-        st.reports.take(5).forEach { r ->
-            Text(if (r.kind == "question") "Q: ${r.period}" else "${r.kind.replaceFirstChar { it.uppercase() }} · ${r.period}", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
-            Text(r.text, color = C.text, fontSize = 13.sp)
+        link.aiError?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        if (link.reports.isNotEmpty()) Text("Recent", color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+        link.reports.take(5).forEach { r ->
+            Text(r.key.replace(':', ' ').replaceFirstChar { it.uppercase() }, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+            Text(r.summary, color = C.text, fontSize = 13.sp)
         }
     }
 }

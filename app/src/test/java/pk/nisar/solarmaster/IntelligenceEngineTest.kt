@@ -66,4 +66,19 @@ class IntelligenceEngineTest {
         assertEquals(false, PlanScoring.score(pred, 30.0, 4.0).conservative); assertEquals(false, PlanScoring.score(pred, 30.0, 4.0).demandWithinBand)
         assertNull(PlanScoring.score(pred, null, null).conservative)
     }
+
+    @Test fun theVerifiedMarginalPriceIsTheSlopeBetweenTypicalAndHighAndNothingOtherwise() {
+        fun sc(u: Long, c: Long) = pk.nisar.solarmaster.core.FinanceScenario(u, c, null, null, null)
+        val p = pk.nisar.solarmaster.core.SharedFinanceProjection(10_000, 10, sc(15_000, 400_000), sc(18_000, 500_000), sc(20_000, 580_000))
+        assertEquals(4_000L, pk.nisar.solarmaster.data.VerifiedCost.slope(p))        // 80 000 paisa over 20 kWh
+        assertNull(pk.nisar.solarmaster.data.VerifiedCost.slope(p.copy(high = sc(18_000, 500_000))))
+        pk.nisar.solarmaster.data.VerifiedCost.clear()
+        assertNull(pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(0))
+        pk.nisar.solarmaster.data.VerifiedCost.offer(0, p)
+        assertNull("not until the server accepted it", pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(0))
+        pk.nisar.solarmaster.data.VerifiedCost.confirm(0)
+        assertEquals(4_000L, pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(0))
+        assertNull("other meter", pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(1))
+        pk.nisar.solarmaster.data.VerifiedCost.clear()
+    }
 }

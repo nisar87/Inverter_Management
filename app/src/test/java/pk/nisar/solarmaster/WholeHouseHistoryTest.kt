@@ -44,7 +44,5 @@ class WholeHouseHistoryTest {
         assertEquals("Keep about 54 %.", t.text); assertFalse(t.cached)
         assertNull(AiCodec.answer(JSONObject().put("status", "over_cap")))
         assertTrue(AiCodec.reason("over_cap").contains("budget"))
-        val st = AiCodec.status(JSONObject().put("enabled", true).put("capMicroUsd", 500_000).put("spentMicroUsd", 1200).put("remainingMicroUsd", 498_800).put("suspended", JSONObject.NULL))
-        assertEquals(500_000L, st.capMicroUsd); assertFalse(st.suspended)
     }
 }

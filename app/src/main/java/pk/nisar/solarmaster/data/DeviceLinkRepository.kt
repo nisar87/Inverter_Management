@@ -898,6 +898,7 @@ object DeviceLinkRepository {
             o.status == "period_incomplete" -> "That period has not ended yet."
             o.status == "insufficient_coverage" -> "Too few days in that period have measurements."
             o.status == "disabled" || o.status == "not_configured" -> "AI is not switched on at the server."
+            o.status == "not_controller" -> "Only the controller phone requests new reports; this phone shows them once they exist."
             else -> "No report was produced (${o.status})."
         }
     }

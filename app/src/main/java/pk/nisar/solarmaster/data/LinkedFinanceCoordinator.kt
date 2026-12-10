@@ -34,10 +34,11 @@ internal object LinkedFinanceCoordinator{
             meter!=null && Store.billingProof(meter)!=null){
             val result=runCatching{
                 BillingEvidenceRepository.publishFor(meter,{identity(meter)}){input->
-                    AuthoritativeBillPricing.project(input)
+                    AuthoritativeBillPricing.project(input).also{p->VerifiedCost.offer(meter,p)}
                 }
             }.getOrNull()
-            if(result?.ok==true){possiblyLive=key;return}
+            if(result?.ok==true){possiblyLive=key;VerifiedCost.confirm(meter);return}
+            VerifiedCost.clear()
             // A lost acknowledgement can conceal a committed publication.
             // Do not treat it as success; withdraw if authority still permits.
             if(result==null || result.unreachable || result.code>=500 ||
@@ -51,5 +52,29 @@ internal object LinkedFinanceCoordinator{
         }
         // On loss of authority or process restart the host's evidence fence
         // and bounded expiry are the fallback. Never resend an old projection.
+    }
+}
+
+/**
+ * FINAL-01: the verified conditional cost the plan may use. Only a projection built by the authoritative pricing chain AND accepted
+ * by the server counts; its marginal price is the slope of the energy charge between the typical and high scenarios of the active
+ * meter, so it reflects the slab the next units fall into. Expires quickly; with no verified projection the plan uses no price.
+ */
+internal object VerifiedCost {
+    private data class Held(val meter: Int, val p: SharedFinanceProjection, val atMs: Long, val confirmed: Boolean)
+    @Volatile private var held: Held? = null
+    const val MAX_AGE_MS = 30 * 60_000L
+    fun offer(meter: Int, p: SharedFinanceProjection?) { held = p?.let { Held(meter, it, System.currentTimeMillis(), false) } }
+    fun confirm(meter: Int) { held = held?.takeIf { it.meter == meter }?.copy(confirmed = true, atMs = System.currentTimeMillis()) }
+    fun clear() { held = null }
+    fun marginalPaisaPerKwh(meter: Int?, now: Long = System.currentTimeMillis()): Long? {
+        val h = held?.takeIf { it.confirmed && it.meter == meter && now - it.atMs in 0..MAX_AGE_MS } ?: return null
+        return slope(h.p)
+    }
+    fun slope(p: SharedFinanceProjection): Long? {
+        val du = p.high.unitsHundredths - p.typical.unitsHundredths
+        val dc = p.high.energyChargePaisa - p.typical.energyChargePaisa
+        if (du <= 0 || dc < 0) return null
+        return (dc * 100 / du).takeIf { it in 1..100_000 }
     }
 }
