@@ -25,7 +25,7 @@ object SharedSync {
         val breaker = StatusJson.breakerJson(b.reading?.closed, b.freshness == TuyaDecode.Freshness.FRESH || b.freshness == TuyaDecode.Freshness.UNCHANGED, b.readAt, b.reading?.watts)
         val snap = StatusJson.snapshot(s, wallMs, breaker)
         // A vendor pause (HTTP 403) belongs to the installation: the next master must honour it too.
-        val pausedFor = Store.l("paused_until", 0) - wallMs
+        val pausedFor = SolarApi.pauseRemainingMs()
         if (pausedFor > 0) snap.put("pausedForMs", pausedFor.coerceAtMost(3_900_000L))
         if(!session.current() || !DeviceLinkRepository.mayRunAutonomous() || DeviceLinkRepository.state.value.status?.generation!=gen)return false
         return session.link.putTelemetry(gen,snap).ok && session.current()

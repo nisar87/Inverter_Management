@@ -72,4 +72,30 @@ class ProviderDataQualityTest {
         val restored = ProviderBudget.restore(listOf(wallNow - 90_000, wallNow - 30_000, wallNow + 600_000), wallNow, 5_000)
         assertEquals("old stamps drop; a future stamp (clock rolled back) counts as just now", listOf(5_000L - 30_000, 5_000L), restored)
     }
+    // ---- CP1-06: lower bounds only, from the monotonic clock and a persisted progress mark
+    @Test fun elapsedTimeIsNeverOverestimatedAcrossARebootOrAClockChange() {
+        assertEquals("same boot: exact", 30_000L, ProviderBudget.elapsedAtLeast(100_000, 120_000, 130_000))
+        // rebooted: the clock is below the last recorded reading; only time since boot plus what was recorded before is credited
+        assertEquals(5_000L + 20_000L, ProviderBudget.elapsedAtLeast(100_000, 120_000, 5_000))
+        // rebooted long ago and the clock has already passed the old mark: still a lower bound (the downtime is not credited)
+        assertEquals(900_000L, ProviderBudget.elapsedAtLeast(100_000, 120_000, 1_000_000))
+    }
+
+    @Test fun theRequestWindowSurvivesARestartAndARebootWithoutWallTime() {
+        val stamps = listOf(70_000L, 100_000L, 115_000L); val mark = 120_000L
+        assertEquals("process restart, same boot: exact ages", listOf(100_000L, 115_000L), ProviderBudget.restoreMono(stamps, mark, 150_000))
+        val afterReboot = ProviderBudget.restoreMono(stamps, mark, 3_000)
+        assertEquals("a reboot cannot reset the window: credited only 3 s plus the recorded ages", 3, afterReboot.size)
+        assertEquals(listOf(3_000L - 53_000, 3_000L - 23_000, 3_000L - 8_000), afterReboot)
+    }
+
+    @Test fun aPauseHoldsThroughARebootEvenWhenTheWallClockSaysItIsOver() {
+        val p = ProviderBudget.pause(1_800_000_000_000L, 50_000, 30 * 60_000)
+        // 550 s were recorded before a reboot 2 minutes ago, and the wall clock jumped a day ahead: 670 s credited, no more
+        assertTrue(p.active(1_800_000_000_000L + 86_400_000, 120_000, mark = 600_000))
+        assertEquals(30 * 60_000L - 670_000, p.remainingMs(1_800_000_000_000L + 86_400_000, 120_000, mark = 600_000))
+        assertFalse("a wall deadline beyond the pause's own length (clock went back) is ignored",
+            p.copy(wallUntil = 1_800_000_000_000L + 86_400_000).active(1_800_000_000_000L, 50_000 + 31 * 60_000))
+        assertFalse(p.active(1_800_000_000_000L + 31 * 60_000, 50_000 + 31 * 60_000))
+    }
 }

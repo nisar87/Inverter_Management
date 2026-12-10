@@ -608,6 +608,35 @@ object DeviceLinkRepository {
      * Records the installation's equipment identity on the server (controller only). An 'initial' write that loses a race adopts
      * the identity the server already has. Returns the identity now in force, or null with nothing changed.
      */
+    /**
+     * CP1-06: records this phone's provider cooldown on the server as the installation's, at once and again on later syncs until
+     * acknowledged. The exact payload is kept with its operation id, so a retry is a duplicate, never a conflicting second write.
+     * Only the controller may record it; a phone that is not keeps the cooldown locally, and a new master starts after the server's
+     * quiet period in any case. Retrying later can only lengthen the installation's cooldown (by at most the delay), never shorten it.
+     */
+    fun publishCooldown(remainingMs: Long, reason: String): Boolean {
+        if (remainingMs <= 0) return true
+        val setAt = Store.l("paused_mono_set", 0)
+        val pending = Store.s("cooldown_pending", "")
+        if (pending.isEmpty() || !pending.startsWith("cool-$setAt|"))
+            Store.quiet("cooldown_pending", "cool-$setAt|$reason|${remainingMs.coerceIn(1, 3_900_000)}")
+        return retryCooldown()
+    }
+
+    /** Sends the pending cooldown, if any; called when one begins and from the shared-data loop. */
+    internal fun retryCooldown(): Boolean {
+        val parts = Store.s("cooldown_pending", "").split("|").takeIf { it.size == 3 } ?: return true
+        if (SolarApi.pauseRemainingMs() <= 0) { Store.quiet("cooldown_pending", ""); return true }
+        val id = identity() ?: return false
+        if (!mayDecide()) return false
+        val gen = state.value.status?.generation ?: return false
+        val ms = parts[2].toLongOrNull() ?: return true.also { Store.quiet("cooldown_pending", "") }
+        val r = link(id).sharedEvent("provider.cooldown", JSONObject().put("durationMs", ms).put("reason", parts[1]),
+            opId = parts[0].take(64), generation = gen)
+        if (r.ok) Store.quiet("cooldown_pending", "")
+        return r.ok
+    }
+
     fun publishEquipment(kind: String, epochId: String, reason: String): String? {
         val id = identity() ?: return null
         if (!mayDecide()) return null
@@ -637,7 +666,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
+        loops = listOf(every(10_000) { sync() }, every(10_000) { syncShared(); retryCooldown(); SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
     }
 
     /**

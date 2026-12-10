@@ -101,6 +101,13 @@ const TYPES = {
     check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
       ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
 
+  // A provider cooldown (HTTP 429/403 or an exhausted budget) belongs to the installation, not to the phone that met it (CP1-06).
+  // Recorded at once by the controller, journaled so a server restart keeps it, and enforced on the monotonic clock.
+  // Order-free: cooldowns combine by maximum, so no expected revision is needed.
+  'provider.cooldown': { col: 'provider', who: () => 'controller', append: true,
+    check: (p) => only(p, ['durationMs', 'reason']) && Number.isSafeInteger(p.durationMs) && p.durationMs >= 1 && p.durationMs <= 3_900_000 &&
+      ['rate_limited', 'forbidden', 'budget'].includes(p.reason) },
+
   // ---- full-fidelity rows mirroring the phone's own tables (source, generation, quality, billing dates, original values)
   'meter.row': {
     col: (p) => (p.kind === 'selection' ? 'meterSel' : 'meter'),
@@ -171,7 +178,7 @@ class SharedLog {
     // Never reconstructed from the journal: a reboot cannot authorize an old write.
     // Grid requests are exclusive; at most one live dispatch permission is needed.
     this.dispatchGrant = null;
-    this.genSeen = null; this.genChangedAt = 0; this.pausedUntil = 0; this.opTail = [];
+    this.genSeen = null; this.genChangedAt = 0; this.pausedMono = 0; this.opTail = [];
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.equipment = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
     this.financeLedgerCache=null;
@@ -234,6 +241,12 @@ class SharedLog {
     // stateAt keeps compaction from dropping a command's evidence (including its review) before the retention period.
     if (e.type === 'command.begin') this.commands.set(p.commandId, { ...p, by: e.by, at: e.at, stateAt: e.at, gen: e.gen, state: 'OPEN', events: [e.rev] });
     else if (e.type.startsWith('command.')) { const c = this.commands.get(p.commandId); if (c) { c.events.push(e.rev); c.stateAt = e.at; if (e.type === 'command.finish') c.state = p.outcome; if (e.type === 'command.review') { c.state = 'REVIEWED'; c.reviewedBy = e.by; c.observed = p.observed; } } }
+    if (e.type === 'provider.cooldown') {
+      // Remaining time from the journal: never more than recorded; a clock that moved backwards counts as no time passed.
+      const t = this.now(), d = p.durationMs;
+      const remaining = t < e.at ? d : Math.min(d, Math.max(0, e.at + d - t));
+      this.pausedMono = Math.max(this.pausedMono, this.mono() + remaining);
+    }
     if (e.type === 'equipment.epoch') { const old = this.equipment.get(p.kind); if (!old || e.rev > old.rev) this.equipment.set(p.kind, { ...p, rev: e.rev, by: e.by }); }
     if (e.type === 'request.submit') this.requests.set(p.requestId, { ...p, by: e.by, at: e.at, state: 'OPEN', stateAt: e.at, gen: null, events: [e.rev] });
     else if (e.type.startsWith('request.') || e.type === 'sys.lapse') {
@@ -368,7 +381,7 @@ class SharedLog {
       const bad = this._requestStep(type, payload, deviceId, generation);
       if (bad && bad.reason) return bad;
       gen = bad ? bad.gen : undefined; ig = bad ? bad.ig : undefined;
-    } else if (expectedRev === null && !spec.natural && !spec.upsert && !spec.lww) {
+    } else if (expectedRev === null && !spec.natural && !spec.upsert && !spec.lww && !spec.append) {
       return { ok: false, reason: 'expected_rev_required' };
     }
     if (expectedRev !== null && expectedRev !== (this.colRev[col] || 0)) return { ok: false, reason: 'conflict', currentRev: this.colRev[col] || 0 };
@@ -513,15 +526,27 @@ class SharedLog {
     if(!Number.isSafeInteger(stamp) || stamp<0)return {ok:false,reason:'invalid_clock'};
     this.telemetryMono=stamp;
     this.telemetry = { ...snapshot, by: deviceId, receivedAt: this.now(), generation };
-    if (snapshot.pausedForMs !== undefined) this.pausedUntil = Math.max(this.pausedUntil, this.now() + snapshot.pausedForMs);   // the vendor's cooldown follows the installation, not the phone
+    if (snapshot.pausedForMs !== undefined) this.pausedMono = Math.max(this.pausedMono, stamp + snapshot.pausedForMs);   // the vendor's cooldown follows the installation, not the phone
     return { ok: true };
   }
 
   /** After any change of authority (and after a restart) the new master waits, so two phones never poll the vendor in the same minute. */
+  /** Remaining installation cooldown, monotonic. */
+  cooldownMs() { return Math.min(3_900_000, Math.max(0, this.pausedMono - this.mono())); }
+
+  /** The host's own collector met a provider refusal: recorded exactly like a controller's, so the next collector honours it. */
+  hostCooldown(durationMs, reason) {
+    const g = this._guard(); if (g) return g;
+    const payload = { durationMs: Math.min(3_900_000, Math.max(1, Math.round(durationMs))), reason };
+    if (!TYPES['provider.cooldown'].check(payload)) return { ok: false, reason: 'invalid' };
+    return this._write('provider.cooldown', 'server', `host-cd-${this.rev + 1}-${++this.sysSeq}`.slice(0, 64), payload, 'host|' + canon(payload));
+  }
+
+  // Monotonic throughout (CP1-06): a wall-clock change on the host can neither end a cooldown nor the hold early.
   vendorWaitMs(holdMs = 20_000) {
-    const g = this.generation(), t = this.now();
+    const g = this.generation(), t = this.mono();
     if (this.genSeen !== g) { this.genSeen = g; this.genChangedAt = t; }
-    return Math.max(0, this.genChangedAt + holdMs - t, this.pausedUntil - t);
+    return Math.min(3_900_000, Math.max(0, this.genChangedAt + holdMs - t, this.pausedMono - t));
   }
 
   /** True while a master has sent telemetry recently: the host must not also poll the vendor. */
@@ -558,6 +583,7 @@ class SharedLog {
       if (e.type === 'meter.row' && p.kind === 'observation' && p.atMs < floorOf(p.meter)) { k = false; lastBefore.set(p.meter, e); }
       else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev; }
       else if (e.type === 'grid.switch' && p.atMs < t - 400 * DAY) k = false;
+      else if (e.type === 'provider.cooldown' && t - e.at > 2 * DAY && e.at <= t) k = false;
       else if (e.type.startsWith('request.') || e.type.startsWith('command.') || e.type === 'sys.lapse') {
         const r = this.requests.get(p.requestId || p.commandId) || this.commands.get(p.requestId || p.commandId);
         k = !r || !(TERMINAL.has(r.state) || r.state === 'CONFIRMED' || r.state === 'REJECTED' || r.state === 'UNCONFIRMED' && false) || t - r.stateAt < 90 * DAY || r.state === NEEDS_REVIEW;

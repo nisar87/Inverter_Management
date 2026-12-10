@@ -1,0 +1,99 @@
+'use strict';
+// CP1-06: a provider cooldown belongs to the installation. It is recorded by the controller (or the host's own collector), enforced on
+// the monotonic clock, survives a server restart, and is honoured by every later collector; the 90 s quiet period does not replace it.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Authority } = require('../authority');
+const { SharedLog } = require('../shared');
+const { Poller, retryAfterMs } = require('../poller');
+
+const A = 'phone-A-0001', B = 'phone-B-0002';
+const T = Date.UTC(2026, 11, 10, 6);
+const MIN = 60_000;
+let n = 0; const op = () => `pc-${String(++n).padStart(8, '0')}`;
+
+function boot(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cooldown-')), clock = { wall: T, mono: 1_000_000 }) {
+  const authority = new Authority({ file: path.join(dir, 'authority.jsonl') });
+  const shared = new SharedLog({ file: path.join(dir, 'shared.jsonl'), now: () => clock.wall, mono: () => clock.mono,
+    generation: () => authority.generation, intentGen: () => authority.intent.gen,
+    isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
+  return { dir, clock, authority, shared };
+}
+const w = (s, id, payload, opId = op(), gen = s.authority.generation) => s.shared.write({ deviceId: id, generation: gen, opId, type: 'provider.cooldown', payload });
+const close = (s) => { s.authority.close(); s.shared.close(); };
+const tick = (s, ms) => { s.clock.wall += ms; s.clock.mono += ms; };
+
+function installation() {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  return s;
+}
+
+test('only the controller records a cooldown; a viewer and a stale generation are refused; a retry is a duplicate', () => {
+  const s = installation();
+  assert.strictEqual(w(s, B, { durationMs: 30 * MIN, reason: 'rate_limited' }).reason, 'not_controller');
+  assert.strictEqual(w(s, A, { durationMs: 30 * MIN, reason: 'rate_limited' }, op(), s.authority.generation + 1).reason, 'not_controller');
+  assert.strictEqual(w(s, A, { durationMs: 0, reason: 'rate_limited' }).reason, 'invalid');
+  assert.strictEqual(w(s, A, { durationMs: 4_000_000, reason: 'rate_limited' }).reason, 'invalid');
+  assert.strictEqual(w(s, A, { durationMs: MIN, reason: 'other' }).reason, 'invalid');
+  const id = op();
+  assert.ok(w(s, A, { durationMs: 30 * MIN, reason: 'rate_limited' }, id).ok);
+  assert.ok(w(s, A, { durationMs: 30 * MIN, reason: 'rate_limited' }, id).duplicate);
+  assert.strictEqual(w(s, A, { durationMs: 31 * MIN, reason: 'rate_limited' }, id).reason, 'op_conflict');
+  close(s);
+});
+
+test('the next master honours a cooldown that the lost master met; the quiet period does not replace it', () => {
+  const s = installation();
+  assert.ok(w(s, A, { durationMs: 40 * MIN, reason: 'forbidden' }).ok);
+  const nonce = s.authority.beginTransfer(A, B).nonce; s.authority.acceptTransfer(B, nonce); s.authority.heartbeat(B, s.authority.generation);
+  tick(s, 5 * MIN);
+  assert.ok(s.shared.vendorWaitMs() >= 35 * MIN - 1, 'well past the 90 s quiet period, the cooldown still holds');
+  tick(s, 35 * MIN + 1);
+  assert.strictEqual(s.shared.vendorWaitMs(), 0);
+  close(s);
+});
+
+test('a host wall-clock jump can neither end the cooldown nor the hold after a change of authority', () => {
+  const s = installation();
+  assert.ok(w(s, A, { durationMs: 20 * MIN, reason: 'rate_limited' }).ok);
+  s.clock.wall += 24 * 3600_000;                 // wall forward a day, no real time passed
+  assert.ok(s.shared.vendorWaitMs() >= 20 * MIN - 1);
+  s.clock.wall -= 48 * 3600_000;                 // wall back two days
+  assert.ok(s.shared.vendorWaitMs() <= 20 * MIN, 'a backwards clock cannot lengthen it beyond what was recorded');
+  close(s);
+});
+
+test('a server restart keeps the cooldown, credits only the time the clock shows, and never more than recorded', () => {
+  const s = installation();
+  assert.ok(w(s, A, { durationMs: 30 * MIN, reason: 'rate_limited' }).ok);
+  tick(s, 10 * MIN); close(s);
+  const again = boot(s.dir, { wall: s.clock.wall, mono: 5 });          // monotonic clock restarted with the process
+  const left = again.shared.cooldownMs();
+  assert.ok(left > 19 * MIN && left <= 20 * MIN, `remaining after restart ${left}`);
+  close(again);
+  const rolledBack = boot(s.dir, { wall: T - 3600_000, mono: 5 });       // the host's clock went back before the record
+  assert.strictEqual(rolledBack.shared.cooldownMs(), 30 * MIN, 'no time is credited when the clock went backwards');
+  close(rolledBack);
+});
+
+test('the host collector honours the installation cooldown and records its own 429 with a bounded Retry-After', async () => {
+  const s = boot();
+  const clock = s.clock; let calls = 0;
+  const reply = { status: 429, ok: false, headers: { get: (h) => (h === 'retry-after' ? '120' : null) } };
+  const poller = new Poller({ apiKey: 'k', now: () => clock.wall, mono: () => clock.mono, fetchImpl: async () => { calls++; return reply; },
+    cooldownMs: () => s.shared.cooldownMs(), onCooldown: (ms, r) => s.shared.hostCooldown(ms, r) });
+  assert.strictEqual(await poller.tick(), '429'); assert.strictEqual(calls, 1);
+  assert.strictEqual(s.shared.cooldownMs(), 2 * MIN, 'recorded for the installation');
+  tick(s, MIN + 1);
+  assert.strictEqual(await poller.tick(), 'paused'); assert.strictEqual(calls, 1);
+  clock.wall += 3 * 3600_000;                                          // a wall jump does not release it
+  assert.strictEqual(await poller.tick(), 'paused');
+  tick(s, MIN);
+  reply.status = 200; reply.ok = true; reply.json = async () => ({ data: {} });
+  assert.strictEqual(await poller.tick(), 'ok'); assert.strictEqual(calls, 2);
+  assert.strictEqual(retryAfterMs('1', T), MIN); assert.strictEqual(retryAfterMs('86400', T), 65 * MIN); assert.strictEqual(retryAfterMs('soon', T), 65 * MIN);
+  close(s);
+});

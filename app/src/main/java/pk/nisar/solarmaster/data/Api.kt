@@ -62,31 +62,45 @@ object SolarApi {
         return ProviderBudget.Pause(wallUntil, Store.l("paused_mono_set", Long.MAX_VALUE), Store.l("paused_mono_until", 0))
     }
 
-    private fun startPause(durationMs: Long) {
-        val p = ProviderBudget.pause(System.currentTimeMillis(), mono(), durationMs)
+    /** Last monotonic reading recorded on disk; a lower value now means the phone rebooted since (CP1-06). */
+    private fun mark(): Long = Store.l("budget_mono_mark", 0)
+    private fun advanceMark(m: Long) { if (Store.ready && m > mark()) Store.quiet("budget_mono_mark", m) }
+
+    /** Remaining provider pause by the conservative reading; 0 when none. */
+    fun pauseRemainingMs(): Long { val p = pause() ?: return 0; val m = mono(); return p.remainingMs(System.currentTimeMillis(), m, mark()) }
+
+    private fun startPause(durationMs: Long, reason: String) {
+        val m = mono(); val p = ProviderBudget.pause(System.currentTimeMillis(), m, durationMs)
         // Never shorten a pause already in force.
         val old = pause()
-        if (old != null && old.active(System.currentTimeMillis(), mono()) && old.remainingMs(System.currentTimeMillis(), mono()) >= durationMs) return
-        Store.quiet("paused_until", p.wallUntil); Store.quiet("paused_mono_set", p.monoSetAt); Store.quiet("paused_mono_until", p.monoUntil)
+        if (old == null || !old.active(System.currentTimeMillis(), m, mark()) || old.remainingMs(System.currentTimeMillis(), m, mark()) < durationMs) {
+            Store.quiet("paused_until", p.wallUntil); Store.quiet("paused_mono_set", p.monoSetAt); Store.quiet("paused_mono_until", p.monoUntil)
+        }
+        advanceMark(m)
+        // The cooldown belongs to the installation: tell the server at once, so a new master honours it even if this phone is lost now.
+        val ms = pauseRemainingMs()
+        Thread { runCatching { DeviceLinkRepository.publishCooldown(ms, reason) } }.start()
     }
 
     @Synchronized
     private fun permit() {
         val now = System.currentTimeMillis(); val m = mono()
-        pause()?.takeIf { it.active(now, m) }?.let {
+        pause()?.takeIf { it.active(now, m, mark()) }?.let {
             throw ApiException(-2, "API paused for safety until " +
-                java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(now + it.remainingMs(now, m))))
+                java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(now + it.remainingMs(now, m, mark()))))
         }
         if (!stampsLoaded && Store.ready) {
             stampsLoaded = true
-            ProviderBudget.restore(Store.s("api_stamps", "").split(",").mapNotNull { it.trim().toLongOrNull() }, now, m)
-                .forEach { stamps.addLast(it) }
+            val saved = Store.s("api_stamps_mono", "")
+            val restored = if (saved.isNotEmpty()) ProviderBudget.restoreMono(saved.split(",").mapNotNull { it.trim().toLongOrNull() }, mark(), m)
+                else ProviderBudget.restore(Store.s("api_stamps", "").split(",").mapNotNull { it.trim().toLongOrNull() }, now, m)
+            restored.forEach { stamps.addLast(it) }
         }
         val live = ProviderBudget.live(stamps.toList(), m); stamps.clear(); stamps.addAll(live)
         if (stamps.size >= MAX_PER_MIN) throw ApiException(-1, "Safety limit: too many requests, wait a minute")
         stamps.addLast(m)
-        // Persist as wall times so a restart cannot reset the window.
-        if (Store.ready) Store.quiet("api_stamps", RateWindow.encode(stamps.map { now - (m - it) }))
+        // Persisted as monotonic stamps with a progress mark: neither a restart, a reboot nor a wall-clock change can reset the window.
+        if (Store.ready) { Store.quiet("api_stamps_mono", RateWindow.encode(stamps.toList())); advanceMark(m) }
     }
 
     private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {
@@ -119,13 +133,13 @@ object SolarApi {
         transport.newCall(built).execute().use { r ->
             val body = r.body?.string() ?: ""
             if (r.code == 403) {
-                startPause(ProviderBudget.MAX_PAUSE_MS)
+                startPause(ProviderBudget.MAX_PAUSE_MS, "forbidden")
                 throw ApiException(403, "Access denied or rate-limited. Requests paused for 1 hour.")
             }
             if (r.code == 429) {
                 // Bounded Retry-After; never an immediate retry (AUD-07).
                 val wait = ProviderBudget.retryAfterMs(r.header("Retry-After"), System.currentTimeMillis())
-                startPause(wait)
+                startPause(wait, "rate_limited")
                 throw ApiException(429, "The provider asked the app to slow down. Requests paused for ${wait / 60_000} min.")
             }
             if (r.code == 401) throw ApiException(401, "API key rejected (401)")
