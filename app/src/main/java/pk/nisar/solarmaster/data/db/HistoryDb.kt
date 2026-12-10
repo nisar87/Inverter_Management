@@ -39,19 +39,22 @@ interface DayDao {
     fun count(): Int
 }
 
-/** One minute of inverter data. [minute] is the epoch minute, so the same minute can only be stored once. */
-@Entity(tableName = "telemetry")
+/**
+ * One minute of inverter data from one history source ([HistorySourceRow]). The same minute can be stored once per source, so
+ * readings from different equipment never overwrite each other. [source] is the kind of reading (import, live_verified_v3, …).
+ */
+@Entity(tableName = "telemetry", primaryKeys = ["sourceKey", "minute"])
 data class TelemetryRow(
-    @PrimaryKey val minute: Long, val source: String,
+    val sourceKey: String, val minute: Long, val source: String,
     val acV: Double?, val acHz: Double?, val outV: Double?, val loadVA: Double?, val loadW: Double?, val loadPct: Double?,
     val battV: Double?, val chargeA: Double?, val dischargeA: Double?, val reportedSoc: Double?,
     val pvV: Double?, val pvW: Double?, val temps: String, val mode: String, val faultCode: String
 )
 
 /** One reading from the whole-house breaker. The counter is the raw integer in hundredths of a kWh. */
-@Entity(tableName = "breaker")
+@Entity(tableName = "breaker", primaryKeys = ["sourceKey", "epochSec"])
 data class BreakerRow(
-    @PrimaryKey val epochSec: Long, val importRaw: Long?, val closed: Boolean?, val watts: Double?, val volts: Double?,
+    val sourceKey: String, val epochSec: Long, val importRaw: Long?, val closed: Boolean?, val watts: Double?, val volts: Double?,
     val amps: Double?, val powerFactor: Double?, val faultBits: Long?, val prepaidDeci: Long?, val quality: String
 )
 
@@ -76,9 +79,18 @@ interface TelemetryDao {
     @Query("SELECT MAX(minute) FROM telemetry")
     fun last(): Long?
 
-    @Query("SELECT * FROM telemetry WHERE minute >= :from AND minute < :to ORDER BY minute")
-    fun range(from: Long, to: Long): List<TelemetryRow>
+    /** Readings of the given sources only. Callers pass [History.trustedInverterKeys]; there is deliberately no unscoped range. */
+    @Query("SELECT * FROM telemetry WHERE sourceKey IN (:keys) AND minute >= :from AND minute < :to ORDER BY minute")
+    fun rangeFor(keys: List<String>, from: Long, to: Long): List<TelemetryRow>
+
+    @Query("SELECT MAX(minute) FROM telemetry WHERE sourceKey IN (:keys)")
+    fun lastFor(keys: List<String>): Long?
+
+    @Query("SELECT sourceKey, COUNT(*) AS rowCount, MIN(minute) AS firstMinute, MAX(minute) AS lastMinute FROM telemetry GROUP BY sourceKey")
+    fun perSource(): List<SourceCount>
 }
+
+data class SourceCount(val sourceKey: String, val rowCount: Int, val firstMinute: Long, val lastMinute: Long)
 
 @Dao
 interface BreakerDao {
@@ -154,6 +166,33 @@ object HistoryMigrations {
         "ALTER TABLE inverter_operation ADD COLUMN scope TEXT",
         "ALTER TABLE inverter_operation ADD COLUMN authorityGen INTEGER"
     )
+    /**
+     * Identity-bound history (AUD-04). Every existing reading is copied, unchanged, into a "legacy" source marked UNVERIFIED: it stays
+     * visible but does not enter learning or safety calculations until the owner confirms it came from the current equipment.
+     * Rows are keyed by (source, time), so readings from different equipment at the same instant can no longer collide.
+     */
+    val V12_V13 = listOf(
+        "CREATE TABLE IF NOT EXISTS `history_source` (`sourceKey` TEXT NOT NULL, `kind` TEXT NOT NULL, `origin` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+            "`credentialRef` TEXT, `equipmentEpoch` INTEGER NOT NULL, `continuity` TEXT NOT NULL, `note` TEXT NOT NULL, PRIMARY KEY(`sourceKey`))",
+        "INSERT OR IGNORE INTO history_source(sourceKey,kind,origin,createdAt,credentialRef,equipmentEpoch,continuity,note) " +
+            "VALUES('legacy-inverter','inverter','legacy',0,NULL,1,'UNVERIFIED','Recorded before equipment identity was kept')",
+        "INSERT OR IGNORE INTO history_source(sourceKey,kind,origin,createdAt,credentialRef,equipmentEpoch,continuity,note) " +
+            "VALUES('legacy-breaker','breaker','legacy',0,NULL,1,'UNVERIFIED','Recorded before equipment identity was kept')",
+        "CREATE TABLE IF NOT EXISTS `telemetry_v13` (`sourceKey` TEXT NOT NULL, `minute` INTEGER NOT NULL, `source` TEXT NOT NULL, `acV` REAL, `acHz` REAL, " +
+            "`outV` REAL, `loadVA` REAL, `loadW` REAL, `loadPct` REAL, `battV` REAL, `chargeA` REAL, `dischargeA` REAL, `reportedSoc` REAL, `pvV` REAL, " +
+            "`pvW` REAL, `temps` TEXT NOT NULL, `mode` TEXT NOT NULL, `faultCode` TEXT NOT NULL, PRIMARY KEY(`sourceKey`, `minute`))",
+        "INSERT INTO telemetry_v13 SELECT 'legacy-inverter',minute,source,acV,acHz,outV,loadVA,loadW,loadPct,battV,chargeA,dischargeA,reportedSoc,pvV,pvW,temps,mode,faultCode FROM telemetry",
+        "DROP TABLE telemetry",
+        "ALTER TABLE telemetry_v13 RENAME TO telemetry",
+        "CREATE TABLE IF NOT EXISTS `breaker_v13` (`sourceKey` TEXT NOT NULL, `epochSec` INTEGER NOT NULL, `importRaw` INTEGER, `closed` INTEGER, `watts` REAL, " +
+            "`volts` REAL, `amps` REAL, `powerFactor` REAL, `faultBits` INTEGER, `prepaidDeci` INTEGER, `quality` TEXT NOT NULL, PRIMARY KEY(`sourceKey`, `epochSec`))",
+        "INSERT INTO breaker_v13 SELECT 'legacy-breaker',epochSec,importRaw,closed,watts,volts,amps,powerFactor,faultBits,prepaidDeci,quality FROM breaker",
+        "DROP TABLE breaker",
+        "ALTER TABLE breaker_v13 RENAME TO breaker"
+    )
+    val MIGRATION_12_13 = object : Migration(12,13) {
+        override fun migrate(db: SupportSQLiteDatabase) { V12_V13.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_11_12 = object : Migration(11,12) {
         override fun migrate(db: SupportSQLiteDatabase) { V11_V12.forEach { db.execSQL(it) } }
     }
@@ -189,7 +228,7 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class], version = 12, exportSchema = true)
+@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class], version = 13, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
     abstract fun billIdentities(): BillMeterIdentityDao
@@ -197,6 +236,7 @@ abstract class HistoryDatabase : RoomDatabase() {
     abstract fun operations(): OperationDao
     abstract fun loads(): LoadSampleDao
     abstract fun days(): DayDao
+    abstract fun sources(): HistorySourceDao
     abstract fun telemetry(): TelemetryDao
     abstract fun breaker(): BreakerDao
     abstract fun decisions(): DecisionDao
@@ -212,7 +252,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db
@@ -230,8 +270,24 @@ object History {
     private val zone = java.time.ZoneId.of("Asia/Karachi")
     fun minuteOf(t: java.time.LocalDateTime): Long = t.atZone(zone).toEpochSecond() / 60
 
-    fun toRow(s: TelemetrySample, source: String) = TelemetryRow(minuteOf(s.time), source, s.acV, s.acHz, s.outV, s.loadVA, s.loadW, s.loadPct,
+    fun toRow(s: TelemetrySample, source: String, sourceKey: String) = TelemetryRow(sourceKey, minuteOf(s.time), source, s.acV, s.acHz, s.outV, s.loadVA, s.loadW, s.loadPct,
         s.battV, s.chargeA, s.dischargeA, s.reportedSoc, s.pvV, s.pvW, s.temps, s.mode, s.faultCode)
+
+    /**
+     * Inverter readings that may enter learning and safety calculations (AUD-04): only trusted sources (see [HistorySources]),
+     * and one row per minute, preferring live over imported over legacy readings. Must run off the main thread.
+     */
+    fun trusted(database: HistoryDatabase, from: Long, to: Long): List<TelemetryRow> {
+        val keys = HistorySources.trusted(database, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER)
+        if (keys.isEmpty()) return emptyList()
+        val origin = database.sources().all().associate { it.sourceKey to it.model().origin }
+        return pk.nisar.solarmaster.core.HistoryIdentity.dedupe(database.telemetry().rangeFor(keys, from, to), { it.minute },
+            { origin[it.sourceKey] ?: pk.nisar.solarmaster.core.SourceOrigin.LEGACY })
+    }
+
+    /** Last trusted minute, or null. */
+    fun trustedLast(database: HistoryDatabase): Long? =
+        HistorySources.trusted(database, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER).takeIf { it.isNotEmpty() }?.let { database.telemetry().lastFor(it) }
 
     /** Result of storing samples: how many were new and how many were already there. Run off the main thread. */
     data class Stored(val added: Int, val alreadyThere: Int)
@@ -240,7 +296,9 @@ object History {
         val d = db ?: return Stored(0, list.size)
         var added = 0
         try {
-            for (chunk in list.chunked(1000)) added += d.telemetry().insert(chunk.map { toRow(it, source) }).count { it != -1L }
+            // Each import is its own source, unverified until the owner confirms it came from the current inverter.
+            val key = d.runInTransaction(java.util.concurrent.Callable { HistorySources.importKey(d, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER) })
+            for (chunk in list.chunked(1000)) added += d.telemetry().insert(chunk.map { toRow(it, source, key) }).count { it != -1L }
         } catch (e: Exception) { }
         return Stored(added, list.size - added)
     }
@@ -250,7 +308,8 @@ object History {
         val d = db ?: return
         val vendorZone = runCatching { java.time.ZoneId.of(pk.nisar.solarmaster.data.Store.s("vendor_zone", "Asia/Karachi")) }.getOrDefault(zone)
         val observed=pk.nisar.solarmaster.core.SharedMinuteCodec.fromStatus(s,vendorZone) ?:return
-        val row=TelemetryRow(observed.minute,"live_verified_v3",observed.acV,observed.acHz,observed.outV,
+        val key = HistorySources.liveKey(d, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER)
+        val row=TelemetryRow(key,observed.minute,"live_verified_v3",observed.acV,observed.acHz,observed.outV,
             observed.loadVA,observed.loadW,observed.loadPct,observed.battV,observed.chargeA,observed.dischargeA,
             observed.reportedSoc,observed.pvV,observed.pvW,observed.temps?.joinToString(",").orEmpty(),
             observed.mode.orEmpty(),observed.faultCode.orEmpty())
@@ -259,19 +318,20 @@ object History {
     }
 
     fun forecastSamples(from: Long, to: Long): List<pk.nisar.solarmaster.core.PvMinute> =
-        db?.telemetry()?.range(from,to)?.filter { it.source in setOf("import","live_verified_v2","live_verified_v3") }
+        db?.let { trusted(it, from, to) }?.filter { it.source in setOf("import","live_verified_v2","live_verified_v3") }
             ?.map { pk.nisar.solarmaster.core.PvMinute(it.minute,it.pvW) } ?: emptyList()
 
     fun batterySamples(from: Long, to: Long): List<pk.nisar.solarmaster.core.BatteryMinute> {
         val database = db ?: error("Telemetry storage unavailable")
-        return database.telemetry().range(from,to).filter { it.source in setOf("import","live_verified_v2","live_verified_v3") }
+        return trusted(database, from, to).filter { it.source in setOf("import","live_verified_v2","live_verified_v3") }
             .map { pk.nisar.solarmaster.core.BatteryMinute(it.minute,it.battV,it.chargeA,it.dischargeA,it.reportedSoc) }
     }
 
     fun telemetryCount(): Int = try { db?.telemetry()?.count() ?: 0 } catch (e: Exception) { 0 }
     fun telemetrySpan(): Pair<Long, Long>? = try { val d = db?.telemetry(); val a = d?.first(); val b = d?.last(); if (a != null && b != null) a to b else null } catch (e: Exception) { null }
 
-    fun saveBreaker(row: BreakerRow) { val d = db ?: return; d.breaker().upsert(row) }
+    /** Stored under the breaker's current live source; [row]'s own sourceKey is ignored. */
+    fun saveBreaker(row: BreakerRow) { val d = db ?: return; d.breaker().upsert(row.copy(sourceKey = HistorySources.liveKey(d, pk.nisar.solarmaster.core.HistoryIdentity.BREAKER))) }
     fun addDecision(row: DecisionRow) {
         val d = db ?: return
         io.execute { try { d.decisions().add(row); d.decisions().prune(row.time - 30L * 86_400_000L) } catch (e: Exception) { } }

@@ -92,6 +92,7 @@ fun DataScreen(onBack: () -> Unit) {
             val span = History.telemetrySpan()
             RowItem("Minutes stored on this phone", "$have", span?.let { (a, b) -> "${fmtMinute(a)} to ${fmtMinute(b)}" })
         }
+        UnverifiedHistoryCard(imp)
         Section("Export and backup")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Export history as CSV", "Share", "${all.size} days, opens in Excel or Sheets") {
@@ -143,4 +144,49 @@ private fun ImportSummary(r: ImportResult) {
         }
         rep.problems.take(5).forEach { Text(it, color = C.warn, fontSize = T.cap) }
     }
+}
+
+/**
+ * Readings recorded before equipment identity was kept, imported files, or readings taken after a credential change. They are shown
+ * but not used for forecasts or battery learning until the owner confirms, once, that they came from the inverter installed now.
+ */
+@Composable
+private fun UnverifiedHistoryCard(refresh: Any?) {
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf<List<Pair<pk.nisar.solarmaster.data.db.HistorySourceRow, Int>>>(emptyList()) }
+    var ask by remember { mutableStateOf(false) }
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refresh, tick) {
+        rows = withContext(Dispatchers.IO) {
+            runCatching {
+                val db = History.meterDatabase() ?: return@runCatching emptyList()
+                val kind = pk.nisar.solarmaster.core.HistoryIdentity.INVERTER
+                val epoch = pk.nisar.solarmaster.data.db.HistorySources.epoch(kind)
+                val counts = db.telemetry().perSource().associate { it.sourceKey to it.rowCount }
+                pk.nisar.solarmaster.data.db.HistorySources.unverified(db, kind).filter { it.equipmentEpoch == epoch }
+                    .map { it to (counts[it.sourceKey] ?: 0) }.filter { it.second > 0 }
+            }.getOrDefault(emptyList())
+        }
+    }
+    if (rows.isEmpty()) return
+    GCard(Modifier.fillMaxWidth().padding(top = 8.dp), glow = C.warn) {
+        Text("Older readings waiting for your confirmation", color = C.text, fontSize = 14.sp)
+        Text("${rows.sumOf { it.second }} minutes from ${rows.size} source(s) are shown but not used for forecasts or battery learning, " +
+            "because the app cannot tell whether they came from the inverter you have now.", color = C.dim, fontSize = 13.sp)
+        rows.forEach { (r, n) -> Text("• ${r.note} · $n minutes", color = C.dim, fontSize = 12.sp) }
+        TextButton(onClick = { ask = true }) { Text("These came from my current inverter") }
+    }
+    if (ask) AlertDialog(onDismissRequest = { ask = false },
+        title = { Text("Use these readings for learning?") },
+        text = { Text("Confirm only if every one of these readings came from the inverter installed now. If the inverter was replaced, " +
+            "record the replacement in the equipment book instead and leave these unconfirmed.") },
+        confirmButton = { TextButton(onClick = {
+            ask = false
+            scope.launch(Dispatchers.IO) {
+                runCatching { History.meterDatabase()?.let { db -> pk.nisar.solarmaster.data.db.HistorySources.confirmSameEquipment(db,
+                    pk.nisar.solarmaster.core.HistoryIdentity.INVERTER, rows.map { it.first.sourceKey }) } }
+                tick++
+            }
+        }) { Text("Confirm") } },
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("Not now") } })
 }

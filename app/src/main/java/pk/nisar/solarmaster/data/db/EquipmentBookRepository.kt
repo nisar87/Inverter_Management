@@ -97,8 +97,10 @@ object EquipmentBookRepository {
     fun replace(id:String,expected:Long,newDetails:EquipmentDetails,now:Long=System.currentTimeMillis()) {
         val today=MeterAccounting.date(now)
         newDetails.validate(today)
+        var replacedKind:String?=null
         transaction{dao->
             val old=current(dao,id,expected)
+            replacedKind=old.kind
             val dates=dao.recordsFor(id).map{EquipmentBookPolicy.date(it.date)}+
                 listOfNotNull(old.details.installedOn,old.details.purchasedOn).map{EquipmentBookPolicy.date(it)}
             require(dates.none{it>today}){"Device date predates existing equipment history."}
@@ -109,6 +111,11 @@ object EquipmentBookRepository {
             check(dao.updateAsset(old.copy(activeKind=null,retiredOn=today.toString(),
                 replacedById=next.assetId,revision=old.revision+1))==1)
             dao.insertAsset(next)
+        }
+        // A recorded physical replacement starts a new equipment epoch for the readings history (AUD-04).
+        when(replacedKind){
+            EquipmentKind.INVERTER.name->HistorySources.recordReplacement(pk.nisar.solarmaster.core.HistoryIdentity.INVERTER)
+            EquipmentKind.BREAKER.name->HistorySources.recordReplacement(pk.nisar.solarmaster.core.HistoryIdentity.BREAKER)
         }
     }
 }

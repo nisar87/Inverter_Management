@@ -74,7 +74,7 @@ object MaintenanceRepository {
                 val dao = database.maintenance()
                 val from = MeterAccounting.startOf(today.minusDays(30)) / 60_000L
                 val to = MeterAccounting.startOf(today) / 60_000L
-                val rows = database.telemetry().range(from,to)
+                val rows = History.trusted(database,from,to)
                 val chargeDays = MaintenancePolicy.chargeDays(rows.filter { it.source in setOf("import","live_verified","live_verified_v2","live_verified_v3") }
                     .map { ChargeMinute(it.minute,it.chargeA) })
                 val trend = MaintenancePolicy.chargeTrend(chargeDays,today)

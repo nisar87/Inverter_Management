@@ -68,7 +68,7 @@ object TuyaMonitor {
                 val fresh = TuyaDecode.freshness(prev, r, answered, received - now)
                 prev = r; fails = 0
                 state.value = BreakerState(r, received, fresh, null, generation, received)
-                History.saveBreaker(BreakerRow(received / 1000, r.importRaw, r.closed, r.watts, r.volts, r.amps, r.powerFactor, r.faultBits,
+                History.saveBreaker(BreakerRow("", received / 1000, r.importRaw, r.closed, r.watts, r.volts, r.amps, r.powerFactor, r.faultBits,
                     r.prepaidKwh?.let { Math.round(it * 10) }, fresh.name))
                 val raw = r.importRaw
                 if (raw != null && answered && fresh in setOf(TuyaDecode.Freshness.FRESH, TuyaDecode.Freshness.UNCHANGED)) {

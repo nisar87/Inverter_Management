@@ -26,7 +26,7 @@ object DailyDemandRepository {
         val profile=if(old!=null && old.key==k && now-old.at in 0 until CACHE_MS) old.profile else {
             val loaded=try {
                 val db=History.meterDatabase() ?: return null
-                val rows=if(from.isBefore(today)) db.telemetry().range(MeterAccounting.startOf(from)/60_000L,
+                val rows=if(from.isBefore(today)) pk.nisar.solarmaster.data.db.History.trusted(db,MeterAccounting.startOf(from)/60_000L,
                     MeterAccounting.startOf(today)/60_000L+1) else emptyList()
                 DailyDemandPlanning.learn(rows.filter { it.source in sources }.map { DemandMinute(it.minute,it.loadW) },
                     today,now/60_000L,from,SystemProfile.current().ratedW*1.5)

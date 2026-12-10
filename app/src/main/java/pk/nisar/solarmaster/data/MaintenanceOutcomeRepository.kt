@@ -70,7 +70,7 @@ internal object MaintenanceOutcomeRepository {
                 val scope=marks.distinct()
                 val windows=listOf(ServiceArea.PANELS,ServiceArea.INVERTER).map{MaintenanceOutcomeAnalysis.window(it,scope,today,from)}
                 if(windows.none{it.state==OutcomeState.INSUFFICIENT_EVIDENCE})return@Callable windows
-                val rows=db.telemetry().range(MeterAccounting.startOf(from)/60_000L,
+                val rows=pk.nisar.solarmaster.data.db.History.trusted(db,MeterAccounting.startOf(from)/60_000L,
                     MeterAccounting.startOf(today)/60_000L+1)
                 // Verified v3 has validated temperature and measured channels. Legacy import
                 // identity is not established and is excluded from this intervention review.

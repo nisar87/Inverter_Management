@@ -98,7 +98,7 @@ object BatteryRepository {
         val snapshot=try {
             if(force || key!=lastProfile || source!=lastSource || now-lastHistoryAt !in 0..59_999L) {
                 val from=fromMinute(p,MeterAccounting.date(now))
-                val rows=if(from>minute)emptyList() else (History.meterDatabase() ?:error("Telemetry storage unavailable")).telemetry().range(from,minute+1)
+                val rows=if(from>minute)emptyList() else History.trusted(History.meterDatabase() ?:error("Telemetry storage unavailable"),from,minute+1)
                 fun sample(row:pk.nisar.solarmaster.data.db.TelemetryRow)=BatteryMinute(row.minute,row.battV,row.chargeA,row.dischargeA,row.reportedSoc)
                 lastHistory=rows.filter{it.source in setOf("import","live_verified_v2","live_verified_v3")}.map(::sample)
                 lastVerifiedHistory=rows.filter{it.source=="live_verified_v3"}.map(::sample)

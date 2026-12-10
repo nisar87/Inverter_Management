@@ -56,7 +56,7 @@ object HistoricalPerformanceRepository {
         cache?.let{if(it.key==key && mono-it.mono in 0 until CACHE_MS && now-it.at in 0 until CACHE_MS)return it}
         val result=try{
             val db=History.meterDatabase() ?:return null
-            val rows=db.telemetry().range(MeterAccounting.startOf(from)/60_000,
+            val rows=pk.nisar.solarmaster.data.db.History.trusted(db,MeterAccounting.startOf(from)/60_000,
                 MeterAccounting.startOf(today)/60_000+1)
             val points=rows.filter{it.source in sources}.map{
                 PerformanceMinute(it.minute,it.pvW,it.loadW,it.battV,it.chargeA,it.dischargeA)

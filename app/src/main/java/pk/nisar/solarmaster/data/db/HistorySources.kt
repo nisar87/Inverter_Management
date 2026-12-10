@@ -1,0 +1,88 @@
+package pk.nisar.solarmaster.data.db
+
+import androidx.room.*
+import pk.nisar.solarmaster.core.Continuity
+import pk.nisar.solarmaster.core.HistoryIdentity
+import pk.nisar.solarmaster.core.HistorySource
+import pk.nisar.solarmaster.core.SourceOrigin
+import pk.nisar.solarmaster.data.Store
+
+/** See [HistorySource]. [credentialRef] is a local salted digest; it never leaves the phone and cannot recover the credential. */
+@Entity(tableName = "history_source")
+data class HistorySourceRow(@PrimaryKey val sourceKey: String, val kind: String, val origin: String, val createdAt: Long,
+    val credentialRef: String?, val equipmentEpoch: Long, val continuity: String, val note: String) {
+    fun model() = HistorySource(sourceKey, kind, runCatching { SourceOrigin.valueOf(origin.uppercase()) }.getOrDefault(SourceOrigin.LEGACY),
+        equipmentEpoch, runCatching { Continuity.valueOf(continuity) }.getOrDefault(Continuity.UNVERIFIED), credentialRef)
+}
+
+@Dao
+interface HistorySourceDao {
+    @Query("SELECT * FROM history_source") fun all(): List<HistorySourceRow>
+    @Insert(onConflict = OnConflictStrategy.ABORT) fun add(row: HistorySourceRow)
+    /** Only sources recorded in the current equipment epoch can be confirmed; a recorded replacement is never undone this way. */
+    @Query("UPDATE history_source SET continuity='VERIFIED', note=:note WHERE sourceKey IN (:keys) AND kind=:kind AND equipmentEpoch=:epoch")
+    fun confirm(keys: List<String>, kind: String, epoch: Long, note: String): Int
+}
+
+/**
+ * The registry of history sources and the owner's two decisions: "these readings came from my current equipment" and
+ * "this equipment was replaced". Nothing here guesses continuity.
+ */
+object HistorySources {
+    private fun epochKey(kind: String) = "history_epoch_$kind"
+    private fun currentKey(kind: String) = "history_source_$kind"
+
+    fun epoch(kind: String): Long = Store.l(epochKey(kind), 1).coerceAtLeast(1)
+
+    /** A local salted digest of the identifier the readings are fetched with. Local only; never logged or shared. */
+    fun credentialRef(kind: String): String {
+        var salt = Store.s("history_ref_salt", "")
+        if (salt.isEmpty()) { salt = java.util.UUID.randomUUID().toString(); Store.quiet("history_ref_salt", salt) }
+        val id = if (kind == HistoryIdentity.BREAKER) Store.tuyaId else Store.apiKey
+        return java.security.MessageDigest.getInstance("SHA-256").digest("$salt|$kind|$id".toByteArray())
+            .take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    /** The source a new live reading is written under, creating a provisional one after a credential or configuration change. */
+    @Synchronized fun liveKey(db: HistoryDatabase, kind: String, now: Long = System.currentTimeMillis()): String {
+        val all = db.sources().all().map { it.model() }
+        val ref = credentialRef(kind)
+        return when (val d = HistoryIdentity.forLiveWrite(all, kind, Store.s(currentKey(kind), ""), ref, epoch(kind))) {
+            is HistoryIdentity.Decision.Use -> d.key
+            is HistoryIdentity.Decision.Create -> {
+                val key = "$kind-" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+                db.sources().add(HistorySourceRow(key, kind, "live", now, ref, epoch(kind),
+                    if (d.verifiedOnCreate) "VERIFIED" else "UNVERIFIED",
+                    if (d.verifiedOnCreate) "First live readings of this equipment" else "New credential or configuration: confirm it is the same equipment"))
+                Store.quiet(currentKey(kind), key)
+                key
+            }
+        }
+    }
+
+    /** A new source for one owner import. Unverified until the owner confirms it came from the current equipment. */
+    fun importKey(db: HistoryDatabase, kind: String, now: Long = System.currentTimeMillis()): String {
+        val key = "import-" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        db.sources().add(HistorySourceRow(key, kind, "import", now, null, epoch(kind), "UNVERIFIED", "Imported by the owner"))
+        return key
+    }
+
+    fun trusted(db: HistoryDatabase, kind: String): List<String> =
+        HistoryIdentity.trusted(db.sources().all().map { it.model() }, kind, Store.s(currentKey(kind), "").ifEmpty { null }, epoch(kind))
+
+    fun unverified(db: HistoryDatabase, kind: String): List<HistorySourceRow> =
+        db.sources().all().filter { it.kind == kind && it.model().continuity == Continuity.UNVERIFIED }
+
+    /** The owner confirms that these sources' readings came from the current equipment. */
+    fun confirmSameEquipment(db: HistoryDatabase, kind: String, keys: List<String>): Int =
+        if (keys.isEmpty()) 0 else db.sources().confirm(keys, kind, epoch(kind), "Owner confirmed: same equipment")
+
+    /**
+     * The owner recorded a physical replacement: a new epoch begins. Earlier sources stay as history and never count for the new
+     * equipment; the next live reading starts a new, verified source.
+     */
+    @Synchronized fun recordReplacement(kind: String) {
+        Store.quiet(epochKey(kind), epoch(kind) + 1)
+        Store.quiet(currentKey(kind), "")
+    }
+}

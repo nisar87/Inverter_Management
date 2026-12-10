@@ -18,12 +18,12 @@ object HistoricalReplayRepository {
         val loadLimit = profile.ratedW * 1.5
         val report = try {
             val db = History.meterDatabase() ?: return null
-            val last = db.telemetry().last() ?: return null
+            val last = pk.nisar.solarmaster.data.db.History.trustedLast(db) ?: return null
             if (last <= 0 || now <= 0) return null
             val latestDay = MeterAccounting.date(minOf(last, now / 60_000L) * 60_000L)
             val through = minOf(latestDay, today.minusDays(1))
             val from = through.minusDays(days.toLong() - 1)
-            val rows = db.telemetry().range(MeterAccounting.startOf(from) / 60_000,
+            val rows = pk.nisar.solarmaster.data.db.History.trusted(db,MeterAccounting.startOf(from) / 60_000,
                 MeterAccounting.startOf(through.plusDays(1)) / 60_000)
             val points = rows.filter { it.source in sources }.map {
                 ReplayMinute(it.minute, it.pvW, it.loadW, it.battV, it.chargeA, it.dischargeA)

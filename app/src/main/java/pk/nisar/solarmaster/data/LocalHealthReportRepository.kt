@@ -67,7 +67,7 @@ internal object LocalHealthReportRepository {
             if(!ProductAnalysis.allowed() || identity()!=key)return
             val from=minOf(w.from,w.through.minusDays(29))
             val eligibleFrom=maxOf(from,epoch ?:from)
-            val rows=db.telemetry().range(MeterAccounting.startOf(from)/60_000,
+            val rows=pk.nisar.solarmaster.data.db.History.trusted(db,MeterAccounting.startOf(from)/60_000,
                 MeterAccounting.startOf(w.through.plusDays(1))/60_000+1)
             val measured=HistoricalPerformance.analyze(rows.filter{it.source=="live_verified_v3"}.map{
                 PerformanceMinute(it.minute,it.pvW,it.loadW,it.battV,it.chargeA,it.dischargeA)
