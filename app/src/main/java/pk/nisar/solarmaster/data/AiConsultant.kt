@@ -120,6 +120,9 @@ object AiConsultant {
         val row = db.experience().consultation(requestKey)!!
         if (!valid()) { db.experience().updateConsultation(row.copy(validation = "UNAVAILABLE", validationReason = "Authority changed before it was sent; not sent.", answeredAt = now)); return "not-controller" }
         val (status, payload) = transport(body) ?: ("unreachable" to null)
+        // A PENDING row may already have synchronized before the answer. Give its terminal revision
+        // a strictly newer timestamp even when the fake/real response arrives in the same millisecond.
+        val answeredAt=maxOf(now+1,System.currentTimeMillis())
         val c=payload?.optJSONObject("consultation")
         val receipt=if(slot!=null) payload?.optString("key")?.takeIf { it.matches(Regex("il:[a-f0-9]{56}")) } else null
         val matchingCampaign=slot==null || (receipt!=null && c!=null && c.optString("provider")=="anthropic" &&
@@ -128,7 +131,7 @@ object AiConsultant {
         if (reply == null) {
             Diag.warn(DiagCat.AI, "consult.unanswered", ctx = mapOf("status" to status, "validated" to false))
             db.experience().updateConsultation(row.copy(validation = if (status == "ok" || status == "cached") "REJECTED" else "UNAVAILABLE",
-                validationReason = if (status == "ok" || status == "cached") "Reply did not pass validation on the phone." else AiCodec.reason(status), answeredAt = now))
+                validationReason = if (status == "ok" || status == "cached") "Reply did not pass validation on the phone." else AiCodec.reason(status), answeredAt=answeredAt))
             return status
         }
         val cc = c!!
@@ -136,7 +139,7 @@ object AiConsultant {
         if (!valid()) {
             db.experience().updateConsultation(row.copy(provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
                 response = cc.optJSONObject("response")?.toString(), validation = "REJECTED", validationReason = "Authority or equipment changed while it was being answered: not used. It was already sent, so the provider may have charged for it; the cost is recorded.",
-                costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt = now))
+                costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt=answeredAt))
             return "not-controller"
         }
         // Stable receipt key is shared across slots and phones. Keep the original attempt for audit;
@@ -148,18 +151,18 @@ object AiConsultant {
         var verdict="REJECTED"
         db.runInTransaction(Runnable {
         if(!valid()) {
-            db.experience().updateConsultation(row.copy(validation="REJECTED",validationReason="Authority changed before knowledge commit.",answeredAt=now))
+            db.experience().updateConsultation(row.copy(validation="REJECTED",validationReason="Authority changed before knowledge commit.",answeredAt=answeredAt))
             verdict="not-controller";return@Runnable
         }
         if(receiptKey!=null && db.experience().consultation(receiptKey)!=null) {
-            db.experience().updateConsultation(row.copy(validation="DUPLICATE_RECEIPT",validationReason="This paid response has already been recorded.",answeredAt=now))
+            db.experience().updateConsultation(row.copy(validation="DUPLICATE_RECEIPT",validationReason="This paid response has already been recorded.",answeredAt=answeredAt))
             verdict="cached";return@Runnable
         }
         if(receiptKey!=null && status=="cached") {
             check(db.experience().insertConsultation(row.copy(id=0,requestKey=receiptKey,evidence=receiptEvidence,provider=cc.optString("provider"),model=cc.optString("model"),
                 response=cc.optJSONObject("response")?.toString(),validation="RECOVERED_REVIEW",validationReason="Recovered paid response; requires reconciliation before learning.",
-                costMicroUsd=cc.optLong("costMicroUsd",-1).takeIf{it>=0},answeredAt=now))!=-1L)
-            db.experience().updateConsultation(row.copy(validation="RECEIPT_RECORDED",validationReason="See recovered receipt.",answeredAt=now))
+                costMicroUsd=cc.optLong("costMicroUsd",-1).takeIf{it>=0},answeredAt=answeredAt))!=-1L)
+            db.experience().updateConsultation(row.copy(validation="RECEIPT_RECORDED",validationReason="See recovered receipt.",answeredAt=answeredAt))
             verdict="cached";return@Runnable
         }
         val results = reply.proposals.map { p ->
@@ -181,10 +184,10 @@ object AiConsultant {
         val answered=row.copy(evidence=receiptEvidence,provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
             response = cc.optJSONObject("response")?.toString(), validation = verdict,
             validationReason = if (results.isEmpty()) "Interpretation kept; no planning change proposed." else "Simulation: " + results.joinToString("; "),
-            costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt = now)
+            costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt=answeredAt)
         if(receiptKey!=null){
             check(db.experience().insertConsultation(answered.copy(id=0,requestKey=receiptKey))!=-1L)
-            db.experience().updateConsultation(row.copy(validation="RECEIPT_RECORDED",validationReason="See the recorded campaign receipt.",answeredAt=now))
+            db.experience().updateConsultation(row.copy(validation="RECEIPT_RECORDED",validationReason="See the recorded campaign receipt.",answeredAt=answeredAt))
         }else db.experience().updateConsultation(answered)
         })
         ExperienceRecall.invalidate()

@@ -392,7 +392,20 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
-    if (type === 'knowledge.row' && u && this.upserts.has(u) && JSON.parse(this.upserts.get(u).c).updatedAt > payload.updatedAt) return { ok: false, reason: 'stale_revision' };
+    if (type === 'knowledge.row' && u && this.upserts.has(u)) {
+      const prior=JSON.parse(this.upserts.get(u).c);
+      if(prior.updatedAt>payload.updatedAt)return {ok:false,reason:'stale_revision'};
+      if(prior.updatedAt===payload.updatedAt)return {ok:false,reason:'knowledge_revision_conflict'};
+      const terminals={
+        ai_consultation:['ACCEPTED_AS_HYPOTHESIS','REJECTED','UNAVAILABLE','RECOVERED_REVIEW','RECEIPT_RECORDED','DUPLICATE_RECEIPT'],
+        experience_episode:['OBSERVED','VERIFIED','NOT_COMPARABLE','EXPIRED'],
+        knowledge_item:['CONTRADICTED','REJECTED','RETIRED']};
+      const field={ai_consultation:'validation',experience_episode:'outcomeStatus',knowledge_item:'status'}[payload.table];
+      if(field && terminals[payload.table].includes(prior.row[field]) && !terminals[payload.table].includes(payload.row[field]))
+        return {ok:false,reason:'knowledge_revision_regression'};
+      if(payload.table==='equipment_profile' && prior.row.retiredAt!=null && payload.row.retiredAt==null)
+        return {ok:false,reason:'knowledge_revision_regression'};
+    }
     if (type === 'equipment.asset' && u && this.upserts.has(u)) {
       // An older revision of an asset never replaces a newer one (a delayed retry after an edit).
       const prev = JSON.parse(this.upserts.get(u).c);

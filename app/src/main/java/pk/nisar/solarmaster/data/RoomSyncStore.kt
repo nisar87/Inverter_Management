@@ -33,21 +33,50 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     override fun applyEquipmentBook(type: String, payload: org.json.JSONObject) {
         runCatching { pk.nisar.solarmaster.data.db.EquipmentBookRepository.applyRemote(type, payload) }
     }
-    // LAI-11: permanent knowledge replicated to every phone of the installation; per-table watermark of what this phone has sent.
-    private val knowledgeTables = listOf("equipment_profile", "knowledge_item", "experience_episode", "ai_consultation")
-    override fun knowledge(limit: Int): List<Pair<org.json.JSONObject, Pair<String, Long>>> = runCatching {
-        val d = db()
-        knowledgeTables.flatMap { t ->
-            RecoveryRepository.changedRows(d, t, Store.l(ns + "kn_$t", 0), limit).map { (at, row) ->
-                val key = when (t) { "experience_episode" -> row.getString("episodeKey"); "knowledge_item" -> row.getString("knowledgeKey") + "@" + row.getInt("revision")
-                    "ai_consultation" -> row.getString("requestKey"); else -> row.getString("epochId") }
-                org.json.JSONObject().put("table", t).put("key", key.take(200)).put("updatedAt", at).put("row", row) to (t to at)
-            }.filter { it.first.getJSONObject("row").toString().length <= 24_000 }
-        }.take(limit)
-    }.getOrDefault(emptyList())
-    override fun markKnowledgeSent(table: String, updatedAt: Long) { if (updatedAt > Store.l(ns + "kn_$table", 0)) Store.quiet(ns + "kn_$table", updatedAt + 1) }
+    // LAI-11: independent cursor per table. The v2 namespace deliberately replays all historical rows
+    // once to repair records skipped by the old timestamp-only watermark. Server upserts are idempotent.
+    private val knowledgeTables=listOf("equipment_profile","knowledge_item","experience_episode","ai_consultation")
+    private fun cursorKey(table:String)=ns+"kn_v2_"+table
+    private fun knowledgeCursor(table:String):Pair<Long,String>{
+        val saved=Store.s(cursorKey(table),"")
+        return runCatching{org.json.JSONArray(saved).let{it.getLong(0) to it.getString(1)}}.getOrDefault(0L to "")
+    }
+    private fun saveKnowledgeCursor(table:String,at:Long,key:String){
+        Store.quiet(cursorKey(table),org.json.JSONArray().put(at).put(key).toString())
+    }
+    override fun knowledge(limit:Int):List<Pair<org.json.JSONObject,Pair<String,Long>>> {
+        val d=db();val out=ArrayList<Pair<org.json.JSONObject,Pair<String,Long>>>()
+        val now=System.currentTimeMillis()
+        for(t in knowledgeTables){
+            if(out.size>=limit)break
+            var (at,key)=knowledgeCursor(t)
+            val sweepKey=ns+"kn_v2_sweep_"+t
+            var rows=RecoveryRepository.changedRows(d,t,at,limit-out.size,key)
+            val swept=Store.l(sweepKey,0)
+            if(swept==0L)Store.quiet(sweepKey,now)
+            // A bounded repair sweep also covers late backfill, clock rollback, and changes
+            // with the same timestamp to a key already passed by the forward cursor.
+            if(rows.isEmpty() && swept!=0L && (now<swept || now-swept>=86_400_000L)){
+                saveKnowledgeCursor(t,0,"");Store.quiet(sweepKey,now)
+                rows=RecoveryRepository.changedRows(d,t,0,limit-out.size,"")
+            }
+            for((stamp,row) in rows){
+                val natural=RecoveryRepository.knowledgeKey(t,row)
+                out+=org.json.JSONObject().put("table",t).put("key",natural).put("updatedAt",stamp).put("row",row) to (t to stamp)
+            }
+        }
+        return out
+    }
+    override fun markKnowledgeRow(payload:org.json.JSONObject,table:String,updatedAt:Long){
+        require(table in knowledgeTables && payload.getString("table")==table && payload.getLong("updatedAt")==updatedAt)
+        saveKnowledgeCursor(table,updatedAt,payload.getString("key"))
+    }
     override fun applyKnowledge(payload: org.json.JSONObject) {
-        runCatching { RecoveryRepository.upsertJson(db(), payload.getString("table"), payload.getJSONObject("row")) }
+        val table=payload.getString("table")
+        val row=payload.getJSONObject("row")
+        require(table in knowledgeTables && RecoveryRepository.knowledgeKey(table,row)==payload.getString("key"))
+        // Let database exceptions reach SharedSyncEngine; a failed apply must not silently advance its cursor.
+        RecoveryRepository.upsertJson(db(),table,row)
     }
     override fun applyBudget(type: String, payload: org.json.JSONObject) {
         runCatching {

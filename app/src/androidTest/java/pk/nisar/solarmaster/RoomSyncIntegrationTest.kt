@@ -190,6 +190,36 @@ class RoomSyncIntegrationTest {
         assertFalse(second.link.sharedEvent("knowledge.row", raw, "kn-viewer-000001", gen).ok)
     }
 
+    @Test fun equalTimestampKnowledgeSurvivesPartialBatchesAndLegacyWatermark() {
+        val scope="knowledge-ties-"+java.util.UUID.randomUUID()
+        val store=RoomSyncStore("emu-master-0001",scope)
+        Store.quiet("sync_"+scope+"_kn_ai_consultation",10_000L) // old cursor skipped the batch
+        repeat(125){i->
+            db.experience().insertConsultation(AiConsultation(requestKey="receipt-"+i.toString().padStart(3,'0'),
+                installation="inst",trigger="UNFAMILIAR",schemaVersion=2,evidence="{}",provider="anthropic",model="fake",
+                response="{}",validation="ACCEPTED_AS_HYPOTHESIS",validationReason="",costMicroUsd=1200,createdAt=10L,answeredAt=20L))
+        }
+        val first=store.knowledge(100)
+        assertEquals(100,first.size)
+        first.take(17).forEach{(p,m)->store.markKnowledgeRow(p,m.first,m.second)}
+        val resumed=RoomSyncStore("emu-master-0001",scope)
+        val seen=first.take(17).map{it.first.getString("key")}.toMutableSet()
+        repeat(3){
+            resumed.knowledge(50).forEach{(p,m)->
+                assertTrue("not sent twice within the forward pass",seen.add(p.getString("key")))
+                resumed.markKnowledgeRow(p,m.first,m.second)
+            }
+        }
+        assertEquals(125,seen.size);assertTrue(resumed.knowledge(50).isEmpty())
+        // A late historical record is found during the periodic bounded repair sweep.
+        db.experience().insertConsultation(AiConsultation(requestKey="late",installation="inst",trigger="UNFAMILIAR",
+            schemaVersion=2,evidence="{}",provider=null,model=null,response=null,validation="PENDING",
+            validationReason="",costMicroUsd=null,createdAt=5L,answeredAt=null))
+        Store.quiet("sync_"+scope+"_kn_v2_sweep_ai_consultation",1L)
+        val repair=resumed.knowledge(50)
+        assertEquals("late",repair.first().first.getString("key"))
+    }
+
     @Test fun anInterruptedPullKeepsTheCursorBehindWhatWasCommittedAndTheNextRunFinishes() {
         val (master, second, gen) = masterAndSecond()
         seedMaster()

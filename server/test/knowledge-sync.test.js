@@ -17,3 +17,14 @@ test('only the controller writes knowledge; a newer copy replaces an older one, 
   assert.equal(l.write({ deviceId: A, generation: 1, opId: 'k-a-000004', type: 'knowledge.row', payload: { ...row(9), table: 'telemetry' } }).ok, false);
   assert.equal(l.write({ deviceId: A, generation: 1, opId: 'k-a-000005', type: 'knowledge.row', payload: { ...row(9), row: { big: 'x'.repeat(30_000) } } }).ok, false);
 });
+
+
+test('equal-time different knowledge copies are conflicts; terminal outcomes cannot regress',()=>{
+  const l=log();
+  const put=(op,p)=>l.write({deviceId:A,generation:1,opId:op,type:'knowledge.row',payload:p});
+  assert.ok(put('knowledge-v2-01',row(5,{outcomeStatus:'OBSERVED'})).ok);
+  assert.equal(put('knowledge-v2-02',row(5,{outcomeStatus:'VERIFIED'})).reason,'knowledge_revision_conflict');
+  assert.equal(put('knowledge-v2-03',row(6,{outcomeStatus:'PENDING'})).reason,'knowledge_revision_regression');
+  assert.ok(put('knowledge-v2-04',row(7,{outcomeStatus:'VERIFIED'})).ok);
+  assert.equal(put('knowledge-v2-05',row(6)).reason,'stale_revision');
+});

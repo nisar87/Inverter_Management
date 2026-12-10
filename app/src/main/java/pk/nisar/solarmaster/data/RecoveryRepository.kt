@@ -330,13 +330,27 @@ object RecoveryRepository {
         return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
     }
 
-    /** LAI-11: rows of [table] changed at or after [since] (its own time column), oldest first, as column -> value. */
-    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int): List<Pair<Long, JSONObject>> {
-        val (_, updated) = NATURAL[table] ?: return emptyList()
+    /** A stable key matches the exact natural key sent to the server. */
+    internal fun knowledgeKey(table:String,row:JSONObject):String=when(table){
+        "experience_episode"->row.getString("episodeKey")
+        "knowledge_item"->row.getString("knowledgeKey")+"@"+row.getInt("revision")
+        "ai_consultation"->row.getString("requestKey")
+        "equipment_profile"->row.getString("epochId")
+        "daily_summary"->row.getString("date")
+        else->error("Unknown portable table")
+    }
+    /** LAI-11: strict lexicographic keyset pagination, with the timestamp's ties ordered by natural key.
+     * The optional key permits existing inclusive-time readers. */
+    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int, afterKey:String?=null): List<Pair<Long, JSONObject>> {
+        val (keys, updated) = NATURAL[table] ?: return emptyList()
+        require(limit in 1..1000)
         val sql = db.openHelper.readableDatabase
         val cols = columns(sql, table)
         val time = timeSql(updated)
-        return sql.query("SELECT * FROM `$table` WHERE $time >= ? ORDER BY $time LIMIT $limit", arrayOf<Any>(since)).use { c ->
+        val key=keys.joinToString(" || '@' || "){ "CAST("+it+" AS TEXT)" }
+        val where=if(afterKey==null) "$time >= ?" else "($time > ? OR ($time = ? AND ($key) COLLATE BINARY > ?))"
+        val args=if(afterKey==null) arrayOf<Any>(since) else arrayOf<Any>(since,since,afterKey)
+        return sql.query("SELECT * FROM "+table+" WHERE "+where+" ORDER BY "+time+", ("+key+") COLLATE BINARY LIMIT "+limit,args).use { c ->
             buildList { while (c.moveToNext()) { val o = JSONObject(); cols.forEachIndexed { i, col -> if (col != "id") o.put(col, cell(c, i, table, col)) }
                 add(updated.split("|").first { !o.isNull(it) }.let { o.getLong(it) } to o) } }
         }
