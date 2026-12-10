@@ -34,7 +34,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 
 | Item | Summary | Step | Status | Evidence |
 |---|---|---|---|---|
-| GAP-01 / AUD-05 | Linked installations cannot record first or subsequent bills | 6 | OPEN | |
+| GAP-01 / AUD-05 | Linked installations cannot record first or subsequent bills | 6 | IN PROGRESS | Controller records first and later bills with the same identity checks as standalone; server accepts `bill.record` from the controller only, in exact predecessor order. Remaining: billed-month attestation UI on linked installs, meter/source replacement workflow, Compose tests |
 | GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | CI VERIFIED | `c0fd1d5`, `60ce54f`; run 48437783050: JVM 632/632 (26 new: `CommandInterlocksTest`, engine open-cause tests, executor interlock tests), emulator 72/72 |
 | GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | OPEN | |
 | GAP-04 / AUD-08 | Secondary phones receive no alerts; shared product completeness | 8 | OPEN | |
@@ -46,7 +46,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-10 / AUD-01 | Unenrolled or reinstalled phone with vendor credentials acts as standalone; entry points disagree on membership | 3 (rule), 7 (custody) | IN PROGRESS | `DecisionAuthority` rule used by every decision entry point; design in `docs/OWNERSHIP_AND_ENROLLMENT.md`; host custody and standalone declaration scheduled with step 7 |
 | GAP-11 / AUD-07 | Missing usage and chart values parsed as zero | 4 | CI VERIFIED | `1a836b5`, run 48441291634: `ProviderDataQualityTest`; JVM 649/649, emulator 72/72 |
 | GAP-12 / AUD-07 | 429/Retry-After, clock rollback and transfer handling in the provider budget | 4 | CI VERIFIED | `1a836b5`, run 48441291634: `ProviderBudget` (monotonic window, dual-clock pause, bounded Retry-After). | Transfer: the existing 90 s quiet period after authority change and the server-shared vendor wait cover the 60 s provider window (`work-lease.test.js`) |
-| GAP-13 / AUD-05 | Bill corrections bypass authority | 6 | OPEN | |
+| GAP-13 / AUD-05 | Bill corrections bypass authority | 6 | IN PROGRESS | Corrections need `mayRecord()`; viewer corrections stay pending locally and are never forced onto the server |
 | GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | CI VERIFIED | `5d48516`, run 48439517794: JVM 642/642, emulator 72/72 (device `UpgradeTest` validates 11→12 against Room). Room v12 operation identity; PREPARED → lease → REQUESTED; NOT_SENT vs UNCONFIRMED; review from a fresh reading, recorded as REVIEWED, never CONFIRMED |
 | GAP-15 / AUD-12 | Backup is plaintext and limited; needs encrypted, versioned recovery | 13 | OPEN | |
 | GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | IN PROGRESS | Device test v1→13 added; schemas 11–13 committed; 1–10 to be regenerated from history |

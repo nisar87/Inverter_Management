@@ -108,7 +108,8 @@ test('extended meter, bill and maintenance rows keep source, generation, quality
   assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'source', atMs: T - 600, value: 0, generation: 0, periodStart: 'ab'.repeat(32) }).ok);
   assert.ok(w(s, A, 'meter.row', { meter: 0, kind: 'observation', atMs: T - 400, value: 777, generation: T - 900 }).ok, 'generation is the selection time, portable across phones');
   const bill = { meter: 0, revision: 1, readingDate: '2026-12-01', savedAt: T, provenance: 'manual', details: { readingDate: '2026-12-01', units: 412, amount: 18250, taxes: 1200 } };
-  assert.ok(w(s, B, 'bill.record', bill).ok);
+  assert.strictEqual(w(s, B, 'bill.record', bill).reason, 'not_controller', 'AUD-05: only the controller records bills');
+  assert.ok(w(s, A, 'bill.record', bill).ok);
   assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { ...bill.details, units: 413 } }).reason, 'fact_conflict');
   assert.strictEqual(w(s, A, 'bill.record', { ...bill, details: { nested: { a: 1 } } }).reason, 'invalid');
   const m = { task: 'battery_water', atMs: T, kind: 'done', dueDate: '2026-12-30', intervalDays: 30, lastChecked: '2026-12-09', outcome: 'ok', reason: '', note: 'topped up', profile: 'default' };
@@ -272,7 +273,7 @@ test('ARCH-09: daily totals are measurements and only the master may record them
 test('ARCH-09: a bill needs a real date, a unit count and an amount; unknown fields and missing values are refused, not zeroed', () => {
   const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
   const bill = (details, readingDate = '2026-12-01') => ({ meter: 0, revision: 1, readingDate, savedAt: T, provenance: 'manual', details });
-  assert.ok(w(s, B, 'bill.record', bill({ readingDate: '2026-12-01', units: 412, amount: 18250, taxes: null })).ok);
+  assert.ok(w(s, A, 'bill.record', bill({ readingDate: '2026-12-01', units: 412, amount: 18250, taxes: null })).ok);
   for (const [d, date] of [[{ readingDate: '2026-12-02', units: 1, amount: 1 }, '2026-12-02'.replace('02', '03')], [{ readingDate: '2026-12-03', amount: 5 }, '2026-12-03'], [{ readingDate: '2026-12-04', units: -1, amount: 5 }, '2026-12-04'],
     [{ readingDate: '2026-12-05', units: 1, amount: 5, secret: 'x' }, '2026-12-05'], [{ readingDate: '2026-13-45', units: 1, amount: 5 }, '2026-13-45'], [{ readingDate: '2026-12-06', units: 1.5, amount: 5 }, '2026-12-06']])
     assert.strictEqual(w(s, B, 'bill.record', bill(d, date)).reason, 'invalid', JSON.stringify(d));
@@ -292,5 +293,21 @@ test('ARCH-09: a delayed retry of a superseded write cannot overwrite newer data
   const r1 = retry(); assert.ok(r1.ok && r1.duplicate, 'the old operation is recognised even though its event was compacted away'); assert.strictEqual(pref(s), '28');
   close(s); s = boot(dir, clock, 6);
   const r2 = retry(); assert.ok(r2.ok && r2.duplicate); assert.strictEqual(pref(s), '28', 'still recognised after a restart');
+  close(s);
+});
+
+test('AUD-05: bill records come from the controller only, in exact revision order, and a retry is idempotent', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const bill = (revision, units) => ({ meter: 1, revision, readingDate: '2026-11-28', savedAt: T, provenance: 'confirmed_pdf_ocr',
+    details: { readingDate: '2026-11-28', units, amount: 1274 } });
+  const opRev = (r) => 'bill-rev-' + r;
+  const wr = (id, b) => s.shared.write({ deviceId: id, generation: s.authority.generation, opId: opRev(b.revision) + id, type: 'bill.record', payload: b });
+  assert.strictEqual(wr(B, bill(1, 17)).reason, 'not_controller', 'a viewer, or an old client, cannot bypass the controller');
+  assert.strictEqual(wr(A, bill(2, 18)).reason, 'bill_predecessor_mismatch', 'no correction without its original');
+  assert.ok(wr(A, bill(1, 17)).ok);
+  assert.ok(wr(A, bill(1, 17)).duplicate, 'lost acknowledgement: the same record again changes nothing');
+  assert.strictEqual(wr(A, bill(3, 19)).reason, 'bill_predecessor_mismatch');
+  assert.ok(wr(A, bill(2, 18)).ok, 'a correction is the next revision');
+  assert.deepStrictEqual(s.shared.latestBillEvidence(1, '2026-11-28'), { revision: 2, units: 18 });
   close(s);
 });

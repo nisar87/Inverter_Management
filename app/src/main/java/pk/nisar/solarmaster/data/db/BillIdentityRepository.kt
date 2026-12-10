@@ -23,10 +23,15 @@ interface BillMeterIdentityDao {
     fun hasExistingHistory(slot:Int):Boolean
 }
 
-/** Atomic local account registration and confirmed bill save. Linked installations must use the
- * forthcoming authoritative shared registry; never independently allocate slots on two phones.
- * Registration does not select the active meter or create usage/reconciliation anchors. */
+/** Atomic local account registration and confirmed bill save. On a linked installation only the freshly confirmed
+ * controller records bills (AUD-05): there is one writer, so two phones never allocate slots independently, and the server
+ * accepts shared bill records from the controller only, in exact revision order. Registration does not select the active
+ * meter or create usage/reconciliation anchors: a recorded bill is history, not budget eligibility. */
 object BillIdentityRepository {
+    /** Who may record or correct a bill now: a never-joined phone, or the freshly confirmed controller of its installation. */
+    fun mayRecord():Boolean = Store.ready && !Demo.on && Store.secureOk &&
+        (!pk.nisar.solarmaster.data.DeviceLinkRepository.member || pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide())
+
     fun standalone():Boolean = Store.ready && !Demo.on && Store.secureOk &&
         !pk.nisar.solarmaster.data.DeviceLinkRepository.member &&
         Store.s("server_url","").isBlank() && Store.s("device_token_origin","").isBlank() && Store.deviceToken.isBlank()
@@ -41,7 +46,7 @@ object BillIdentityRepository {
         BillRouting.resolve(key,database.billIdentities().all().map{it.model()},occupied(database),association)
 
     fun registered():List<RegisteredBillMeter> =
-        if(!standalone()) emptyList() else runCatching{db().billIdentities().all().map{it.model()}}.getOrDefault(emptyList())
+        if(!mayRecord()) emptyList() else runCatching{db().billIdentities().all().map{it.model()}}.getOrDefault(emptyList())
 
     /** Read-only input to the combined lead-owned account review flow.
      * The caller must supply the current authoritative controller permit,
@@ -112,7 +117,8 @@ object BillIdentityRepository {
     }.getOrNull()
 
     fun preview(key:BillIdentityKey?,association:Int?=null):BillRoute {
-        if(!standalone()) return BillRoute(BillRouteStatus.SHARED_PENDING)
+        // A linked phone that is not the confirmed controller cannot record bills; the controller phone does it.
+        if(!mayRecord()) return BillRoute(BillRouteStatus.SHARED_PENDING)
         return try {
             val database=db()
             database.runInTransaction(Callable{route(database,key,association)})
@@ -121,11 +127,11 @@ object BillIdentityRepository {
 
     fun save(key:BillIdentityKey,expected:BillRoute,association:Int?,confirmedAssociation:Boolean,
              details:BillDetails,source:String?,now:Long=System.currentTimeMillis()):Long {
-        require(standalone()){"Shared meter identification is not available on this linked installation yet."}
+        require(mayRecord()){"Only the controller phone can record bills for this installation."}
         details.validate(MeterAccounting.date(now))
         val database=db()
         return database.runInTransaction(Callable {
-            require(standalone()){"Installation changed. Review the bill again."}
+            require(mayRecord()){"This phone's role changed. Review the bill again on the controller phone."}
             val actual=route(database,key,association)
             require(actual==expected){"Meter registration or history changed. Review the bill again."}
             require(actual.status in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER))
@@ -139,7 +145,7 @@ object BillIdentityRepository {
             }
             // Nested Room transaction shares this transaction. Failure rolls back both enrollment and bill.
             val id=BillRepository.save(slot,details,null,source!=null,now,source)
-            require(standalone()){"Installation changed. Review again."}
+            require(mayRecord()){"This phone's role changed. Review again on the controller phone."}
             id
         })
     }

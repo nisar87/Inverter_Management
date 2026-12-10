@@ -248,9 +248,14 @@ class RealServerTest {
         assertEquals(second.id, fresh.id)
         assertEquals(401, second.link.status().code)
         fresh.store.bills += PortableBill(1, 2, "2026-11-28", 1_790_000_001_000L, "confirmed_entry", mapOf("readingDate" to "2026-11-28", "units" to 301, "amount" to 9100))
-        val r = engine(fresh) { null }.cycle(); assertTrue(r.error, r.ok); assertEquals(1, r.pushed); assertEquals(0, r.skipped)
+        val r = engine(fresh) { null }.cycle(); assertTrue(r.error, r.ok)
+        // AUD-05: a phone that is not the controller cannot record a bill; its correction is kept for later, never dropped or forced.
+        assertEquals(0, r.pushed); assertEquals(0, r.skipped); assertEquals(1, fresh.store.pendingBills(10).size)
         assertEquals(1, r.applied)                                                                       // got the first bill back
         assertEquals(2, fresh.store.bills.size)
+        // The controller records the correction as the exact next revision.
+        master.store.bills += PortableBill(1, 2, "2026-11-28", 1_790_000_001_000L, "confirmed_entry", mapOf("readingDate" to "2026-11-28", "units" to 301, "amount" to 9100))
+        val m = engine(master) { gen }.cycle(); assertTrue(m.error, m.ok); assertEquals(1, m.pushed)
     }
 
     private class FakeBreaker(var closed: Boolean, override val enabled: Boolean = true, val onSwitch: () -> Unit = {}, val obeys: Boolean = true, val onRead: () -> Unit = {}) : GridActuator {

@@ -229,7 +229,7 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
     }
     val canRoute=route!=null && route.slot!=null && route.status in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER) &&
         (!route.existingHistory || associationChecked)
-    val maySave=old!=null || (identityKey!=null && canRoute)
+    val maySave=BillIdentityRepository.mayRecord() && (old!=null || (identityKey!=null && canRoute))
     AlertDialog(onDismissRequest={if(!busy && pendingCamera==null)closeEditor()},
         title={Text(if(old!=null)"Review bill · ${Store.meterName(old.meter)}" else "Scan either electricity bill")},text={
         Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -299,7 +299,7 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                         if(association!=null)TextButton(onClick={association=null;associationChecked=false;checked=false},enabled=!busy){Text("Clear proposed association")}
                     }
                     BillRouteStatus.FULL -> Text("Both meter accounts are registered. A different account cannot be assigned automatically.",color=C.warn,fontSize=T.cap)
-                    BillRouteStatus.SHARED_PENDING -> Text("Shared account registration must be completed through the authoritative server. Your draft is not saved yet.",color=C.warn,fontSize=T.cap)
+                    BillRouteStatus.SHARED_PENDING -> Text("Only the controller phone can record bills for this installation. Open this bill on the controller phone; nothing was saved here.",color=C.warn,fontSize=T.cap)
                     BillRouteStatus.UNAVAILABLE -> Text("Account registry unavailable. Try again.",color=C.warn,fontSize=T.cap)
                     else -> Text(if(identityKey==null)"All three identifiers must be readable or corrected." else "Checking account identity…",color=C.dim,fontSize=T.cap)
                 }

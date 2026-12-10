@@ -106,8 +106,10 @@ const TYPES = {
         ((p.kind==='selection' && p.generation===0 && p.value===0 && p.periodStart===p.selectionId) ||
           (p.kind==='observation' && p.generation>0 && p.generation<=p.atMs)))),
   },
+  // A confirmed bill is recorded by the controller only (AUD-05): one writer per installation, so an old or secondary client cannot
+  // bypass the controller's review. Revisions must follow their exact predecessor (checked in write()).
   'bill.record': {
-    col: 'bill', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
+    col: 'bill', who: () => 'controller', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
     check: (p) => only(p, ['meter', 'revision', 'readingDate', 'savedAt', 'provenance', 'details']) && nat(p.meter, 1) && nat(p.revision, 100_000) && p.revision >= 1 &&
       isDate(p.readingDate) && ms(p.savedAt) && str(p.provenance, 40) && billDetails(p.details) && p.details.readingDate === p.readingDate,
   },
@@ -315,6 +317,11 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
+    if (type === 'bill.record') {
+      // Exact predecessor: revision 1 only when no bill exists for this meter and reading date, otherwise the next revision.
+      const prev = this.latestBills.get(payload.meter + '|' + payload.readingDate);
+      if (payload.revision !== (prev ? prev.revision + 1 : 1)) return { ok: false, reason: 'bill_predecessor_mismatch' };
+    }
     let gen, ig;
     if (type === 'grid.switch' && payload.requestId) {
       const rq = this.requests.get(payload.requestId);

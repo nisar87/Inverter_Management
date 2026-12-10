@@ -32,6 +32,8 @@ object BillRepository {
     fun history(meter: Int) = db().bills().history(meter)
 
     fun save(meter: Int, details: BillDetails, expectedId: Long?, imported: Boolean, now: Long=System.currentTimeMillis(), importProvenance: String?=null): Long {
+        // New bills and corrections alike: one writer per installation (AUD-05, GAP-13).
+        require(BillIdentityRepository.mayRecord()) { "Only the controller phone can record or correct bills for this installation." }
         require(meter in 0..1)
         require(importProvenance==null || (imported && importProvenance in setOf("confirmed_text","confirmed_pdf_ocr","confirmed_image_ocr")))
         val source=importProvenance ?: if(imported) "confirmed_text" else "confirmed_entry"

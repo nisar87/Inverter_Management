@@ -99,7 +99,9 @@ test('shared bill index retains highest revision across replay and compaction',t
       meter:0,revision,readingDate:'2026-11-28',savedAt:T,provenance:'confirmed_entry',
       details:{readingDate:'2026-11-28',units,amount:500000}}});
   }
-  assert.ok(add(2,0).ok);assert.ok(add(1,100).ok);
+  assert.equal(add(2,0).reason,'bill_predecessor_mismatch','a revision must follow its exact predecessor');
+  assert.ok(add(1,100).ok);assert.ok(add(2,0).ok);
+  assert.equal(add(4,1).reason,'bill_predecessor_mismatch');assert.ok(add(2,0).duplicate,'an exact retry is idempotent');
   assert.deepEqual(s.latestBillEvidence(0,'2026-11-28'),{revision:2,units:0});
   for(const value of ['31','32'])assert.ok(s.write({type:'pref.set',deviceId:A,generation:1,
     opId:'pref-rate-'+value,payload:{key:'rate',value}}).ok);
