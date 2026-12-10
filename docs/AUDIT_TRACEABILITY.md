@@ -35,7 +35,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | Item | Summary | Step | Status | Evidence |
 |---|---|---|---|---|
 | GAP-01 / AUD-05 | Linked installations cannot record first or subsequent bills | 6 | OPEN | |
-| GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | IN PROGRESS | |
+| GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | CI VERIFIED | `c0fd1d5`, `60ce54f`; run 48437783050: JVM 632/632 (26 new: `CommandInterlocksTest`, engine open-cause tests, executor interlock tests), emulator 72/72 |
 | GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | OPEN | |
 | GAP-04 / AUD-08 | Secondary phones receive no alerts; shared product completeness | 8 | OPEN | |
 | GAP-05 / AUD-12 | Integrated screenshots discarded by CI | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: 42 product-review files pulled and uploaded (emulator-review 5.7 MB) |
@@ -43,11 +43,11 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-07 / AUD-10 | No explicit, audited budget exception | 10 | OPEN | |
 | GAP-08 / AUD-10 | Tariff catalog evidence ends 31 Dec 2026 | 11 | OPEN | |
 | GAP-09 / AUD-09 | No unified, time-consistent decision context | 9 | OPEN | |
-| GAP-10 / AUD-01 | Unenrolled or reinstalled phone with vendor credentials acts as standalone; entry points disagree on membership | 3 | OPEN | |
+| GAP-10 / AUD-01 | Unenrolled or reinstalled phone with vendor credentials acts as standalone; entry points disagree on membership | 3 (rule), 7 (custody) | IN PROGRESS | `DecisionAuthority` rule used by every decision entry point; design in `docs/OWNERSHIP_AND_ENROLLMENT.md`; host custody and standalone declaration scheduled with step 7 |
 | GAP-11 / AUD-07 | Missing usage and chart values parsed as zero | 4 | OPEN | |
 | GAP-12 / AUD-07 | 429/Retry-After, clock rollback and transfer handling in the provider budget | 4 | OPEN | |
 | GAP-13 / AUD-05 | Bill corrections bypass authority | 6 | OPEN | |
-| GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | OPEN | |
+| GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | IN PROGRESS | Room v12 operation identity; PREPARED → lease → REQUESTED; NOT_SENT vs UNCONFIRMED; review from fresh reading, never confirmed |
 | GAP-15 / AUD-12 | Backup is plaintext and limited; needs encrypted, versioned recovery | 13 | OPEN | |
 | GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | OPEN | |
 | GAP-17 | Automatic whole-subnet breaker rediscovery | 5 | OPEN | |

@@ -71,6 +71,8 @@ object SharedProjection {
             "command.begin" -> begin.putIfAbsent(e.payload.getString("commandId"), e)
             "command.finish" -> state[e.payload.getString("commandId")] = e.payload.getString("outcome")
             "command.review" -> state[e.payload.getString("commandId")] = "REVIEWED"
+            // The server lapses a command that lost its authority or never reported a result: it then needs a review.
+            "sys.lapse" -> e.payload.optString("requestId").takeIf { it in begin && state[it] == null }?.let { state[it] = e.payload.optString("state") }
         }
         return begin.values.map { e -> val p = e.payload
             SharedChange(p.getString("commandId"), p.getString("key"), p.getString("from"), p.getString("to"), e.at, e.by, state[p.getString("commandId")] ?: "SENT") }.sortedByDescending { it.atMs }

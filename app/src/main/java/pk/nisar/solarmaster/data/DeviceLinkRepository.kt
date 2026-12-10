@@ -441,12 +441,11 @@ object DeviceLinkRepository {
      * joined an installation is never standalone, whatever happened to its credential, keystore or connection. Such a phone has an
      * instruction only while the server confirms it; otherwise null, and decisions hold. A phone that never joined uses its own choice.
      */
-    fun decisionIntent(mono: Long = monoClock()): Intent? =
-        if (member) sharedIntent(mono) else runCatching { Intent.valueOf(Store.s("intent_mode", "AUTO")) }.getOrDefault(Intent.AUTO)
+    fun decisionIntent(mono: Long = monoClock()): Intent? = DecisionAuthority.intent(member, sharedIntent(mono),
+        runCatching { Intent.valueOf(Store.s("intent_mode", "AUTO")) }.getOrDefault(Intent.AUTO))
 
     /** Whether this phone may decide right now: standalone, or the freshly confirmed controller of its installation. */
-    fun mayDecide(mono: Long = monoClock()): Boolean =
-        if (!member) mayRunAutonomous(mono) else mayRunAutonomous(mono) && state.value.role(mono) == DeviceRole.CONTROLLER
+    fun mayDecide(mono: Long = monoClock()): Boolean = DecisionAuthority.mayDecide(member, mayRunAutonomous(mono), state.value.role(mono))
 
     @Volatile private var gridUnresolved: Pair<Boolean, Long>? = null
     /** Whether a grid request is past authorization or unconfirmed, as last read by the request executor; null when not read recently. */
@@ -543,6 +542,32 @@ object DeviceLinkRepository {
             r.reason == "unconfirmed_command_needs_review" -> "An earlier change to this setting was never confirmed. Check the inverter, then review it before changing it again."
             r.reason == "not_controller" -> "This phone is no longer the controller."
             else -> "The server did not allow this change."
+        }
+    }
+
+    /** Installation scope recorded with each inverter operation: "standalone", or this phone's opaque local installation scope. */
+    fun commandScope(): String = if (!member) "standalone" else identity()?.let { "linked:" + scopeOf(it) } ?: "linked:unidentified"
+
+    /**
+     * Records an owner's review of an uncertain inverter-setting change on the server, from a fresh reading. Only the current
+     * controller may do this. Returns null when recorded, or a plain refusal. [alreadyReviewedIsOk] lets a phone finish its own
+     * local record when an earlier attempt reached the server but the reply was lost.
+     */
+    fun reviewCommand(commandId: String, observed: String, alreadyReviewedIsOk: Boolean = false): String? {
+        val id = identity() ?: return "This phone belongs to an installation but has no valid credential. Ask the owner for a recovery code."
+        if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change anything."
+        sync()
+        if (!mayDecide() || identity() != id) return "This phone is not the confirmed controller right now."
+        val gen = state.value.status?.generation ?: return "The server has not confirmed this phone's authority."
+        val r = link(id).sharedEvent("command.review", JSONObject().put("commandId", commandId).put("observed", observed.take(64)),
+            opId = "review-$commandId".take(64), generation = gen)
+        return when {
+            r.ok -> null
+            r.reason == "not_reviewable" && alreadyReviewedIsOk -> null
+            r.unreachable -> "The server could not be reached, so the review was not recorded."
+            r.reason == "not_reviewable" -> "The server does not list this change as needing review."
+            r.reason == "not_controller" -> "This phone is no longer the controller."
+            else -> "The server did not accept the review."
         }
     }
 

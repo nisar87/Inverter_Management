@@ -12,10 +12,27 @@ import pk.nisar.solarmaster.data.Status
 import pk.nisar.solarmaster.data.Store
 
 enum class Source(val auto: Boolean) { MANUAL(false), AUTOMATION(true), TUNER(true), RESTORE(false) }
-enum class CmdState { REQUESTED, ACCEPTED, REJECTED, BLOCKED, CONFIRMED, UNCONFIRMED }
+enum class CmdState { PREPARED, REQUESTED, ACCEPTED, REJECTED, BLOCKED, NOT_SENT, CONFIRMED, UNCONFIRMED, REVIEWED }
+
+/** Pure outcome rules for a failed setting write (AUD-03). */
+object CommandOutcome {
+    /**
+     * True only when the failure happened before anything left the phone: the app's own refusals (rate window, safety pause,
+     * changed configuration, lost master permission) carry negative codes and are raised before the request is built.
+     * Every other failure, including a timeout or a provider error, may have reached the inverter and is uncertain.
+     */
+    fun definitelyNotSent(e: Throwable): Boolean = e is pk.nisar.solarmaster.data.ApiException && e.code < 0
+
+    /** The phase a failure moves an operation to, given the phase it was in. */
+    fun afterFailure(phase: String, e: Throwable): String = if (phase == "REQUESTED" && definitelyNotSent(e)) "NOT_SENT" else "UNCONFIRMED"
+
+    /** A review records what a fresh reading showed. It is evidence for the owner, never a confirmation. */
+    fun reviewNote(requested: String, observed: String): String =
+        "Reviewed: the inverter showed $observed (requested $requested). Not counted as confirmed."
+}
 
 data class Cmd(val id: Long, val time: Long, val source: Source, val key: String, val from: String, val to: String,
-               val dataAgeMin: Long, val state: CmdState, val note: String)
+               val dataAgeMin: Long, val state: CmdState, val note: String, val opId: String? = null)
 
 /**
  * The one door for inverter setting writes. Every write is recorded before it is sent, writes go one at a time,
@@ -72,15 +89,20 @@ object Commands {
     @Synchronized private fun journal(): pk.nisar.solarmaster.data.db.OperationDao {
         val dao = History.meterDatabase()?.operations() ?: error("Command history unavailable")
         if (!recovered) {
+            // Operations that never reached REQUESTED were not sent; release their server lease so the setting is not left waiting
+            // for a review of a write that never happened. Best effort: an unreleased lease lapses to "needs review" on the server.
+            val unsent = dao.prepared().mapNotNull { it.opId }
             dao.recover()
             recovered = true
+            if (unsent.isNotEmpty() && pk.nisar.solarmaster.data.DeviceLinkRepository.member)
+                Thread { unsent.forEach { pk.nisar.solarmaster.data.DeviceLinkRepository.finishCommand(it, "REJECTED") } }.start()
         }
         return dao
     }
 
     fun all(): List<Cmd> {
         val recent = journal().recent().map {
-            Cmd(it.id,it.time,Source.valueOf(it.source),it.setting,it.oldValue,it.requested,it.dataAge,CmdState.valueOf(it.state),it.note)
+            Cmd(it.id,it.time,Source.valueOf(it.source),it.setting,it.oldValue,it.requested,it.dataAge,CmdState.valueOf(it.state),it.note,it.opId)
         }
         val legacy = parse(Store.s("cmd_journal","")).map {
             if (it.state in setOf(CmdState.REQUESTED,CmdState.ACCEPTED))
@@ -91,6 +113,32 @@ object Commands {
 
     data class Receipt(val settings: List<Setting>, val confirmed: Boolean)
 
+    /**
+     * Evidence-based recovery of an uncertain write (AUD-03). The current controller (or a standalone phone) reads the setting
+     * fresh from the inverter and records what it shows. Nothing is sent to the inverter, nothing is retried, and the result is
+     * REVIEWED, never CONFIRMED. A linked phone also records the review on the server, which accepts it only from the current
+     * controller; this is also how a new controller clears a change left uncertain by a controller that is gone for good.
+     * [localId] is this phone's record, if it has one; [commandId] the shared operation id, if the write was linked.
+     */
+    suspend fun review(localId: Long?, commandId: String?, key: String, requested: String, generation: String): String = withContext(Dispatchers.IO) {
+        check(active.tryLock()) { "Another change is awaiting confirmation." }
+        try {
+            val dao = journal()
+            check(Store.secureOk && generation.isNotBlank() && generation == Store.loadGeneration()) { "Manual review of the current inverter is required." }
+            val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
+            check(repo.mayDecide()) { "Only the controller phone can review a change." }
+            val observed = SolarApi.settings(generation).singleOrNull { it.key == key }?.value
+                ?: error("The inverter did not report this setting. Nothing was recorded.")
+            check(generation == Store.loadGeneration()) { "The inverter configuration changed. Nothing was recorded." }
+            if (commandId != null && repo.member) repo.reviewCommand(commandId, observed, alreadyReviewedIsOk = localId != null)?.let { error(it) }
+            val note = CommandOutcome.reviewNote(requested, observed)
+            if (localId != null) check(dao.transition(localId, "UNCONFIRMED", "REVIEWED", note) == 1) { "This change was already reviewed." }
+            note
+        } finally {
+            active.unlock()
+        }
+    }
+
     /** Refuse concurrent requests. Never queue a previously authorized write behind a newer observation. */
     suspend fun execute(source: Source, key: String, from: String, to: String, generation: String): Receipt = withContext(Dispatchers.IO) {
         check(active.tryLock()) { "Another change is awaiting confirmation." }
@@ -99,6 +147,8 @@ object Commands {
             check(!source.auto && Store.secureOk && generation.isNotBlank() && generation == Store.loadGeneration()) {
                 "Manual review of the current inverter is required."
             }
+            // No new write to a setting whose earlier write is still uncertain: the owner reviews it first (Activity → Changes).
+            check(dao.unconfirmed(key) == 0) { "An earlier change to this setting was never confirmed. Review it in Activity → Changes first." }
             val observed = SolarApi.settings(generation).singleOrNull { it.key == key }
             val status = SolarApi.status(generation)
             val now = System.currentTimeMillis()
@@ -107,13 +157,23 @@ object Commands {
                 to !in observed.options -> "The requested value is unavailable."
                 else -> gate(source,status,now,key,to,observed.options,SystemProfile.current())
             }
-            // Cross-phone arbitration: with a server link, only the confirmed controller holding the command lease may write.
+            val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
             val shared = "c" + java.util.UUID.randomUUID().toString().replace("-", "").take(30)
-            val linked = pk.nisar.solarmaster.data.DeviceLinkRepository.member
-            if (block == null) pk.nisar.solarmaster.data.DeviceLinkRepository.beginCommand(shared, key, from, to)?.let { error(it) }
+            val linked = repo.member
+            // 1. The durable record comes first: identity, installation scope, authority generation, setting and expected value.
             val id = dao.reserve(InverterOperation(generation=generation,time=now,source=source.name,setting=key,
-                oldValue=from,requested=to,dataAge=status.updateAgeMin,state=if (block==null) "REQUESTED" else "BLOCKED",note=block.orEmpty()))
+                oldValue=from,requested=to,dataAge=status.updateAgeMin,state=if (block==null) "PREPARED" else "BLOCKED",note=block.orEmpty(),
+                opId=shared,scope=repo.commandScope(),authorityGen=if (linked) repo.state.value.status?.generation else null))
             check(block==null) { block.orEmpty() }
+            // 2. Cross-phone arbitration: with a server link, only the confirmed controller holding the command lease may write.
+            //    A refusal means nothing was sent. If the reply was lost the server may hold a lease; it is released best effort.
+            repo.beginCommand(shared, key, from, to)?.let { refusal ->
+                dao.transition(id,"PREPARED","NOT_SENT",refusal)
+                if (linked) repo.finishCommand(shared, "REJECTED")
+                error(refusal)
+            }
+            // 3. About to send.
+            check(dao.transition(id,"PREPARED","REQUESTED","") == 1) { "The change record moved unexpectedly. Nothing was sent." }
             var phase = "REQUESTED"
             try {
                 SolarApi.setSetting(key,to,generation)
@@ -126,8 +186,10 @@ object Commands {
                 if (linked) pk.nisar.solarmaster.data.DeviceLinkRepository.finishCommand(shared, if (confirmed) "CONFIRMED" else "UNCONFIRMED")
                 Receipt(settings,confirmed)
             } catch (e: Exception) {
-                dao.transition(id,phase,"UNCONFIRMED","Outcome uncertain. Check the inverter before any further change.")
-                if (linked) pk.nisar.solarmaster.data.DeviceLinkRepository.finishCommand(shared, "UNCONFIRMED")
+                val next = CommandOutcome.afterFailure(phase, e)
+                dao.transition(id,phase,next,if (next == "NOT_SENT") "Not sent: ${e.message.orEmpty()}".take(200)
+                    else "Outcome uncertain. Check the inverter before any further change.")
+                if (linked) repo.finishCommand(shared, if (next == "NOT_SENT") "REJECTED" else "UNCONFIRMED")
                 throw e
             }
         } finally {

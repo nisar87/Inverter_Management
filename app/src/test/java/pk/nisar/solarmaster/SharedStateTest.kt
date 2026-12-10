@@ -168,6 +168,19 @@ class SharedStateTest {
         assertEquals(mapOf("c1" to "CONFIRMED", "c2" to "SENT", "c3" to "REVIEWED"), list.associate { it.commandId to it.state })
     }
 
+    @Test fun aCommandTheServerLapsedForLostAuthorityShowsAsNeedingReviewUntilReviewed() {
+        fun ev(rev: Long, type: String, p: String) = SharedEvent(rev, type, "o$rev", "phone-a", rev * 1000, 1, JSONObject(p))
+        val lapsed = listOf(ev(1, "command.begin", """{"commandId":"c9","key":"k","from":"1","to":"2"}"""),
+            ev(2, "sys.lapse", """{"requestId":"c9","state":"UNCONFIRMED","why":"authority_changed"}"""),
+            ev(3, "sys.lapse", """{"requestId":"rq-other","state":"EXPIRED","why":"unclaimed"}"""))
+        assertEquals("UNCONFIRMED", SharedProjection.changes(lapsed).single().state)
+        val reviewed = lapsed + ev(4, "command.review", """{"commandId":"c9","observed":"2"}""")
+        assertEquals("a review is recorded as reviewed, never as confirmed", "REVIEWED", SharedProjection.changes(reviewed).single().state)
+        val finished = listOf(lapsed[0], ev(2, "command.finish", """{"commandId":"c9","outcome":"REJECTED"}"""),
+            ev(3, "sys.lapse", """{"requestId":"c9","state":"UNCONFIRMED","why":"no_result"}"""))
+        assertEquals("a recorded result is not overwritten by a later lapse", "REJECTED", SharedProjection.changes(finished).single().state)
+    }
+
     @Test fun theQrImageCarriesExactlyThePairingLinkAndParsesBack() {
         val link = PairingLink("https://solar.example.org", "A1b2C3d4E5f6G7h8I9j0K1l2")
         val qr = Qr.encode(link.toUri())

@@ -22,7 +22,7 @@ class UpgradeTest {
             }
             repeat(2) {
                 val db = Room.databaseBuilder(ctx,HistoryDatabase::class.java,name)
-                    .addMigrations(HistoryMigrations.MIGRATION_4_5,HistoryMigrations.MIGRATION_5_6,HistoryMigrations.MIGRATION_6_7,HistoryMigrations.MIGRATION_7_8,HistoryMigrations.MIGRATION_8_9,HistoryMigrations.MIGRATION_9_10,HistoryMigrations.MIGRATION_10_11).build()
+                    .addMigrations(HistoryMigrations.MIGRATION_4_5,HistoryMigrations.MIGRATION_5_6,HistoryMigrations.MIGRATION_6_7,HistoryMigrations.MIGRATION_7_8,HistoryMigrations.MIGRATION_8_9,HistoryMigrations.MIGRATION_9_10,HistoryMigrations.MIGRATION_10_11,HistoryMigrations.MIGRATION_11_12).build()
                 try {
                     assertEquals(250L,db.breaker().latest(1).single().importRaw!!)
                     assertNull(db.loads().latest("synthetic"))
@@ -48,7 +48,7 @@ class UpgradeTest {
                 old.version=10
             }
             fun open()=Room.databaseBuilder(ctx,HistoryDatabase::class.java,name)
-                .addMigrations(HistoryMigrations.MIGRATION_10_11).build()
+                .addMigrations(HistoryMigrations.MIGRATION_10_11,HistoryMigrations.MIGRATION_11_12).build()
             val details=EquipmentDetails("Synthetic battery",null,null,null,null)
             val oldAsset=EquipmentAssetRow("old","BATTERY","BATTERY",details,100,1,null,null)
             val next=EquipmentAssetRow("new","BATTERY","BATTERY",details.copy(label="Replacement"),200,1,null,null)

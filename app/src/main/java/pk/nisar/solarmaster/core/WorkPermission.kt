@@ -20,3 +20,16 @@ object MembershipDeparture {
      * blocked from standalone until a separate isolation procedure exists. */
     fun mayUseStandalone(member:Boolean)=!member
 }
+
+/**
+ * The one membership rule for every decision entry point (AUD-01). A phone that has ever joined an installation stays a member
+ * through token loss, keystore failure, lost connection, revocation, transfer or restart, and a member is never standalone.
+ */
+object DecisionAuthority {
+    /** The instruction a decision may use: a member's only source is the server's fresh confirmation; a never-joined phone uses its own. */
+    fun intent(member: Boolean, sharedConfirmed: Intent?, local: Intent): Intent? = if (member) sharedConfirmed else local
+
+    /** Whether this phone may decide now: a never-joined phone with working storage, or the freshly confirmed controller. */
+    fun mayDecide(member: Boolean, workAllowed: Boolean, role: DeviceRole): Boolean =
+        workAllowed && (!member || role == DeviceRole.CONTROLLER)
+}

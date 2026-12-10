@@ -84,4 +84,47 @@ class CommandsTest {
             assertEquals(0,st.executeUpdate(pk.nisar.solarmaster.data.db.OPERATION_RECOVERY))
         }
     }
+
+    // --- AUD-03: durable record before lease or send; definitive "not sent" versus uncertain ---
+
+    @Test fun onlyTheAppsOwnPreSendRefusalsCountAsDefinitelyNotSent() {
+        fun ex(code: Int) = pk.nisar.solarmaster.data.ApiException(code, "x")
+        for (code in listOf(-1, -2, -3, -4)) assertTrue(CommandOutcome.definitelyNotSent(ex(code)))
+        for (code in listOf(200, 401, 403, 429, 500)) assertFalse("code $code may have reached the inverter", CommandOutcome.definitelyNotSent(ex(code)))
+        assertFalse(CommandOutcome.definitelyNotSent(java.net.SocketTimeoutException()))
+        assertFalse(CommandOutcome.definitelyNotSent(java.io.IOException("reset")))
+        assertEquals("NOT_SENT", CommandOutcome.afterFailure("REQUESTED", ex(-1)))
+        assertEquals("UNCONFIRMED", CommandOutcome.afterFailure("REQUESTED", java.net.SocketTimeoutException()))
+        assertEquals("after the provider answered, nothing is definitive", "UNCONFIRMED", CommandOutcome.afterFailure("ACCEPTED", ex(-1)))
+    }
+
+    @Test fun aReviewIsEvidenceNotAConfirmation() {
+        val n = CommandOutcome.reviewNote("30", "20")
+        assertTrue(n.contains("showed 20")); assertTrue(n.contains("requested 30")); assertTrue(n.contains("Not counted as confirmed"))
+        val n2 = CommandOutcome.reviewNote("30", "30")
+        assertTrue("even a match is not promoted to confirmed", n2.contains("Not counted as confirmed"))
+    }
+
+    @Test fun recoveryMarksUnsentPreparationsNotSentAndEverythingLaterUncertain() {
+        java.sql.DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            val st = db.createStatement()
+            st.execute(pk.nisar.solarmaster.data.db.HistoryMigrations.V6_V7)
+            pk.nisar.solarmaster.data.db.HistoryMigrations.V11_V12.forEach { st.execute(it) }
+            for ((i, state) in listOf("PREPARED", "REQUESTED", "ACCEPTED", "CONFIRMED", "NOT_SENT", "BLOCKED", "REVIEWED").withIndex())
+                st.execute("INSERT INTO inverter_operation(generation,time,source,setting,oldValue,requested,dataAge,state,note,opId,scope,authorityGen) " +
+                    "VALUES('g',$i,'MANUAL','k','a','b',0,'$state','','op$i','standalone',NULL)")
+            assertEquals(3, st.executeUpdate(pk.nisar.solarmaster.data.db.OPERATION_RECOVERY))
+            val rs = st.executeQuery("SELECT opId,state,note FROM inverter_operation ORDER BY time")
+            val got = ArrayList<Triple<String, String, String>>()
+            while (rs.next()) got += Triple(rs.getString(1), rs.getString(2), rs.getString(3))
+            assertEquals(listOf("NOT_SENT", "UNCONFIRMED", "UNCONFIRMED", "CONFIRMED", "NOT_SENT", "BLOCKED", "REVIEWED"), got.map { it.second })
+            assertTrue(got[0].third.contains("Nothing was sent"))
+            assertTrue("identity survives recovery", got.map { it.first } == (0..6).map { "op$it" })
+            val pending = db.prepareStatement("SELECT COUNT(*) FROM inverter_operation WHERE setting=? AND state='UNCONFIRMED'").use {
+                it.setString(1, "k"); it.executeQuery().let { r -> r.next(); r.getInt(1) }
+            }
+            assertEquals("two uncertain writes now block a new write of this setting until reviewed", 2, pending)
+            assertEquals(0, st.executeUpdate(pk.nisar.solarmaster.data.db.OPERATION_RECOVERY))
+        }
+    }
 }

@@ -3,6 +3,7 @@ package pk.nisar.solarmaster.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -14,6 +15,7 @@ import pk.nisar.solarmaster.core.Reasons
 import pk.nisar.solarmaster.data.db.History
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,7 +71,9 @@ fun intentText(i: String) = when (i) { "KEEP_ON" -> "Keep ON"; "KEEP_OFF" -> "Ke
 fun ChangesScreen(v: Int) {
     var journal by remember { mutableStateOf<List<pk.nisar.solarmaster.core.Cmd>>(emptyList()) }
     var unavailable by remember { mutableStateOf(false) }
-    LaunchedEffect(v) {
+    var message by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(v, reload) {
         val result = withContext(Dispatchers.IO) { runCatching { Commands.all() } }
         unavailable = result.isFailure
         journal = result.getOrDefault(emptyList())
@@ -78,14 +82,17 @@ fun ChangesScreen(v: Int) {
     val shared by pk.nisar.solarmaster.data.SwitchTimeline.state.collectAsState()
     LaunchedEffect(v) { if (pk.nisar.solarmaster.data.DeviceLinkRepository.configured) withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.SwitchTimeline.refresh() } }
     Screen("Changes", null) {
+        message?.let { StatusBanner(Kind.Info, "Review", it, modifier = Modifier.padding(bottom = 12.dp)) }
         if (shared.changes.isNotEmpty()) {
             Text("From all phones", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(bottom = 6.dp))
             shared.changes.take(40).forEach { c ->
                 GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                     Row { Text(c.key.replace('_', ' '), color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); Text(stamp.format(Date(c.atMs)), color = C.dim, fontSize = T.cap) }
                     Text("${c.from} to ${c.to}", color = C.text, fontSize = T.body)
-                    Text(when (c.state) { "CONFIRMED" -> "Confirmed by the inverter"; "REJECTED" -> "The inverter refused it"; "REVIEWED" -> "Checked by the owner afterwards"; "UNCONFIRMED" -> "Sent, but not confirmed. Check the inverter."; else -> "Sent, no result recorded yet" },
+                    Text(when (c.state) { "CONFIRMED" -> "Confirmed by the inverter"; "REJECTED" -> "Not sent, or refused by the inverter"; "REVIEWED" -> "Checked by the owner afterwards"; "UNCONFIRMED" -> "Sent, but not confirmed. Check the inverter."; else -> "Sent, no result recorded yet" },
                         color = if (c.state == "CONFIRMED") C.batt else C.warn, fontSize = T.cap)
+                    if (c.state == "UNCONFIRMED" && journal.none { it.opId == c.commandId })
+                        ReviewButton(c.commandId, null, c.commandId, c.key, c.to) { message = it }
                 }
             }
         }
@@ -101,17 +108,39 @@ fun ChangesScreen(v: Int) {
                 val (txt, col) = when (c.state) {
                     CmdState.CONFIRMED -> "Confirmed by the inverter" to C.batt
                     CmdState.ACCEPTED -> "Sent, not checked yet" to C.warn
-                    CmdState.UNCONFIRMED -> "Sent, but the inverter did not show it" to C.warn
+                    CmdState.UNCONFIRMED -> "Sent, but the inverter did not show it. Review it before changing this setting again." to C.warn
                     CmdState.REJECTED -> "Rejected" to C.danger
                     CmdState.BLOCKED -> "Not sent" to C.danger
+                    CmdState.NOT_SENT -> "Not sent" to C.dim
+                    CmdState.PREPARED -> "Being prepared" to C.warn
                     CmdState.REQUESTED -> "Sending" to C.warn
+                    CmdState.REVIEWED -> "Reviewed by the owner (not counted as confirmed)" to C.dim
                 }
-                Text(txt + " · " + c.source.name.lowercase() + (if (c.note.isNotBlank() && c.state in listOf(CmdState.BLOCKED, CmdState.REJECTED)) " · ${c.note}" else ""), color = col, fontSize = T.cap)
+                Text(txt + " · " + c.source.name.lowercase() + (if (c.note.isNotBlank() && c.state in listOf(CmdState.BLOCKED, CmdState.REJECTED, CmdState.NOT_SENT, CmdState.REVIEWED)) " · ${c.note}" else ""), color = col, fontSize = T.cap)
+                if (c.state == CmdState.UNCONFIRMED) ReviewButton("local-${c.id}", c.id, c.opId, c.key, c.to) { message = it; reload++ }
             }
         }
     }
 }
 
+
+/**
+ * Reads the setting fresh from the inverter and records what it shows. It sends nothing to the inverter and never marks the change
+ * as confirmed. Only the controller phone (or a standalone phone) can do it.
+ */
+@Composable
+private fun ReviewButton(tag: String, localId: Long?, commandId: String?, key: String, requested: String, done: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(tag) { mutableStateOf(false) }
+    TextButton(enabled = !busy && !pk.nisar.solarmaster.ui.Demo.on, onClick = {
+        busy = true
+        scope.launch {
+            val result = runCatching { Commands.review(localId, commandId, key, requested, pk.nisar.solarmaster.data.Store.loadGeneration()) }
+            done(result.getOrElse { it.message ?: "The review could not be recorded." })
+            busy = false
+        }
+    }) { Text("Check the inverter now and record what it shows") }
+}
 
 /** What the breaker actually did, the same on every phone. Simulated decisions are on the Decisions tab and never mixed in here. */
 @Composable

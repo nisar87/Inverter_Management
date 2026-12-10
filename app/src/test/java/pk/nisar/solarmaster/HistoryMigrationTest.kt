@@ -118,4 +118,19 @@ class HistoryMigrationTest {
             assertEquals(1, st.executeUpdate(ins)); assertEquals(0, st.executeUpdate(ins))
         }
     }
+
+    @Test fun operationIdentityMigrationKeepsEveryEarlierOperation() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            val st = c.createStatement()
+            st.execute(HistoryMigrations.V6_V7)
+            st.execute("INSERT INTO inverter_operation(generation,time,source,setting,oldValue,requested,dataAge,state,note) VALUES('g',1,'MANUAL','k','a','b',0,'CONFIRMED','')")
+            HistoryMigrations.V11_V12.forEach { st.execute(it) }
+            val rs = st.executeQuery("SELECT setting,state,opId,scope,authorityGen FROM inverter_operation")
+            assertTrue(rs.next()); assertEquals("k", rs.getString(1)); assertEquals("CONFIRMED", rs.getString(2))
+            assertNull("an earlier operation has no invented identity", rs.getString(3)); assertNull(rs.getString(4)); rs.getLong(5); assertTrue(rs.wasNull())
+            val cols = mutableListOf<String>(); val info = st.executeQuery("PRAGMA table_info(inverter_operation)")
+            while (info.next()) cols += info.getString("name")
+            assertTrue(cols.containsAll(listOf("opId", "scope", "authorityGen")))
+        }
+    }
 }
