@@ -186,7 +186,8 @@ object ResumableUpload {
             } catch (e: DriveRateLimited) {
                 if (++attempts > 5) throw e; sleep(e.retryAfterMs.coerceIn(1_000, 60_000))
             } catch (e: DriveTransient) {
-                if (++attempts > 5) throw e; sleep((1_000L shl attempts).coerceAtMost(60_000))
+                // Exponential backoff with up to a second of random jitter, capped (Google's published retry guidance).
+                if (++attempts > 5) throw e; sleep(((1_000L shl attempts) + (Math.random() * 1000).toLong()).coerceAtMost(64_000))
                 // Ask the service where the session stands rather than guessing.
                 p.session?.let { s -> when (val st = svc.status(s, p.total)) { is UploadStatus.Partial -> p = p.copy(offset = st.nextOffset)
                     is UploadStatus.Done -> { save(null); return present() ?: throw DriveTransient("Uploaded file not listed") }

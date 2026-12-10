@@ -160,7 +160,7 @@ object BatteryLifetimeRepository {
             val q = "SELECT SUM(c) / 60.0, SUM(d) / 60.0, COUNT(DISTINCT dd), COUNT(DISTINCT CASE WHEN v >= ? THEN dd END), SUM(CASE WHEN v >= ? THEN 1 ELSE 0 END), " +
                 "SUM(CASE WHEN v <= ? THEN 1 ELSE 0 END) FROM (SELECT minute, (minute + ?) / 1440 AS dd, MAX(chargeA) AS c, MAX(dischargeA) AS d, MAX(battV) AS v " +
                 "FROM telemetry WHERE sourceKey IN (${keys.joinToString { "?" }}) AND minute >= ? AND minute < ? GROUP BY minute)"
-            db.openHelper.readableDatabase.query(q, arrayOf<Any?>(absorb, high, knee, offset) + keys.toTypedArray() + arrayOf<Any?>(from, to)).use { c ->
+            db.openHelper.readableDatabase.query(q, (listOf<Any?>(absorb, high, knee, offset) + keys + listOf<Any?>(from, to)).toTypedArray()).use { c ->
                 if (c.moveToFirst()) { chargeAh = c.getDouble(0); dischargeAh = c.getDouble(1); days = c.getInt(2); fullDays = c.getInt(3); highMin = c.getLong(4); lowMin = c.getLong(5) }
             }
         }

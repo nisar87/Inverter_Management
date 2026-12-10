@@ -14,7 +14,7 @@ class App : Application() {
         pk.nisar.solarmaster.data.ArchiveRepository.cacheDir = { java.io.File(cacheDir, "archive").apply { mkdirs() } }
         // LAI-08: the Drive service exists only once the owner has authorised it; a missing token pauses backups, nothing else.
         val app = this
-        pk.nisar.solarmaster.data.ArchiveRepository.service = { if (Store.b("archive_drive_authorised", false)) pk.nisar.solarmaster.data.GoogleDriveRest({ pk.nisar.solarmaster.data.GoogleAuth.tokenOrNull(app) }) else null }
+        pk.nisar.solarmaster.data.ArchiveRepository.service = { if (Store.b("archive_drive_authorised", false)) pk.nisar.solarmaster.data.GoogleDriveRest({ pk.nisar.solarmaster.data.GoogleAuth.tokenOrNull(app) }, invalidate = { t -> pk.nisar.solarmaster.data.GoogleAuth.clearToken(app, t) }) else null }
         runCatching { pk.nisar.solarmaster.data.ArchiveRepository.refreshStatus() }
         Notifier.channels(this)
         Engine.schedule(this)

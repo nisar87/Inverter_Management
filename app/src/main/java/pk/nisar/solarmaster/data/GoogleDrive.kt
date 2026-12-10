@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit
  */
 object GoogleAuth {
     const val DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
+    /** Removes a rejected token from Google Play services' cache (off the main thread). */
+    fun clearToken(ctx: Context, token: String) { runCatching { com.google.android.gms.auth.GoogleAuthUtil.clearToken(ctx, token) } }
     fun request(): AuthorizationRequest = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(DRIVE_FILE))).build()
 
     /** A current access token if the owner has already authorised; null when the owner must authorise (or authorise again). */
@@ -43,15 +45,19 @@ object GoogleAuth {
  * download. Errors are classified for the archive: 401 after one fresh token = access withdrawn; 403 rate limits and 429 = slow
  * down; 404 on a session = expired; 5xx and I/O = transient.
  */
-class GoogleDriveRest(private val token: () -> String?, private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build()) : DriveService {
+class GoogleDriveRest(private val token: () -> String?, private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build(),
+                      /** Drops a rejected access token from Google Play services' cache, so the next request gets a fresh one. */
+                      private val invalidate: (String) -> Unit = {}) : DriveService {
     private val api = "https://www.googleapis.com/drive/v3/files"
     private val upload = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
     private val json = "application/json; charset=UTF-8".toMediaType()
 
-    private fun call(b: Request.Builder): okhttp3.Response {
+    private fun call(b: Request.Builder, retried: Boolean = false): okhttp3.Response {
         val t = token() ?: throw DriveAuthRevoked()
         val r = try { http.newCall(b.header("Authorization", "Bearer $t").build()).execute() } catch (e: java.io.IOException) { throw DriveTransient("connection: ${e.javaClass.simpleName}") }
         when {
+            // An access token lives about an hour: the first 401 clears it and asks once more; a second 401 means access was withdrawn.
+            r.code == 401 && !retried -> { r.close(); runCatching { invalidate(t) }; return call(b, true) }
             r.code == 401 -> { r.close(); throw DriveAuthRevoked() }
             r.code == 429 || (r.code == 403 && r.peekBody(4096).string().contains("ateLimit")) -> {
                 val after = r.header("Retry-After")?.toLongOrNull()?.times(1000) ?: 5_000L; r.close(); throw DriveRateLimited(after) }
@@ -97,7 +103,8 @@ class GoogleDriveRest(private val token: () -> String?, private val http: OkHttp
     private fun interpret(r: okhttp3.Response): UploadStatus = when (r.code) {
         200, 201 -> UploadStatus.Done(JSONObject(r.body!!.string()).getString("id"))
         308 -> UploadStatus.Partial(r.header("Range")?.substringAfter("-")?.toLongOrNull()?.plus(1) ?: 0L)
-        404, 410 -> UploadStatus.Expired
+        // Google's guidance: 404 means the session expired, and any other 4xx during a resumable upload means start a new session.
+        in 400..499 -> UploadStatus.Expired
         else -> throw DriveTransient("upload ${r.code}")
     }
 
