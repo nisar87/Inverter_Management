@@ -78,7 +78,7 @@ class RoomSyncIntegrationTest {
     @Test fun realRoomTablesRoundTripThroughTheRealServerToASecondPhoneAndBackWithoutDuplicates() {
         val (master, second, gen) = masterAndSecond()
         seedMaster()
-        val roomA = RoomSyncStore("emu-master-0001", "scopeA") { true /* bills seeded as confirmed by this controller */ }
+        val roomA = RoomSyncStore("emu-master-0001", "scopeA") { _, _ -> true /* bills seeded as confirmed by this controller */ }
         val rep = SharedSyncEngine(master.link, roomA, master.id, { gen }, { true }).cycle()
         assertTrue(rep.error, rep.ok); assertEquals(3, rep.pushed)
         val mem = MemStore()

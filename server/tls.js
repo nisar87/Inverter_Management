@@ -44,9 +44,11 @@ function newKey(file, opensslBin) {
   fs.chmodSync(file + '.gen', 0o600);
   fs.renameSync(file + '.gen', file);
 }
-function newCert(keyFile, certFile, names, opensslBin, days = VALID_DAYS) {
+// FINAL-04: the certificate names its installation, so every TLS connection itself proves which installation answers.
+const subjectFor = (installation) => `/CN=Solar Master host/OU=installation-${installation}`;
+function newCert(keyFile, certFile, names, opensslBin, installation, days = VALID_DAYS) {
   const out = certFile + '.gen';
-  openssl(['req', '-x509', '-new', '-key', keyFile, '-sha256', '-days', String(days), '-subj', '/CN=Solar Master host',
+  openssl(['req', '-x509', '-new', '-key', keyFile, '-sha256', '-days', String(days), '-subj', subjectFor(installation),
     '-addext', 'subjectAltName=' + san(names), '-addext', 'basicConstraints=critical,CA:FALSE',
     '-addext', 'keyUsage=critical,digitalSignature', '-addext', 'extendedKeyUsage=serverAuth', '-out', out], opensslBin);
   fs.renameSync(out, certFile);
@@ -79,9 +81,10 @@ class TlsIdentity {
       const names = (c.subjectAltName || '').split(', ');
       return pinOfCert(fs.readFileSync(this.certFile)) === pinOfKey(fs.readFileSync(this.keyFile)) &&
         this.names.every((n) => names.includes((isIp(n) ? 'IP Address:' : 'DNS:') + n)) &&
+        c.subject.includes('OU=installation-' + this.installation) &&
         Date.parse(c.validTo) - this.now() > RENEW_BEFORE_DAYS * DAY && Date.parse(c.validFrom) <= this.now() + DAY;
     };
-    if (!ok()) newCert(this.keyFile, this.certFile, this.names, this.opensslBin);
+    if (!ok()) newCert(this.keyFile, this.certFile, this.names, this.opensslBin, this.installation);
     this.cert = fs.readFileSync(this.certFile); this.key = fs.readFileSync(this.keyFile);
     this.pin = pinOfCert(this.cert);
     return this.pin;

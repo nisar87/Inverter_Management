@@ -115,10 +115,14 @@ const TYPES = {
       /^[A-Z_]{2,32}$/.test(p.type) && DATE.test(p.date) && typeof p.note === 'string' && p.note.length <= 300 &&
       (p.cost === null || nat(p.cost, 10_000_000_000)) && (p.relatedIssueId === null || (typeof p.relatedIssueId === 'string' && p.relatedIssueId.length <= 64)) && ms(p.recordedAt) },
 
+  // FINAL-02: the owner acknowledged an alert on one phone; every phone stops showing it. One fact per alert.
+  'alert.ack': { col: 'alert', natural: (p) => p.alertId, check: (p) => only(p, ['alertId']) && ID.test(p.alertId) },
+
   // The owner's explicit, audited budget exception (GAP-07, AUD-10): one meter, a short time, a ceiling no higher than 200 kWh.
   // Any of the owner's phones may open or close it; it changes only the budget check of the owner's own manual ON.
   'budget.exception': { col: 'budget', natural: (p) => p.exceptionId,
-    check: (p) => only(p, ['exceptionId', 'meter', 'upToHundredths', 'reason', 'openedAtMs', 'expiresAtMs']) && /^[A-Za-z0-9_-]{8,64}$/.test(p.exceptionId) &&
+    check: (p) => only(p, ['exceptionId', 'meter', 'upToHundredths', 'reason', 'openedAtMs', 'expiresAtMs', 'accountEpoch', 'periodStart']) && /^[A-Za-z0-9_-]{8,64}$/.test(p.exceptionId) &&
+      (p.accountEpoch === undefined || /^[a-f0-9]{32}$/.test(p.accountEpoch)) && (p.periodStart === undefined || DATE.test(p.periodStart)) &&
       (p.meter === 0 || p.meter === 1) && Number.isSafeInteger(p.upToHundredths) && p.upToHundredths > 17_000 && p.upToHundredths <= 20_000 &&
       str(p.reason, 200) && ms(p.openedAtMs) && ms(p.expiresAtMs) && p.expiresAtMs > p.openedAtMs && p.expiresAtMs - p.openedAtMs <= 48 * 3_600_000 },
   'budget.exception.close': { col: 'budget', natural: (p) => p.exceptionId,
@@ -160,8 +164,11 @@ const TYPES = {
   // A confirmed bill is recorded by the controller only (AUD-05): one writer per installation, so an old or secondary client cannot
   // bypass the controller's review. Revisions must follow their exact predecessor (checked in write()).
   'bill.record': {
-    col: 'bill', who: () => 'controller', natural: (p) => `${p.meter}|${p.readingDate}|${p.revision}`,
-    check: (p) => only(p, ['meter', 'revision', 'readingDate', 'savedAt', 'provenance', 'details']) && nat(p.meter, 1) && nat(p.revision, 100_000) && p.revision >= 1 &&
+    // FINAL-05: a bill belongs to the account bound to its meter when it was confirmed (`accountEpoch`); bills of a retired account
+    // keep their own history and predecessor chain. `accountEpoch` is absent only while the meter has no bound account.
+    col: 'bill', who: () => 'controller', natural: (p) => `${p.meter}|${p.accountEpoch || '-'}|${p.readingDate}|${p.revision}`,
+    check: (p) => only(p, ['meter', 'revision', 'readingDate', 'savedAt', 'provenance', 'details', 'accountEpoch']) && nat(p.meter, 1) && nat(p.revision, 100_000) && p.revision >= 1 &&
+      (p.accountEpoch === undefined || /^[a-f0-9]{32}$/.test(p.accountEpoch)) &&
       isDate(p.readingDate) && ms(p.savedAt) && str(p.provenance, 40) && billDetails(p.details) && p.details.readingDate === p.readingDate,
   },
   'maint.row': {
@@ -209,8 +216,8 @@ class SharedLog {
    *          generation?: () => number, compactAt?: number}} o
    * `generation` returns the authority's current controller generation; authorizations bound to an older one are void.
    */
-  constructor({ file = null, now = Date.now, mono, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT }) {
-    Object.assign(this, { file, now, isController, generation, intentGen, compactAt });
+  constructor({ file = null, now = Date.now, mono, isController, generation = () => 0, intentGen = () => 0, compactAt = COMPACT_AT, accountOf = () => null }) {
+    Object.assign(this, { file, now, isController, generation, intentGen, compactAt, accountOf });
     this.mono = mono || (now === Date.now ? monoNow : now);
     // Never reconstructed from the journal: a reboot cannot authorize an old write.
     // Grid requests are exclusive; at most one live dispatch permission is needed.
@@ -272,7 +279,7 @@ class SharedLog {
     const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
     if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation, selectionId:p.selectionId });
     if(e.type==='bill.record'){
-      const key=p.meter+'|'+p.readingDate,old=this.latestBills.get(key);
+      const key=p.meter+'|'+(p.accountEpoch||'-')+'|'+p.readingDate,old=this.latestBills.get(key);
       if(!old||p.revision>old.revision)this.latestBills.set(key,{revision:p.revision,units:p.details.units});
     }
     // stateAt keeps compaction from dropping a command's evidence (including its review) before the retention period.
@@ -393,9 +400,18 @@ class SharedLog {
       if (payload.reason === 'initial' && cur) return { ok: false, reason: 'equipment_exists', epochId: cur.epochId };
       if (payload.reason === 'replacement' && !cur) return { ok: false, reason: 'equipment_unknown' };
     }
+    if (type === 'budget.exception') {
+      // FINAL-06: an exception is for the account bound to that meter now; never for a retired or unrelated account.
+      const bound = this.accountOf(payload.meter);
+      if ((payload.accountEpoch || null) !== (bound || null)) return { ok: false, reason: bound ? 'account_changed' : 'account_unbound' };
+    }
     if (type === 'bill.record') {
-      // Exact predecessor: revision 1 only when no bill exists for this meter and reading date, otherwise the next revision.
-      const prev = this.latestBills.get(payload.meter + '|' + payload.readingDate);
+      // FINAL-05: once the meter has a bound account, the bill must name exactly that account; an older client that sends none, or a
+      // bill confirmed for another (retired or unrelated) account, is refused.
+      const bound = this.accountOf(payload.meter);
+      if ((payload.accountEpoch || null) !== (bound || null)) return { ok: false, reason: bound ? 'account_changed' : 'account_unbound' };
+      // Exact predecessor within that account: revision 1 only when no bill exists for this meter, account and reading date.
+      const prev = this.latestBills.get(payload.meter + '|' + (payload.accountEpoch || '-') + '|' + payload.readingDate);
       if (payload.revision !== (prev ? prev.revision + 1 : 1)) return { ok: false, reason: 'bill_predecessor_mismatch' };
     }
     let gen, ig;
@@ -534,9 +550,9 @@ class SharedLog {
   }
 
   /** Current confirmed revision of an actual bill, not an account attestation. */
-  latestBillEvidence(meter,date){
+  latestBillEvidence(meter,date,accountEpoch){
     if(this._guard())return null;
-    const b=this.latestBills.get(meter+'|'+date);
+    const b=this.latestBills.get(meter+'|'+(accountEpoch||'-')+'|'+date);
     return b?{...b}:null;
   }
 

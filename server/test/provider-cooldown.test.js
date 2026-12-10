@@ -142,3 +142,36 @@ test('GAP-18: the equipment book is written by the controller, replicated, and a
   assert.strictEqual(w2(A, 'equipment.record', { ...rec, note: 'changed' }).reason, 'fact_conflict');
   close(s);
 });
+
+test('FINAL-05: a bill names the account bound to its meter; old clients and other accounts are refused; retired history stays apart', () => {
+  const s = installation();
+  let bound = null;
+  s.shared.accountOf = () => bound;
+  const bill = (revision, accountEpoch, units = 400) => ({ meter: 0, revision, readingDate: '2026-11-28', savedAt: T, provenance: 'confirmed_entry',
+    details: { readingDate: '2026-11-28', units, amount: 100000 }, ...(accountEpoch ? { accountEpoch } : {}) });
+  const w2 = (p) => s.shared.write({ deviceId: A, generation: s.authority.generation, opId: op(), type: 'bill.record', payload: p });
+  assert.ok(w2(bill(1)).ok, 'before any account is bound');
+  const acc1 = 'a'.repeat(32), acc2 = 'b'.repeat(32);
+  bound = acc1;
+  assert.strictEqual(w2(bill(2)).reason, 'account_changed', 'an old client that names no account is refused once one is bound');
+  assert.strictEqual(w2(bill(1, acc2)).reason, 'account_changed', 'a bill for another account is refused');
+  assert.ok(w2(bill(1, acc1)).ok, 'the bound account starts its own predecessor chain');
+  assert.strictEqual(w2(bill(3, acc1)).reason, 'bill_predecessor_mismatch');
+  assert.ok(w2(bill(2, acc1, 410)).ok);
+  bound = acc2;                                                         // explicit replacement
+  assert.ok(w2(bill(1, acc2, 50)).ok, 'the new account does not continue the retired account\'s chain');
+  assert.deepStrictEqual(s.shared.latestBillEvidence(0, '2026-11-28', acc1), { revision: 2, units: 410 }, 'the retired account keeps its history');
+  assert.deepStrictEqual(s.shared.latestBillEvidence(0, '2026-11-28', acc2), { revision: 1, units: 50 });
+  close(s);
+});
+
+test('FINAL-06: a budget exception names the account bound to its meter', () => {
+  const s = installation();
+  const acc = 'c'.repeat(32); s.shared.accountOf = () => acc;
+  const e = { exceptionId: 'bx-00000009', meter: 0, upToHundredths: 19_000, reason: 'r', openedAtMs: T, expiresAtMs: T + 3_600_000, periodStart: '2026-11-28' };
+  const w2 = (p) => s.shared.write({ deviceId: B, generation: s.authority.generation, opId: op(), type: 'budget.exception', payload: p });
+  assert.strictEqual(w2(e).reason, 'account_changed');
+  assert.strictEqual(w2({ ...e, accountEpoch: 'd'.repeat(32) }).reason, 'account_changed');
+  assert.ok(w2({ ...e, accountEpoch: acc }).ok);
+  close(s);
+});

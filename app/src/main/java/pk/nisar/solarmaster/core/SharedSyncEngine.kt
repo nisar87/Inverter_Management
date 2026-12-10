@@ -5,7 +5,9 @@ import org.json.JSONObject
 
 /** Portable forms of the phone's own rows: no local database ids, and the meter selection a reading belongs to is named by its time. */
 data class PortableMeterRow(val meter: Int, val kind: String, val atMs: Long, val value: Long, val generation: Long, val periodStart: String, val uncertainty: Long, val source: String, val selectionId:String?=null)
-data class PortableBill(val meter: Int, val revision: Int, val readingDate: String, val savedAt: Long, val provenance: String, val details: Map<String, Any?>)
+data class PortableBill(val meter: Int, val revision: Int, val readingDate: String, val savedAt: Long, val provenance: String, val details: Map<String, Any?>,
+                        /** FINAL-05: the billing account the bill was confirmed for; null while the meter had no bound account. */
+                        val accountEpoch: String? = null)
 data class PortableMaint(val task: String, val atMs: Long, val kind: String, val dueDate: String, val intervalDays: Int, val lastChecked: String, val outcome: String, val reason: String, val note: String, val profile: String)
 
 data class PortableDay(val date: String, val pv: Double, val pvBatt: Double, val gridBatt: Double, val battLoad: Double, val gridLoad: Double, val outLoad: Double, val peakPv: Double, val peakLoad: Double,
@@ -58,6 +60,7 @@ interface SyncStore {
     fun applyBudget(type: String, payload: JSONObject) {}
     /** GAP-04: an alert the master raised or cleared. */
     fun applyAlert(payload: JSONObject) {}
+    fun applyAlertAck(alertId: String) {}
     /** CP1-04: the owner's shared history confirmation. */
     fun applyConfirmation(kind: String, equipment: String, range: DayBinding.Range) {}
 }
@@ -91,6 +94,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
         fun meterPayload(r: PortableMeterRow): JSONObject = JSONObject().put("meter", r.meter).put("kind", r.kind).put("atMs", r.atMs).put("value", r.value)
             .put("generation", r.generation).put("uncertainty", r.uncertainty).put("source", r.source).apply { if (r.periodStart.isNotEmpty()) put("periodStart", r.periodStart); r.selectionId?.let{put("selectionId",it)} }
         fun billPayload(b: PortableBill): JSONObject = JSONObject().put("meter", b.meter).put("revision", b.revision).put("readingDate", b.readingDate).put("savedAt", b.savedAt)
+            .also { j -> b.accountEpoch?.let { j.put("accountEpoch", it) } }
             .put("provenance", b.provenance).put("details", JSONObject().apply { b.details.forEach { (k, v) -> put(k, v ?: JSONObject.NULL) } })
         fun maintPayload(m: PortableMaint): JSONObject = JSONObject().put("task", m.task).put("atMs", m.atMs).put("kind", m.kind).put("dueDate", m.dueDate).put("intervalDays", m.intervalDays)
             .put("lastChecked", m.lastChecked).put("outcome", m.outcome).put("reason", m.reason).put("note", m.note).put("profile", m.profile)
@@ -98,7 +102,8 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
         fun parseBill(p: JSONObject): PortableBill {
             val d = p.getJSONObject("details"); val m = HashMap<String, Any?>()
             d.keys().forEach { k -> m[k] = if (d.isNull(k)) null else d.get(k) }
-            return PortableBill(p.getInt("meter"), p.getInt("revision"), p.getString("readingDate"), p.getLong("savedAt"), p.getString("provenance"), m)
+            return PortableBill(p.getInt("meter"), p.getInt("revision"), p.getString("readingDate"), p.getLong("savedAt"), p.getString("provenance"), m,
+                p.optString("accountEpoch", "").ifEmpty { null })
         }
         fun parseMaint(p: JSONObject) = PortableMaint(p.getString("task"), p.getLong("atMs"), p.getString("kind"), p.getString("dueDate"), p.getInt("intervalDays"), p.getString("lastChecked"), p.getString("outcome"), p.getString("reason"), p.getString("note"), p.getString("profile"))
     }
@@ -206,6 +211,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                         "maint.row" -> store.applyMaint(parseMaint(e.payload))
                         "day.row" -> { val q = e.payload; store.applyDay(PortableDay(q.getString("date"), q.getDouble("pv"), q.getDouble("pvBatt"), q.getDouble("gridBatt"), q.getDouble("battLoad"), q.getDouble("gridLoad"), q.getDouble("outLoad"), q.getDouble("peakPv"), q.getDouble("peakLoad"), q.optString("equipment", "").ifEmpty { null })) }
                         "alert.event" -> { store.applyAlert(e.payload); Applied.EXISTS }
+                        "alert.ack" -> { store.applyAlertAck(e.payload.optString("alertId")); Applied.EXISTS }
                         "equipment.asset", "equipment.record" -> { store.applyEquipmentBook(e.type, e.payload); Applied.EXISTS }
                         "budget.exception", "budget.exception.close" -> { store.applyBudget(e.type, e.payload); Applied.EXISTS }
                         "history.confirm" -> { val q = e.payload

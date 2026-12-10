@@ -25,6 +25,7 @@ test('the host identity is an OpenSSL P-256 certificate for exactly the configur
   assert.match(id.pin, /^sha256\/[A-Za-z0-9+/]{43}=$/);
   assert.strictEqual(fingerprint(id.pin).replace(/-/g, '').length, 64, 'the owner compares the complete fingerprint');
   assert.match(id.installation, /^[a-f0-9]{32}$/);
+  assert.ok(c.subject.includes('OU=installation-' + id.installation), 'the certificate names its installation');
   assert.strictEqual((fs.statSync(id.keyFile).mode & 0o077), 0, 'the private key is owner-only');
   assert.throws(() => new TlsIdentity({ dir: tmp(), names: ['bad name!'] }));
   assert.throws(() => new TlsIdentity({ dir: tmp(), names: [] }));

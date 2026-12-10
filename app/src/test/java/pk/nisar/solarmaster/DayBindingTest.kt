@@ -55,4 +55,11 @@ class DayBindingTest {
         assertEquals("1 conflicts and is left out; 2 agrees; 3 keeps the live reading", listOf(2L to "c", 3L to "e"), kept.map { it.t to it.v })
         assertEquals("without a way to compare, every tie is left out", listOf(3L), HistoryIdentity.dedupe(rows, { it.t }, { it.o }).map { it.t })
     }
+
+    @Test fun changedValuesWithAnUnknownIdentityNeverKeepAnOlderTag() {
+        assertNull("restored or unverified values replace a tagged day", DayBinding.nextTag(false, eq1, null))
+        assertEquals("an identical re-read keeps its tag", eq1, DayBinding.nextTag(true, eq1, null))
+        assertEquals(eq2, DayBinding.nextTag(false, eq1, eq2)); assertEquals(eq2, DayBinding.nextTag(true, eq1, eq2))
+        assertNull(DayBinding.nextTag(true, null, null))
+    }
 }

@@ -53,7 +53,8 @@ fun DataScreen(onBack: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val text = withContext(Dispatchers.IO) { try { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().take(32 * 1024 * 1024).toByteArray().toString(Charsets.UTF_8) } } catch (e: Exception) { null } }
+            // FINAL-03: the size limit is enforced while streaming; a larger file is refused without being read whole.
+            val text = withContext(Dispatchers.IO) { try { ctx.contentResolver.openInputStream(uri)?.use { pk.nisar.solarmaster.core.BoundedRead.text(it, 64L * 1024 * 1024) } } catch (e: Exception) { null } }
             // GAP-15: an encrypted recovery package asks for its passphrase; an older plain backup is still accepted.
             if (text != null && pk.nisar.solarmaster.core.RecoveryPackage.isPackage(text)) { pendingRestore = text; return@launch }
             val d = text?.let { Backup.decode(it) }
@@ -72,12 +73,9 @@ fun DataScreen(onBack: () -> Unit) {
         scope.launch {
             imp = withContext(Dispatchers.IO) {
                 try {
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
-                        val limit = pk.nisar.solarmaster.core.ImportPlan.MAX_BYTES
-                        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024); var total = 0L
-                        while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > limit) return@withContext ImportResult(null, null, "The file is larger than ${limit / (1024 * 1024)} MB; import it in parts."); out.write(buf, 0, n) }
-                        out.toByteArray()
-                    } ?: return@withContext ImportResult(null, null, "The file could not be opened.")
+                    val limit = pk.nisar.solarmaster.core.ImportPlan.MAX_BYTES
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { pk.nisar.solarmaster.core.BoundedRead.bytes(it, limit) }
+                        ?: return@withContext ImportResult(null, null, "The file could not be opened, or it is larger than ${limit / (1024 * 1024)} MB; import it in parts.")
                     val texts = if (bytes.size > 3 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) TelemetryImport.readZip(bytes.inputStream())
                         else listOf(String(bytes, Charsets.UTF_8))
                     val (samples, report) = TelemetryImport.parse(texts)

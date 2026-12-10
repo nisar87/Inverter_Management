@@ -84,9 +84,16 @@ class ActionReceiver : BroadcastReceiver() {
     companion object {
         const val METER_CHANGED = "pk.nisar.solarmaster.METER_CHANGED"
         const val SNOOZE = "pk.nisar.solarmaster.SNOOZE"
+        const val ACK = "pk.nisar.solarmaster.ACK"
     }
     override fun onReceive(ctx: Context, intent: Intent) {
         Store.init(ctx)
+        if (intent.action == ACK) {
+            val id = intent.getStringExtra("alertId") ?: return
+            val pending = goAsync()
+            Thread { try { pk.nisar.solarmaster.data.SharedAlerts.acknowledge(id) } finally { pending.finish() } }.start()
+            return
+        }
         if (intent.action == SNOOZE) {
             val rule = intent.getStringExtra("rule") ?: return
             Snooze.start(rule, 60)

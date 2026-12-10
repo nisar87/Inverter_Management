@@ -200,6 +200,11 @@ object HistoryMigrations {
     )
     /** The equipment identity each inverter operation was aimed at (CP1-02). Earlier operations keep NULL: unknown, never guessed. */
     val V13_V14 = listOf("ALTER TABLE inverter_operation ADD COLUMN equipmentId TEXT")
+    /** FINAL-05: the authority and billing account each bill was confirmed under, stored in the bill's own transaction. */
+    val V14_V15 = listOf("CREATE TABLE IF NOT EXISTS `bill_authority` (`billId` INTEGER NOT NULL, `authority` TEXT NOT NULL, `accountEpoch` TEXT, PRIMARY KEY(`billId`))")
+    val MIGRATION_14_15 = object : Migration(14,15) {
+        override fun migrate(db: SupportSQLiteDatabase) { V14_V15.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_13_14 = object : Migration(13,14) {
         override fun migrate(db: SupportSQLiteDatabase) { V13_V14.forEach { db.execSQL(it) } }
     }
@@ -241,9 +246,10 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class], version = 14, exportSchema = true)
+@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class], version = 15, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
+    abstract fun billAuthority(): BillAuthorityDao
     abstract fun billIdentities(): BillMeterIdentityDao
     abstract fun equipmentBook(): EquipmentBookDao
     abstract fun operations(): OperationDao
@@ -265,7 +271,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 /** OkHttp transport for the optional server. Bounded, no redirects, and the device credential travels only in its own header. */
 class OkHttpTransport(private val base: String) : Transport {
     private val client = OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(20, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+        .callTimeout(20, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
     private val json = "application/json".toMediaType()
     override fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply {
         val b = Request.Builder().url(base + path)
@@ -63,10 +63,38 @@ object DeviceLinkRepository {
      */
     @Volatile internal var transportFactory: (String) -> Transport = { base -> pinnedOrPublic(base) }
     private val transports = java.util.concurrent.ConcurrentHashMap<String, Transport>()
-    fun tlsAnchor(): TlsAnchor? = TlsAnchor.decode(Store.s("tls_anchor", ""))
-    @Synchronized private fun saveTlsAnchor(a: TlsAnchor?) { Store.set("tls_anchor", a?.encode() ?: ""); transports.clear() }
+    /** The owner's own calls use the same trust as the phone's: the pinned key and installation, or public HTTPS; null when neither holds. */
+    private fun ownerClient(base: String): OkHttpClient? {
+        val b = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        val a = tlsAnchor()?.takeIf { it.origin == base }
+        if (a == null) return if (tlsMode() == "pinned") null else b.build()
+        val trust = PinnedTrust({ a.pins(System.currentTimeMillis()) }, installation = { a.installation })
+        return b.connectionSpecs(listOf(okhttp3.ConnectionSpec.MODERN_TLS))
+            .sslSocketFactory(javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory, trust).build()
+    }
+
+    /** FINAL-04: the anchor and the trust mode live in encrypted storage, like the credential they protect. */
+    fun tlsAnchor(): TlsAnchor? = TlsAnchor.decode(Store.secureGet("tls_anchor").ifEmpty { Store.s("tls_anchor", "") })
+    private fun tlsMode(): String = Store.secureGet("tls_mode")
+    @Synchronized private fun saveTlsAnchor(a: TlsAnchor?, mode: String? = null) {
+        if (a != null) {
+            // Rollback protection: a lower rotation sequence for the same installation is never written back.
+            val high = Store.secureGet("tls_seq_" + a.installation).toLongOrNull() ?: 0L
+            if (a.seq < high) return
+            Store.secureSet("tls_seq_" + a.installation, a.seq.toString())
+        }
+        Store.secureSet("tls_anchor", a?.encode() ?: "")
+        if (mode != null) Store.secureSet("tls_mode", mode)
+        if (Store.s("tls_anchor", "").isNotEmpty()) Store.set("tls_anchor", "")      // migrated out of plain preferences
+        transports.clear()
+    }
     private fun pinnedOrPublic(base: String): Transport {
-        val a = tlsAnchor()?.takeIf { it.origin == base } ?: return OkHttpTransport(base)
+        val stored = Store.secureGet("tls_anchor").ifEmpty { Store.s("tls_anchor", "") }
+        val a = TlsAnchor.decode(stored)?.takeIf { it.origin == base }
+        val pinned = tlsMode() == "pinned" || stored.isNotEmpty()
+        // Explicit trust mode: a pinned installation whose anchor is missing, damaged or for another origin is refused, never public.
+        if (pinned && a == null) return RefusingTransport("this phone's pinned host identity is missing or damaged; pair again from the QR")
+        if (a == null) return OkHttpTransport(base)
         return transports.getOrPut(base + "|" + a.pin + "|" + a.installation) { PinnedTransport(base, ::tlsAnchor, { saveTlsAnchor(it) }) }
     }
     @Volatile internal var monoClock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
@@ -235,6 +263,8 @@ object DeviceLinkRepository {
     /** The owner's passcode is used once to enroll this phone and is not kept. Returns null on success or a plain-words problem. */
     fun enroll(url: String, passcode: String, name: String): String? {
         val b = ServerUrl.normalize(url) ?: return "Use the https address of your server."
+        // Enrolment by address and passcode is the public-HTTPS mode; a local host is paired from its QR (pinned).
+        if (tlsMode() == "pinned") return "This phone trusts a local host by its pinned identity. Pair again from the host's QR instead."
         val t = OkHttpTransport(b)
         return try {
             val login = t.call("POST", "/api/login", null, JSONObject().put("passcode", passcode).toString())
@@ -244,7 +274,7 @@ object DeviceLinkRepository {
             fun owner(path: String, body: JSONObject): HttpReply {
                 val req = Request.Builder().url(b + path).header("Authorization", "Bearer $session")
                     .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-                val reply = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build().newCall(req).execute()
+                val reply = (ownerClient(b) ?: error("no trusted client")).newCall(req).execute()
                     .use { r -> HttpReply(r.code, r.body?.string() ?: "") }
                 return reply
             }
@@ -280,10 +310,11 @@ object DeviceLinkRepository {
         val origin = link.server ?: ServerUrl.normalize(Store.s("server_url", "")) ?: ServerUrl.normalize(defaultServer)
             ?: return "This code does not say which server to use. Open the full link or QR from the master phone."
         // The owner compared the host fingerprint on screen: from now on this origin is trusted by that key and installation only.
-        val previous = tlsAnchor()
-        if (link.pin != null && link.installation != null) saveTlsAnchor(TlsAnchor(origin, link.pin, link.installation))
+        val previous = tlsAnchor(); val previousMode = tlsMode()
+        if (link.pin != null && link.installation != null) saveTlsAnchor(TlsAnchor(origin, link.pin, link.installation), "pinned")
+        else { Store.secureSet("tls_anchor", ""); Store.secureSet("tls_mode", "public"); transports.clear() }   // explicit public HTTPS mode
         val r = DeviceLink.redeem(transportFactory(origin), link.code, deviceId(), name.ifBlank { "Phone" })
-        if (r.value == null) saveTlsAnchor(previous)
+        if (r.value == null) { Store.secureSet("tls_anchor", previous?.encode() ?: ""); Store.secureSet("tls_mode", previousMode); transports.clear() }
         val v = r.value ?: return when {
             r.refused -> "The host's identity does not match the fingerprint you confirmed. Nothing was sent."
             r.unreachable -> "The server could not be reached."
@@ -311,7 +342,7 @@ object DeviceLinkRepository {
     fun ownerAction(passcode: String, path: String, body: JSONObject): OwnerResult {
         if (pk.nisar.solarmaster.ui.Demo.on) return OwnerResult(false, "Demo mode does not change anything.")
         val base = ServerUrl.normalize(Store.s("server_url", "")) ?: return OwnerResult(false, "No server is set.")
-        val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build()
+        val http = ownerClient(base) ?: return OwnerResult(false, "This phone's pinned host identity is missing or damaged; pair again from the QR.")
         fun post(p: String, b: JSONObject, session: String?): HttpReply {
             val rb = Request.Builder().url(base + p).post(b.toString().toRequestBody("application/json".toMediaType()))
             session?.let { rb.header("Authorization", "Bearer $it") }
@@ -631,8 +662,15 @@ object DeviceLinkRepository {
 
     /** The installation's current equipment identity for [kind], as this member last read it from the server; null when unknown. */
     /** CP1-07: what became of a local bill (sent, refused, waiting, or held for review under another authority). */
-    fun billStatus(id: Long): BillAuthority.Status =
-        identity()?.let { RoomSyncStore(deviceId(), scopeOf(it)).billStatus(id) } ?: BillAuthority.status(id, false, null, false)
+    fun billStatus(id: Long, meter: Int? = null): BillAuthority.Status =
+        identity()?.let { RoomSyncStore(deviceId(), scopeOf(it)).billStatus(id, meter) } ?: BillAuthority.status(id, false, null, false, meter)
+
+    /** FINAL-05: remembers which billing account is bound to each meter now (read-only; any member may read it). */
+    fun refreshBillingAccounts() {
+        val id = identity() ?: return
+        val reg = link(id).billingEvidence().value ?: return
+        if (identity() == id) BillAuthority.rememberBoundAccounts(reg.meters.map { it.binding?.accountEpoch })
+    }
 
     fun sharedEquipment(kind: String): String? = identity()?.let { RoomSyncStore.equipment(scopeOf(it), kind) }
     fun sharedEquipmentSince(kind: String): Long? = identity()?.let { RoomSyncStore.equipmentSince(scopeOf(it), kind) }
@@ -732,7 +770,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() })
     }
 
     /**

@@ -14,7 +14,7 @@ import pk.nisar.solarmaster.data.db.*
  */
 class RoomSyncStore(private val deviceId: String, private val scope: String = "x",
     /** CP1-07: may this local bill be uploaded now (the authority that confirmed it is the one in force)? */
-    private val billUploadable: (Long) -> Boolean = BillAuthority::uploadable) : SyncStore {
+    private val billUploadable: (Long, Int) -> Boolean = { id, meter -> BillAuthority.uploadable(id, meter) }) : SyncStore {
     override fun applyEquipment(current: Map<String, String>, since: Map<String, Long>) {
         for ((kind, id) in current) if (kind in setOf("inverter", "breaker")) {
             Store.quiet(ns + "equip_$kind", id)
@@ -37,9 +37,11 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
         runCatching {
             if (type == "budget.exception.close") BudgetExceptionRepository.recordClose(payload.getString("exceptionId"))
             else BudgetExceptionRepository.record(pk.nisar.solarmaster.core.BudgetException(payload.getString("exceptionId"), payload.getInt("meter"),
-                payload.getLong("upToHundredths"), payload.getString("reason"), payload.getLong("openedAtMs"), payload.getLong("expiresAtMs")))
+                payload.getLong("upToHundredths"), payload.getString("reason"), payload.getLong("openedAtMs"), payload.getLong("expiresAtMs"), false,
+                payload.optString("accountEpoch", "").ifEmpty { null }, payload.optString("periodStart", "").ifEmpty { null }))
         }
     }
+    override fun applyAlertAck(alertId: String) = SharedAlerts.applyAck(alertId)
     override fun applyAlert(payload: org.json.JSONObject) { SharedAlerts.Alert.parse(payload)?.let { SharedAlerts.receive(it) } }
     override fun applyConfirmation(kind: String, equipment: String, range: pk.nisar.solarmaster.core.DayBinding.Range) =
         HistoryConfirmations.record(kind, equipment, range)
@@ -120,16 +122,16 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
 
     // CP1-07: a bill goes up only under the authority that confirmed it; others wait for the owner's review on this controller.
     override fun pendingBills(limit: Int): List<Pair<Long, PortableBill>> = unsent("bill", limit) { after, n ->
-        db().bills().pendingAfter(after, n).filter { billUploadable(it.id) }
-            .map { it.id to PortableBill(it.meter, it.revision, it.details.readingDate, it.savedAt, it.provenance, detailsOf(it.details)) }
+        db().bills().pendingAfter(after, n).filter { billUploadable(it.id, it.meter) }
+            .map { it.id to PortableBill(it.meter, it.revision, it.details.readingDate, it.savedAt, it.provenance, detailsOf(it.details), BillAuthority.accountOf(it.id)) }
     }
 
     /** CP1-07: what became of a local bill in this installation's outbox. */
-    fun billStatus(id: Long): BillAuthority.Status {
+    fun billStatus(id: Long, meter: Int? = null): BillAuthority.Status {
         val refusal = conflicts().lastOrNull { it.table == "bill" && it.key == "local#$id" }?.reason
         // Acknowledged by the server, or arrived from it: both are part of the installation's record.
         val sent = refusal == null && (id <= high("bill") || id in appliedIds("bill"))
-        return BillAuthority.status(id, sent, refusal, fromServer = false)
+        return BillAuthority.status(id, sent, refusal, fromServer = false, meter = meter)
     }
 
     override fun pendingMaint(limit: Int): List<Pair<Long, PortableMaint>> = unsent("maint", limit) { after, n ->
@@ -211,6 +213,7 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
             }
             val previous = dao.exact(bill.meter, bill.readingDate, bill.revision - 1)?.id
             val id = dao.add(BillRecord(meter = bill.meter, revision = bill.revision, previousId = previous, savedAt = bill.savedAt, provenance = bill.provenance, details = detailsFrom(bill.details)))
+            d.billAuthority().put(pk.nisar.solarmaster.data.db.BillAuthorityRow(id, "remote", bill.accountEpoch))
             markApplied("bill", id); result = Applied.INSERTED
         })
         return result

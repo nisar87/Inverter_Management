@@ -124,8 +124,10 @@ class BillingRegistry{
     }
     return null;
   }
+  /** FINAL-05: the account epoch bound to [meter] now, or null. */
+  accountOf(meter){const s=this.slots[meter];return s?s.binding.accountEpoch:null;}
   bill(c,reading,revision){
-    const b=this.lookupBill(c.meter,reading);
+    const b=this.lookupBill(c.meter,reading,c.accountEpoch);
     return b&&b.revision===revision&&integer(b.units,0,10000000)?b:null;
   }
   references(c){

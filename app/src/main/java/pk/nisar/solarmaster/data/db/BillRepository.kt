@@ -9,6 +9,16 @@ import java.util.concurrent.Callable
 data class BillRecord(@PrimaryKey(autoGenerate=true) val id: Long=0, val meter: Int, val revision: Int,
     val previousId: Long?, val savedAt: Long, val provenance: String, @Embedded val details: BillDetails)
 
+/** FINAL-05: who confirmed a bill (installation scope and controller generation) and for which billing account. */
+@Entity(tableName="bill_authority")
+data class BillAuthorityRow(@PrimaryKey val billId: Long, val authority: String, val accountEpoch: String?)
+
+@Dao
+interface BillAuthorityDao {
+    @Insert(onConflict=OnConflictStrategy.REPLACE) fun put(row: BillAuthorityRow)
+    @Query("SELECT * FROM bill_authority WHERE billId=:id") fun get(id: Long): BillAuthorityRow?
+}
+
 @Dao
 interface BillDao {
     @Insert fun add(row: BillRecord): Long
@@ -48,7 +58,9 @@ object BillRepository {
                 savedAt=now,provenance=source,details=details))
             // CP1-07: the authority that confirmed this bill; it is uploaded only under the same authority.
             require(BillIdentityRepository.mayRecord()){"This phone's role changed. Review the bill again on the controller phone."}
-            pk.nisar.solarmaster.data.BillAuthority.capture(id)
+            // FINAL-05: the confirming authority and the bound account are part of the same transaction as the bill.
+            db.billAuthority().put(BillAuthorityRow(id, pk.nisar.solarmaster.data.BillAuthority.current() ?: "",
+                pk.nisar.solarmaster.data.BillAuthority.boundAccount(meter)))
             id
         })
     }

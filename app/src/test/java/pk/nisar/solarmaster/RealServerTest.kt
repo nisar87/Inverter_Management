@@ -163,12 +163,14 @@ class RealServerTest {
         assertTrue(master.link.confirmBillingEvidence(stream,gen,0,"billing-bind-1",bind).ok)
         val now=System.currentTimeMillis()
         val today=MeterAccounting.date(now);val previous=today.minusDays(10);val end=previous.plusDays(30)
-        fun bill(revision:Int,units:Long)=JSONObject().put("meter",0).put("revision",revision)
+        fun bill(revision:Int,units:Long)=JSONObject().put("meter",0).put("revision",revision).put("accountEpoch",account)
             .put("readingDate",previous.toString()).put("savedAt",now).put("provenance","confirmed_entry")
             .put("details",JSONObject().put("readingDate",previous.toString()).put("units",units).put("amount",10000))
         val period=BillingChange.Period(0,account,source,java.time.YearMonth.from(end),previous,end,1,
             null,null,BillingScenarioClass.PROTECTED,"synthetic-catalog")
         assertFalse(master.link.confirmBillingEvidence(stream,gen,1,"billing-period-1",period).ok)
+        assertEquals("FINAL-05: once an account is bound, a bill must name it",
+            "account_changed",master.link.sharedEvent("bill.record",bill(1,100).apply{remove("accountEpoch")},"bill-fact-0",gen).reason)
         assertTrue(master.link.sharedEvent("bill.record",bill(1,100),"bill-fact-1",gen).ok)
         assertTrue(master.link.confirmBillingEvidence(stream,gen,1,"billing-period-2",period).ok)
         val read=second.link.billingEvidence(stream).value!!

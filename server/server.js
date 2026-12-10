@@ -319,14 +319,14 @@ if (require.main === module) {
     ai = { budget, advisor: new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }) };
   }
   const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
-  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy });
+  const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy , accountOf: (m) => (typeof billing !== 'undefined' && billing ? billing.accountOf(m) : null) });
   const pairing = new Pairing({ authority });
   const history = new MinuteHistory({file:e.MINUTE_HISTORY_FILE || path.join(__dirname,'minute-history.jsonl'),
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy});
   const billing=history.reason()?null:new BillingRegistry({
     file:e.BILLING_EVIDENCE_FILE||path.join(__dirname,'billing-evidence.jsonl'),streamId:history.streamId,
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
-    lookupBill:(meter,date)=>shared.latestBillEvidence(meter,date)});
+    lookupBill:(meter,date,account)=>shared.latestBillEvidence(meter,date,account)});
   const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
   // Transport (CP1 HTTPS amendments): exactly one explicit mode, never a silent plain-HTTP default.
   //  local: HTTPS with this host's own pinned certificate for HOST_NAMES (LAN), the default for a private installation.

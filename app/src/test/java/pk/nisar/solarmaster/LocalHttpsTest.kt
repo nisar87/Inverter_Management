@@ -90,15 +90,16 @@ class LocalHttpsTest {
     }
 
     // ---------- against the real host over HTTPS
-    private data class Host(val port: Int, val pin: String, val installation: String, val passcode: String)
+    private data class Host(val port: Int, val pin: String, val installation: String, val passcode: String, val dir: String = "")
 
-    private fun start(): Host {
+    private fun start(dir: String? = null, port: Int = 0, rotate: Boolean = false): Host {
         val node = listOf("node", "nodejs").firstOrNull { runCatching { ProcessBuilder(it, "--version").start().waitFor() == 0 }.getOrDefault(false) }
         val harness = listOf("../server/test/harness.js", "server/test/harness.js").map { File(it) }.firstOrNull { it.exists() }
         if (node == null || harness == null || !openssl("version")) { if (System.getenv("CI") != null) fail("node, harness and openssl are required in CI"); Assume.assumeTrue(false) }
-        proc = ProcessBuilder(node, harness!!.path).also { it.environment()["HARNESS_TLS"] = "1" }.start()
+        val cmd = mutableListOf(node!!, harness!!.path); if (dir != null) { cmd += dir; cmd += port.toString() }
+        proc = ProcessBuilder(cmd).also { it.environment()["HARNESS_TLS"] = "1"; if (rotate) it.environment()["HARNESS_TLS_ROTATE"] = "1" }.start()
         val j = JSONObject(BufferedReader(InputStreamReader(proc!!.inputStream)).readLine())
-        return Host(j.getInt("port"), j.getString("pin"), j.getString("installation"), j.getString("passcode"))
+        return Host(j.getInt("port"), j.getString("pin"), j.getString("installation"), j.getString("passcode"), j.getString("dir"))
     }
 
     /** The owner's own calls, over a client that also trusts only the host's pinned key. */
@@ -146,5 +147,30 @@ class LocalHttpsTest {
         val r = runCatching { PinnedTransport(base, { anchor }, {}).call("GET", "/api/hello", null, null) }
         val e = r.exceptionOrNull()
         assertTrue("refused at the TLS layer: ${e?.javaClass}", e is TransportRefused || e is java.net.ConnectException)
+    }
+
+    /** FINAL-04 through the real host: signed announcement, restart, the next key trusted from notBefore, promotion, retirement. */
+    @Test fun aKeyRotationCompletesAcrossRestartsAndTheOldKeyIsNeverTrustedAgain() {
+        val h = start(); val base = "https://127.0.0.1:${h.port}"
+        var stored = TlsAnchor(base, h.pin, h.installation)
+        val token = DeviceLink.redeem(PinnedTransport(base, { stored }, { stored = it }), ownerPairingCode(h), "phone-rot-0001", "Phone").value!!.token
+        stop()
+        val announcing = start(h.dir, h.port, rotate = true)
+        assertEquals("the announcement does not change the key in use", h.pin, announcing.pin)
+        assertTrue(DeviceLink(PinnedTransport(base, { stored }, { stored = it }), token = { token }).status().ok)
+        val next = stored.nextPin
+        assertNotNull("the signed announcement was accepted", next); assertEquals(1L, stored.seq)
+        stop()
+        val rotated = start(h.dir, h.port)
+        assertEquals("the restart completed the rotation", next, rotated.pin)
+        assertTrue("the next key is trusted from notBefore", DeviceLink(PinnedTransport(base, { stored }, { stored = it }), token = { token }).status().ok)
+        assertEquals(next, stored.pin); assertTrue("the old key is retired", h.pin in stored.retired); assertNull(stored.nextPin)
+        val oldOnly = stored.copy(pin = h.pin, retired = emptyList())
+        assertTrue("an anchor holding only the old key is refused", DeviceLink(PinnedTransport(base, { oldOnly }, {}), token = { token }).status().refused)
+    }
+
+    @Test fun aMissingOrDamagedPinnedIdentityRefusesInsteadOfFallingBack() {
+        val r = DeviceLink(RefusingTransport("missing"), token = { "t" }).status()
+        assertTrue(r.refused); assertFalse(r.unreachable)
     }
 }

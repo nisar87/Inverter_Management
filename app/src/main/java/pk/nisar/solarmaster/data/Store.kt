@@ -223,6 +223,10 @@ object Store {
         return id
     }
 
+    /** FINAL-04: small private values kept in encrypted storage only (the TLS anchor and trust mode). Committed synchronously. */
+    fun secureGet(k: String): String = sec?.getString(k, "") ?: ""
+    @Synchronized fun secureSet(k: String, v: String): Boolean = sec?.edit()?.putString(k, v)?.commit() == true
+
     /** Credential this phone received when the owner enrolled it with the optional server. Encrypted, never backed up or logged. */
     var deviceToken: String
         get() = sec?.getString("device_token", "") ?: ""
@@ -361,13 +365,18 @@ object Store {
     fun trustedDayMap(): Map<String, DayUsage> = trustedDays().associateBy { it.date }
 
     /**
-     * [tag] gives each day's equipment identity; the default tags a day measured now by this installation's inverter. A null tag keeps
-     * a tag the day already had (a re-read of the same day), never replaces it with "unknown".
+     * [tag] gives each day's equipment identity; the default tags a day measured now by this installation's inverter. FINAL-03: the tag
+     * always describes the values now stored. A day written with an unknown identity loses any earlier tag, so restored, imported or
+     * otherwise unverified values never inherit the trust of an older measurement. An identical re-write keeps its tag.
      */
     @Synchronized
     fun putDays(list: List<DayUsage>, tag: (String) -> String? = { currentDayTag(it) }) {
         if (list.isEmpty()) return
-        for (d in list) { days[d.date] = d; tag(d.date)?.let { dayTags[d.date] = it } }
+        for (d in list) {
+            val next = pk.nisar.solarmaster.core.DayBinding.nextTag(days[d.date] == d, dayTags[d.date], tag(d.date))
+            days[d.date] = d
+            if (next == null) dayTags.remove(d.date) else dayTags[d.date] = next
+        }
         val tags = JSONObject(); for ((k, v) in dayTags) if (days.containsKey(k) || k >= LocalDate.now().minusDays(400).toString()) tags.put(k, v)
         p.edit().putString("days_eq", tags.toString()).apply()
         pk.nisar.solarmaster.data.db.History.save(list)

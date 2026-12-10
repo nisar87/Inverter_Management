@@ -22,6 +22,8 @@ object SimController {
     /** Wall-clock steps make dwell and transition timing untrustworthy; the newest wall time survives restarts. */
     private val clock by lazy { ClockIntegrity(Store.l("clock_newest_wall_ms", -1).takeIf { it > 0 }) }
     @Volatile private var clockOk: Boolean? = null
+    /** FINAL-06: whether the wall clock is trusted now (no recent jump or rollback). Unknown counts as not trusted. */
+    fun clockTrusted(): Boolean = runCatching { clock.observe(System.currentTimeMillis(), pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock()) }.getOrDefault(false)
 
     var intent: Intent
         get() = try { Intent.valueOf(Store.s("intent_mode", "AUTO")) } catch (e: Exception) { Intent.AUTO }

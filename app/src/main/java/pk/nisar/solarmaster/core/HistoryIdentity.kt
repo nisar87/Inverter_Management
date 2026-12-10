@@ -124,6 +124,12 @@ object DayBinding {
         }
     }
 
+    /**
+     * FINAL-03: the tag after writing a day. A known identity always applies; an unknown one keeps the old tag only when the stored
+     * values did not change, so changed values never inherit an older measurement's trust.
+     */
+    fun nextTag(sameValues: Boolean, oldTag: String?, newTag: String?): String? = newTag ?: if (sameValues) oldTag else null
+
     fun tagFor(date: java.time.LocalDate, identity: String?, identitySince: java.time.LocalDate?): String? =
         if (identity == null || identitySince == null || date.isBefore(identitySince)) null else identity
 

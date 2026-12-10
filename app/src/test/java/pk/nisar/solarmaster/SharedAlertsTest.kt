@@ -23,4 +23,14 @@ class SharedAlertsTest {
         assertNull(SharedAlerts.Alert.parse(JSONObject(ok.toString()).apply { remove("title") }))
         assertEquals(ok.toString(), SharedAlerts.Alert.parse(ok)!!.json().toString())
     }
+
+    @Test fun aFullOutboxDropsClearedNoticesAndOldAlertsButNeverARecentRaisedAlert() {
+        val now = 10_000_000_000L
+        fun a(i: Int, state: String, age: Long) = SharedAlerts.Alert("id-$i", "r", state, now - age, "t", "x", "auth")
+        val recent = (1..SharedAlerts.OUTBOX_MAX).map { a(it, "raised", 1_000) }
+        val list = listOf(a(-1, "cleared", 1_000), a(-2, "raised", 3 * 86_400_000L)) + recent
+        val kept = SharedAlerts.trim(list, now)
+        assertEquals(SharedAlerts.OUTBOX_MAX, kept.size)
+        assertTrue("every recent raised alert is kept", kept.containsAll(recent))
+    }
 }

@@ -110,7 +110,7 @@ fun BillHistoryScreen(meter: Int, back: ()->Unit) {
                 // CP1-07: what became of this bill on the installation: never shown as confirmed before the server acknowledged it.
                 if(member){
                     var status by remember(bill.id,tick){mutableStateOf<pk.nisar.solarmaster.data.BillAuthority.Status?>(null)}
-                    LaunchedEffect(bill.id,tick/30){status=withContext(Dispatchers.IO){runCatching{DeviceLinkRepository.billStatus(bill.id)}.getOrNull()}}
+                    LaunchedEffect(bill.id,tick/30){status=withContext(Dispatchers.IO){runCatching{DeviceLinkRepository.billStatus(bill.id, bill.meter)}.getOrNull()}}
                     val scope=rememberCoroutineScope()
                     when(status){
                         pk.nisar.solarmaster.data.BillAuthority.Status.CONFIRMED->Text("Recorded for every phone",color=C.dim,fontSize=T.cap)
@@ -118,7 +118,7 @@ fun BillHistoryScreen(meter: Int, back: ()->Unit) {
                         pk.nisar.solarmaster.data.BillAuthority.Status.REJECTED->Text("The installation did not accept this bill. Review it.",color=C.warn,fontSize=T.cap)
                         pk.nisar.solarmaster.data.BillAuthority.Status.NEEDS_REVIEW->{
                             Text("Confirmed under an earlier controller or before this phone joined. It is not shared until you review it here.",color=C.warn,fontSize=T.cap)
-                            if(DeviceLinkRepository.mayDecide())TextButton(onClick={scope.launch(Dispatchers.IO){pk.nisar.solarmaster.data.BillAuthority.adopt(bill.id);tick++}}){
+                            if(DeviceLinkRepository.mayDecide())TextButton(onClick={scope.launch(Dispatchers.IO){pk.nisar.solarmaster.data.BillAuthority.adopt(bill.id, bill.meter);tick++}}){
                                 Text("I have checked this bill: share it")
                             }
                         }
