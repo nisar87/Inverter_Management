@@ -76,11 +76,12 @@ object DeviceLinkRepository {
     /** FINAL-04: the anchor and the trust mode live in encrypted storage, like the credential they protect. */
     fun tlsAnchor(): TlsAnchor? = TlsAnchor.decode(Store.secureGet("tls_anchor").ifEmpty { Store.s("tls_anchor", "") })
     private fun tlsMode(): String = Store.secureGet("tls_mode")
-    @Synchronized private fun saveTlsAnchor(a: TlsAnchor?, mode: String? = null) {
+    @Synchronized private fun saveTlsAnchor(a: TlsAnchor?, mode: String? = null, explicitPairing: Boolean = false) {
         if (a != null) {
-            // Rollback protection: a lower rotation sequence for the same installation is never written back.
+            // Rollback protection: a lower rotation sequence for the same installation is never written back — except by the owner's
+            // explicit pairing (a rebuilt host of the same installation, audit item 3; its old keys are retired by TlsAnchorPolicy).
             val high = Store.secureGet("tls_seq_" + a.installation).toLongOrNull() ?: 0L
-            if (a.seq < high) return
+            if (a.seq < high && !explicitPairing) return
             Store.secureSet("tls_seq_" + a.installation, a.seq.toString())
         }
         Store.secureSet("tls_anchor", a?.encode() ?: "")
@@ -322,10 +323,16 @@ object DeviceLinkRepository {
             ?: return "This code does not say which server to use. Open the full link or QR from the master phone."
         // The owner compared the host fingerprint on screen: from now on this origin is trusted by that key and installation only.
         val previous = tlsAnchor(); val previousMode = tlsMode()
-        if (link.pin != null && link.installation != null) saveTlsAnchor(TlsAnchor(origin, link.pin, link.installation), "pinned")
+        val previousFloor = link.installation?.let { Store.secureGet("tls_seq_$it") }
+        if (link.pin != null && link.installation != null)
+            saveTlsAnchor(TlsAnchorPolicy.onPairing(previous, TlsAnchor(origin, link.pin, link.installation)), "pinned", explicitPairing = true)
         else { Store.secureSet("tls_anchor", ""); Store.secureSet("tls_mode", "public"); transports.clear() }   // explicit public HTTPS mode
         val r = DeviceLink.redeem(transportFactory(origin), link.code, deviceId(), name.ifBlank { "Phone" })
-        if (r.value == null) { Store.secureSet("tls_anchor", previous?.encode() ?: ""); Store.secureSet("tls_mode", previousMode); transports.clear() }
+        if (r.value == null) {
+            Store.secureSet("tls_anchor", previous?.encode() ?: ""); Store.secureSet("tls_mode", previousMode)
+            if (link.installation != null && previousFloor != null) Store.secureSet("tls_seq_${link.installation}", previousFloor)
+            transports.clear()
+        }
         val v = r.value ?: return when {
             r.refused -> "The host's identity does not match the fingerprint you confirmed. Nothing was sent."
             r.unreachable -> "The server could not be reached."

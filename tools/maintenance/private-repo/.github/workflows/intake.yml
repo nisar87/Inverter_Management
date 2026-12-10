@@ -1,20 +1,26 @@
-# Copy to the PRIVATE repository nisar87/solar-master-diagnostics (see docs/MAINTENANCE_SETUP.md).
+# Copy to the PRIVATE INTAKE repository nisar87/solar-master-intake (see docs/MAINTENANCE_SETUP.md §5).
 #
-# Secrets: GDRIVE_SA_JSON (service-account key; the account can only VIEW the SolarMaster-diagnostics folder) and DIAG_PRIVATE_KEY.
-# Variables (set by the owner after reviewing the code — audit item 5):
-#   INTAKE_TOOLS_COMMIT  full 40-character commit of nisar87/Inverter_Management whose tools/maintenance was reviewed
-#   INTAKE_TOOLS_TREE    `git rev-parse <commit>:tools/maintenance` at that commit (the reviewed tree)
-# The secrets are given to the code only after both pins match. Third-party code is installed only with pinned hashes.
-# Raw diagnostic lines never enter Git: they live in the expiring artifact "diagnostics-store" (30 days). Git holds only the
-# sanitized ledger (aggregates, events, the device registry, the index of processed batches).
+# Two private repositories, so the maintenance agent can never reach the intake's credentials (audit item 5):
+#   solar-master-intake  — this workflow and its secrets. The agent has READ-ONLY access (to download the diagnostics store), so it
+#                          cannot change this workflow, add another one, or start runs that would see the secrets.
+#   solar-master-ledger  — the sanitized ledger. No secrets and no workflows. The agent writes its events there; this workflow pushes
+#                          the intake's aggregates there with LEDGER_PUSH_TOKEN (a fine-grained token: contents write on that one
+#                          repository only).
+# Secrets (here): GDRIVE_SA_JSON (service account; VIEW access to SolarMaster-diagnostics only), DIAG_PRIVATE_KEY, LEDGER_PUSH_TOKEN.
+# Variables (here), set after reviewing the code: INTAKE_TOOLS_COMMIT (full commit id of nisar87/Inverter_Management) and
+# INTAKE_TOOLS_TREE (`git rev-parse <commit>:tools/maintenance`). The secrets are given only to that exact code.
+#
+# Retention: raw lines live ONLY in the artifact "diagnostics-store" — the intake prunes lines older than 30 days, keeps one store
+# (every older store artifact is deleted after the new one is uploaded) and each store expires after 31 days if the intake stops.
+# Run logs contain only counts. Git (the ledger repository) holds sanitized aggregates, events and the batch index.
 name: Diagnostics intake
 on:
   schedule:
     - cron: '7,37 * * * *'
   workflow_dispatch:
 permissions:
-  contents: write
-  actions: read
+  contents: read
+  actions: write
 concurrency:
   group: intake
   cancel-in-progress: false
@@ -23,7 +29,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Check the pins
         run: |
           [[ "${{ vars.INTAKE_TOOLS_COMMIT }}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::INTAKE_TOOLS_COMMIT is not a full commit id"; exit 1; }
@@ -42,27 +47,40 @@ jobs:
           test "$(git rev-parse HEAD:tools/maintenance)" = "${{ vars.INTAKE_TOOLS_TREE }}" || { echo "::error::tools/maintenance differs from the reviewed tree"; exit 1; }
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r tools/maintenance/requirements-intake.txt
-      - name: Previous diagnostics store (expiring artifact)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nisar87/solar-master-ledger
+          token: ${{ secrets.LEDGER_PUSH_TOKEN }}
+          path: ledger-repo
+      - name: Previous diagnostics store
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          id=$(gh run list --workflow intake.yml --status success --limit 1 --json databaseId -q '.[0].databaseId' || true)
-          [ -n "$id" ] && gh run download "$id" -n diagnostics-store -D "$RUNNER_TEMP/raw" || echo "No earlier store (first run, or it expired)."
+          id=$(gh run list -R ${{ github.repository }} --workflow intake.yml --status success --limit 1 --json databaseId -q '.[0].databaseId' || true)
+          [ -n "$id" ] && gh run download "$id" -R ${{ github.repository }} -n diagnostics-store -D "$RUNNER_TEMP/raw" || echo "No earlier store (first run, or it expired)."
       - name: Fetch, verify and file new batches
         env:
           GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
           DIAG_PRIVATE_KEY: ${{ secrets.DIAG_PRIVATE_KEY }}
-        run: cd tool/tools/maintenance && "$RUNNER_TEMP/venv/bin/python" -m maint.intake "$GITHUB_WORKSPACE" "$RUNNER_TEMP/raw"
+        run: cd tool/tools/maintenance && "$RUNNER_TEMP/venv/bin/python" -m maint.intake "$GITHUB_WORKSPACE/ledger-repo" "$RUNNER_TEMP/raw"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: diagnostics-store
           path: ${{ runner.temp }}/raw
-          retention-days: 35
+          retention-days: 31
           if-no-files-found: ignore
-      - name: Commit the ledger (agent events are separate files, so a rebase never conflicts)
+      - name: Keep only the newest store (older copies would outlive the 30-day retention)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/actions/artifacts?name=diagnostics-store&per_page=100" \
+            -q '.artifacts[] | select(.workflow_run.id != ${{ github.run_id }}) | .id' |
+          while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"; done
+      - name: Push the ledger (agent events are separate files, so a rebase never conflicts)
         run: |
           set -e
+          cd ledger-repo
           git config user.name "diagnostics-intake"; git config user.email "intake@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
             git add -A ledger
@@ -70,6 +88,6 @@ jobs:
             git commit -q -m "Diagnostics intake $(date -u +%FT%TZ)"
             if git push -q; then exit 0; fi
             git reset -q --soft HEAD~1 && git stash -q && git pull -q --rebase && git stash pop -q
-            (cd tool/tools/maintenance && "$RUNNER_TEMP/venv/bin/python" -m maint.triage fold "$GITHUB_WORKSPACE")
+            (cd ../tool/tools/maintenance && "$RUNNER_TEMP/venv/bin/python" -m maint.triage fold "$GITHUB_WORKSPACE/ledger-repo")
           done
           echo "::error::could not push the ledger"; exit 1

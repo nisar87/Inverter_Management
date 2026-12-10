@@ -14,7 +14,19 @@ Run `scripts/protect-github.sh` once on your computer (GitHub CLI signed in as y
   or maintenance session read the signing key. Optionally add yourself as required reviewer of the `release` environment.
 
 From now on CI builds and tests an **unsigned** release; the separate `sign` job signs exactly that tested file after every
-mandatory job passed, checks it carries your certificate (SHA-256 `109b8931…1261`), and publishes only from `main`.
+mandatory job passed and checks it carries your certificate (SHA-256 `109b8931…1261`). Then `release-verify` installs the **signed
+release APK itself** on an emulator — fresh, and as an update over the latest published release (it must have the same certificate
+and a lower version) — and only after that can `publish` create a release, on `main` only. The emulator test suite and the
+update/rollback data check run **debug** builds; `release-verify` is the check of the real release file.
+
+### First v2.0 release (from `main`)
+`main` still holds v1.0.37 (database version 1, no exported schemas), and its history is unrelated to this branch's; the
+integration branch therefore carries a merge of `main` that keeps this branch's files unchanged, so a pull request can be made.
+1. Run `scripts/protect-github.sh` (above).
+2. Open a pull request from `chatgpt/v2-final-integration` to `main`; wait for `build` and `android-device` (they include the update
+   from v1.0.37's database to the current one) and squash-merge it yourself.
+3. The run on `main` builds, tests, signs (your approval if you added yourself as reviewer), runs `release-verify` against v1.0.37
+   and publishes v1.0.<run>. Phones on v1.0.37 see it in Settings → Updates.
 Also: Settings → Code security → turn on **Secret scanning** and **Push protection**. See `SECURITY_AUDIT.md` about rotating a
 signing password.
 
@@ -31,7 +43,8 @@ signing password.
    TUYA_LOCAL_KEY=<breaker local key>
    ```
    Optional AI (section 4) goes into the same file.
-4. Credential vault: `sudo -u solar-master VAULT_STATE_FILE=/var/lib/solar-master/vault-state.json node vault.js init`.
+4. Credential vault: `sudo -u solar-master env VAULT_STATE_FILE=/var/lib/solar-master/vault-state.json node vault.js init` — the same
+   file the unit's `Environment=VAULT_STATE_FILE=` names (also the default of the CLI and the server).
    **Write down the vault key it prints** and keep it away from the phone, from Drive and from the backup recovery key.
 5. Install `server/solar-master.service`; `systemctl enable --now solar-master`.
 6. **New phones:** install the APK and enroll the phone with your passcode. The server gives the inverter and breaker credentials
@@ -55,17 +68,23 @@ Add to `server.env`: `AI_ENABLED=1`, `OPENAI_API_KEY`, `AI_MODEL`, `AI_INPUT_USD
 `AI_CAP_MICRO_USD` (see `AI_CONFIGURATION.md`). OpenAI is the only provider; other providers' keys are refused. The key is in the
 vault (encrypted), never in GitHub, the APK or a readable form on any phone.
 
-## 5. Diagnostics key and the private diagnostics repository
+## 5. Diagnostics key and the two private repositories
 1. On your computer (`tools/maintenance`, Python with `pip install --require-hashes --only-binary=:all: -r requirements-intake.txt`):
    `python3 -m maint.keygen diag-private.pem`. It prints the public key.
 2. Public repository → Actions **variable** `DIAG_PUBLIC_KEY` = that public key (the next build can then send diagnostics).
-3. Create the **private** repository `nisar87/solar-master-diagnostics`; copy `tools/maintenance/private-repo/.github/workflows/intake.yml`.
-4. Its **secrets**: `GDRIVE_SA_JSON` (the service-account key), `DIAG_PRIVATE_KEY` (contents of `diag-private.pem`). Delete both files.
-5. Its **variables** — the code you reviewed: `INTAKE_TOOLS_COMMIT` = a full commit id of this repository, and `INTAKE_TOOLS_TREE`
+3. Create two **private** repositories: `nisar87/solar-master-intake` (copy `tools/maintenance/private-repo/.github/workflows/intake.yml`
+   into it) and `nisar87/solar-master-ledger` (empty; no secrets, no workflows).
+4. Create a fine-grained token with **Contents: read and write** on `solar-master-ledger` only. In `solar-master-intake`, add the
+   **secrets** `GDRIVE_SA_JSON` (service-account key), `DIAG_PRIVATE_KEY` (contents of `diag-private.pem`) and `LEDGER_PUSH_TOKEN`
+   (that token). Delete the local files.
+5. Give the maintenance task write access to `solar-master-ledger` and **read-only** access to `solar-master-intake`: it can download
+   the diagnostics store but cannot change the intake workflow, add one, or start it, so it can never reach those secrets.
+6. `solar-master-intake` **variables** — the code you reviewed: `INTAKE_TOOLS_COMMIT` = a full commit id of this repository, and `INTAKE_TOOLS_TREE`
    = `git rev-parse <commit>:tools/maintenance` (every CI log prints both as `INTAKE_TOOLS_TREE …`). The intake refuses to give the
    keys to any other code; update the two values only after reviewing a change.
-6. Every 30 minutes the intake verifies each batch (phone signature, name, time, content digest, every line's schema), files new
-   lines in an expiring 30-day store outside Git, and updates the sanitized ledger in Git.
+7. Every 30 minutes the intake verifies each batch (phone signature, name, time, content digest, every line's schema), files new
+   lines in a store outside Git that holds at most 30 days of lines (older store copies are deleted each run; the store expires after
+   31 days if the intake stops), and updates the sanitized ledger in `solar-master-ledger`.
 
 ## 6. Scheduled maintenance task
 A Claude scheduled task every 6 hours with the prompt in `tools/maintenance/AGENT_PROMPT.md` and access to both repositories. It
@@ -90,7 +109,11 @@ missing diagnostics or recurring errors bring back the 6-hour rhythm. Ask Claude
 
 ## 9. If the phone and the server are both lost
 1. Download the newest `vault-….smv` from `SolarMaster-vault` in Drive.
-2. On the new server: `node vault.js open vault-….smv /etc/solar-master/server.env` and type the vault key: every credential
-   (inverter, breaker, passcode hash, OpenAI and AI settings) is back; nothing is typed again. Then section 2 from step 4.
-3. Enroll the new phone (section 2, step 6). Control of the installation is **not** restored from the vault: phones are enrolled
-   again and switching stays as it was commissioned.
+2. On the new server, before its first start: `sudo -u solar-master env TLS_DIR=/var/lib/solar-master/tls node vault.js open
+   vault-….smv /etc/solar-master/server.env` and type the vault key. Every credential (inverter, breaker, passcode hash, OpenAI and
+   AI settings) is back, and so is the installation's **identity** (`installation-id` in the TLS directory). Then section 2 from step 4
+   (a new `vault.js init`, which shows a new vault key).
+3. At start-up the server makes a **new** TLS key and a **new, empty** authority journal for the same installation. Pair the phones
+   again from the new QR (compare the new fingerprint): they continue under the same installation, so their Drive archives and the
+   learned knowledge stay recoverable. No authority, pending command or commissioning approval comes from the vault; switching stays
+   as it was commissioned.

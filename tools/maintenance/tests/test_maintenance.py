@@ -356,6 +356,22 @@ class ReleaseDecisionTest(unittest.TestCase):
         self.assertEqual(self.decide(last_release_age_s=3600, verdict={"routine": True, "rollback": "v1.0.300", "reasons": []})[0], "merge")
 
 
+class ReleaseInputsTest(unittest.TestCase):
+    """Audit item 4: a changed DIAG_PUBLIC_KEY alone makes a new release necessary."""
+
+    def test_build_settings_count_as_release_inputs(self):
+        from maint import release_inputs as ri
+        fp = ri.fingerprint(gate.ROOT, env={"DIAG_PUBLIC_KEY": "KEY-A"})
+        self.assertEqual(fp, ri.fingerprint(gate.ROOT, env={"DIAG_PUBLIC_KEY": " KEY-A\n"}), "whitespace is not a change")
+        notes = f"Solar Master 1.0.500\nsha256: {'a' * 64}\nbuild-inputs: {fp}\n"
+        self.assertFalse(ri.needed(notes, fp), "nothing changed: no release")
+        self.assertTrue(ri.needed(notes, ri.fingerprint(gate.ROOT, env={"DIAG_PUBLIC_KEY": "KEY-B"})), "only the diagnostics key changed")
+        self.assertTrue(ri.needed(notes, ri.fingerprint(gate.ROOT, env={})), "the key was removed")
+        self.assertTrue(ri.needed("Solar Master 1.0.37\nsha256: " + "b" * 64, fp), "a release from before this mechanism (v1.0.37)")
+        self.assertNotEqual(fp, ri.fingerprint(gate.ROOT, env={"DIAG_PUBLIC_KEY": "KEY-A"}, rev="HEAD~1") if
+                            subprocess.run(["git", "-C", gate.ROOT, "diff", "--quiet", "HEAD~1", "HEAD", "--", *ri.PATHS]).returncode else "x")
+
+
 class WorkflowPolicyTest(unittest.TestCase):
     """Signing isolation, mandatory CI and who may act: the release machinery's own configuration."""
     WF = os.path.join(gate.ROOT, ".github", "workflows")
@@ -390,10 +406,42 @@ class WorkflowPolicyTest(unittest.TestCase):
         steps = {st.get("name"): st for st in sign["steps"]}
         self.assertIn("needs.build.outputs.unsigned_sha", steps["The file is the tested one"]["run"])
         self.assertIn("109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261", steps["Signing and package evidence"]["run"])
-        rel = [st for st in sign["steps"] if "action-gh-release" in str(st.get("uses"))][0]
-        self.assertIn("refs/heads/main", rel["if"]); self.assertIn("release_needed == 'true'", rel["if"])
+        self.assertFalse(any("action-gh-release" in str(st.get("uses")) for st in sign["steps"]), "signing does not publish")
+        self.assertEqual(sign["permissions"]["contents"], "read")
+        verify = jobs["release-verify"]
+        self.assertIn("sign", verify["needs"]); self.assertNotIn("secrets.", json.dumps(verify))
+        vtext = json.dumps(verify)
+        self.assertIn("another certificate", vtext); self.assertIn("version code not higher", vtext); self.assertIn("application-debuggable", vtext)
+        pub = jobs["publish"]
+        self.assertEqual(sorted(pub["needs"]), ["build", "release-verify", "sign"])
+        self.assertIn("refs/heads/main", pub["if"]); self.assertIn("release_needed == 'true'", pub["if"])
+        rel = [st for st in pub["steps"] if "action-gh-release" in str(st.get("uses"))][0]
+        self.assertIn("build-inputs: ${{ needs.build.outputs.build_inputs }}", rel["with"]["body"])
+        need = [st for st in jobs["build"]["steps"] if st.get("name") == "Release needed?"][0]
+        self.assertIn("maint.release_inputs", need["run"])
         self.assertEqual(b["permissions"], {"contents": "read"})
         self.assertIn("refs/heads/main", jobs["android-device"]["if"]); self.assertIn("claude/maint-", jobs["android-device"]["if"])
+
+    def test_the_intake_keeps_its_secrets_from_the_agent_and_one_expiring_store(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "private-repo", ".github", "workflows", "intake.yml")) as f:
+            import yaml
+            w = yaml.safe_load(f)
+        steps = w["jobs"]["intake"]["steps"]
+        text = json.dumps(steps)
+        ledger = [st for st in steps if st.get("with", {}).get("repository") == "nisar87/solar-master-ledger"][0]
+        self.assertEqual(ledger["with"]["token"], "${{ secrets.LEDGER_PUSH_TOKEN }}", "the ledger lives in a repository without secrets")
+        tool = [st for st in steps if st.get("with", {}).get("repository") == "nisar87/Inverter_Management"][0]
+        self.assertEqual(tool["with"]["ref"], "${{ vars.INTAKE_TOOLS_COMMIT }}")
+        verify = [st for st in steps if (st.get("name") or "").startswith("Verify the reviewed code")][0]["run"]
+        self.assertIn("INTAKE_TOOLS_TREE", verify); self.assertIn("--require-hashes", verify)
+        order = [st.get("name") or st.get("uses", "") for st in steps]
+        self.assertLess(order.index("Verify the reviewed code and install pinned dependencies"), order.index("Fetch, verify and file new batches"),
+                        "the secrets reach only verified code")
+        up = [st for st in steps if "upload-artifact" in str(st.get("uses"))][0]
+        self.assertLessEqual(up["with"]["retention-days"], 31)
+        prune = order.index("Keep only the newest store (older copies would outlive the 30-day retention)")
+        self.assertGreater(prune, order.index(up["uses"])); self.assertIn("-X DELETE", text)
+        self.assertNotIn("git add -A diagnostics", text, "raw lines never enter Git")
 
     def test_release_and_rollback_never_write_main_directly(self):
         r = self.load("maintenance-release.yml")

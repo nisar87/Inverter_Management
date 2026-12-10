@@ -15,6 +15,7 @@ Environment=SHARED_FILE=/var/lib/solar-master/shared.jsonl
 Environment=MINUTE_HISTORY_FILE=/var/lib/solar-master/minute-history.jsonl
 Environment=BILLING_EVIDENCE_FILE=/var/lib/solar-master/billing-evidence.jsonl
 Environment=TLS_DIR=/var/lib/solar-master/tls
+Environment=VAULT_STATE_FILE=/var/lib/solar-master/vault-state.json
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
 NoNewPrivileges=true

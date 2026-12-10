@@ -393,12 +393,13 @@ if (require.main === module) {
     bind = '127.0.0.1';
   } else { console.error('Set TLS_MODE=local (with HOST_NAMES) or TLS_MODE=proxy (with an https PUBLIC_URL).'); process.exit(1); }
   // Audit item 3: the server seals its own configuration into the vault (after `node vault.js init`), now and once a day.
-  const { VaultState, installationOf } = require('./vault');
-  const vaultState = new VaultState(e.VAULT_STATE_FILE || path.join(__dirname, 'vault-state.json'));
+  const { VaultState, installationOf, stateFile: vaultStateFile } = require('./vault');
+  const vaultState = new VaultState(vaultStateFile(e));
   let vaultCurrent = null;
   const resealVault = () => { try { vaultCurrent = vaultState.refresh(process.env, installationOf({ tlsInstallation: tls && tls.installation, publicUrl })); }
     catch (err) { console.error('Vault: ' + err.message); vaultCurrent = null; } };
-  resealVault(); setInterval(resealVault, 86_400_000);
+  // Hourly: a vault initialised after start-up, or a changed configuration, is sealed within the hour (unchanged = no new copy).
+  resealVault(); setInterval(resealVault, 3_600_000);
   const vault = { current: () => vaultCurrent };
   const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault });
   if (tls) setInterval(() => {

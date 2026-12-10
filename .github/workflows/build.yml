@@ -13,6 +13,7 @@ jobs:
     outputs:
       unsigned_sha: ${{ steps.unsigned.outputs.sha }}
       release_needed: ${{ steps.need.outputs.release }}
+      build_inputs: ${{ steps.need.outputs.build_inputs }}
     env:
       # M02: the maintenance intake's public key (a repository variable, not a secret). Empty = diagnostic uploads stay off.
       DIAG_PUBLIC_KEY: ${{ vars.DIAG_PUBLIC_KEY }}
@@ -127,13 +128,14 @@ jobs:
       - name: Credential scan (APK contents)
         run: python3 scripts/secret_scan.py files SolarMaster-1.0.${{ github.run_number }}-unsigned.apk
       - name: Release needed?
-        # M04: no release when nothing that goes into the app changed since the last one (e.g. a server-only or documentation fix).
+        # Audit item 4: a release is needed when anything that goes into the APK changed since the latest published release —
+        # the app source and build files, and build settings such as DIAG_PUBLIC_KEY (fingerprint in the release notes).
         id: need
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          last=$(git tag --list 'v1.0.*' --sort=-v:refname | head -1)
-          if [ -n "$last" ] && git diff --quiet "$last" HEAD -- app/ build.gradle.kts settings.gradle.kts gradle.properties gradle/; then
-            echo "::notice::The app is unchanged since $last: no new release."; echo "release=false" >> "$GITHUB_OUTPUT"
-          else echo "release=true" >> "$GITHUB_OUTPUT"; fi
+          gh release view -R ${{ github.repository }} --json body -q .body > "$RUNNER_TEMP/previous-notes.txt" 2>/dev/null || : > "$RUNNER_TEMP/previous-notes.txt"
+          (cd tools/maintenance && python3 -m maint.release_inputs ../.. "$RUNNER_TEMP/previous-notes.txt") | tee -a "$GITHUB_OUTPUT" | sed 's/^/RELEASE_INPUTS /'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-unsigned
@@ -162,17 +164,33 @@ jobs:
       - name: Compile instrumentation
         run: bash scripts/gradle_retry.sh assembleDebug assembleDebugAndroidTest assembleBenchmark --no-daemon
       - name: Build the base for the update and rollback check
-        # Audit item 2: maintenance and rollback branches are checked against main; main against the previous release; other branches
-        # against the accepted baseline 487735a.
+        # Audit items 1-2: maintenance and rollback branches are checked against main; every other branch (and main itself) against
+        # the latest PUBLISHED release — today v1.0.37, so this is the real first-release path: schema 1 → current.
         run: |
+          set -e
           case "$GITHUB_REF" in
             refs/heads/claude/maint-*|refs/heads/claude/rollback-*) BASE=origin/main ;;
-            refs/heads/main) BASE=$(git tag --list 'v1.0.*' --sort=-v:refname | head -1) ;;
-            *) BASE=487735a7275af29db63556d50e7effa76da0ac66 ;;
+            *) BASE=$(git tag --list 'v1.0.*' --sort=-v:refname | head -1) ;;
           esac
           echo "UPGRADE_BASE=$BASE" >> "$GITHUB_ENV"
           git worktree add -q "$RUNNER_TEMP/base" "$BASE"
-          (cd "$RUNNER_TEMP/base" && bash scripts/gradle_retry.sh assembleDebug --no-daemon)
+          # A throwaway TEST key (not a secret, never used for a release): older releases refuse to build without a keystore, and
+          # the two debug builds must carry the same signer so one can be installed over the other.
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.keystore" -storepass test-only -keypass test-only -alias test -keyalg RSA \
+            -keysize 2048 -validity 2 -dname "CN=Upgrade check test key" >/dev/null 2>&1
+          (
+            cd "$RUNNER_TEMP/base"
+            export KEYSTORE_FILE="$RUNNER_TEMP/test.keystore" KEYSTORE_PASSWORD=test-only KEY_ALIAS=test KEY_PASSWORD=test-only
+            if [ -f scripts/gradle_retry.sh ]; then bash scripts/gradle_retry.sh assembleDebug --no-daemon
+            else for i in 1 2 3; do gradle assembleDebug --no-daemon && break; sleep 60; done; fi
+            test -f app/build/outputs/apk/debug/app-debug.apk
+          )
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir -p "$RUNNER_TEMP/upgrade"
+          for x in base:"$RUNNER_TEMP/base" head:"$GITHUB_WORKSPACE"; do
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/test.keystore" --ks-pass pass:test-only --key-pass pass:test-only --ks-key-alias test \
+              --out "$RUNNER_TEMP/upgrade/${x%%:*}.apk" "${x#*:}/app/build/outputs/apk/debug/app-debug.apk"
+          done
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -205,9 +223,16 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      contents: write
+      contents: read
       actions: read
     steps:
+      - name: Release environment protection (reported)
+        # Audit item 6: shows whether the owner restricted the release environment (scripts/protect-github.sh). It cannot show
+        # where the secrets are stored; delete the repository-level copies so only this environment holds them.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/environments/release -q '"RELEASE_ENVIRONMENT branch_policy=" + ((.deployment_branch_policy // {}) | tostring) + " reviewers=" + ([.protection_rules[]? | select(.type=="required_reviewers")] | length | tostring)' 2>/dev/null || echo "RELEASE_ENVIRONMENT unreadable"
       - name: Fetch the tested, unsigned release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -253,12 +278,104 @@ jobs:
         with:
           name: SolarMaster-apk
           path: SolarMaster-1.0.${{ github.run_number }}.apk
+
+  release-verify:
+    # Audit item 6: the ACTUAL signed release APK (not a debug build) on the emulator: it must start without a crash, and it must
+    # install over the latest PUBLISHED release as an update — same package, higher version, the SAME signing certificate — and
+    # start again. A different certificate means phones running that release could not take this update: the run fails.
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch the signed APK and the latest published release
+        run: |
+          set -e
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n SolarMaster-apk
+          mv SolarMaster-1.0.${{ github.run_number }}.apk new.apk
+          TAG=$(gh release view -R ${{ github.repository }} --json tagName -q .tagName 2>/dev/null || true)
+          echo "PREVIOUS_TAG=$TAG" >> "$GITHUB_ENV"
+          if [ -n "$TAG" ]; then
+            gh release download "$TAG" -R ${{ github.repository }} -p '*.apk' -O previous.apk
+            want=$(gh release view "$TAG" -R ${{ github.repository }} --json body -q .body | sed -n 's/^sha256: *\([0-9a-f]\{64\}\).*/\1/p' | head -1)
+            have=$(sha256sum previous.apk | cut -d' ' -f1)
+            echo "RELEASE_VERIFY previous=$TAG sha256=$have notes=${want:-none}"
+            [ -z "$want" ] || [ "$want" = "$have" ] || { echo "::error::$TAG does not match its published checksum"; exit 1; }
+          fi
+      - name: Same package, higher version, same certificate
+        run: |
+          set -e
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cert() { "$BT/apksigner" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1; }
+          pkg() { "$BT/aapt2" dump badging "$1" | sed -n "s/^package: name='\([^']*\)' versionCode='\([0-9]*\)'.*/\1 \2/p"; }
+          echo "RELEASE_VERIFY new $(pkg new.apk) cert=$(cert new.apk)"
+          if "$BT/aapt2" dump badging new.apk | grep -q application-debuggable; then echo "::error::release APK is debuggable"; exit 1; fi
+          if [ -f previous.apk ]; then
+            echo "RELEASE_VERIFY previous $(pkg previous.apk) cert=$(cert previous.apk)"
+            [ "$(pkg previous.apk | cut -d' ' -f1)" = "$(pkg new.apk | cut -d' ' -f1)" ] || { echo "::error::different package"; exit 1; }
+            [ "$(pkg new.apk | cut -d' ' -f2)" -gt "$(pkg previous.apk | cut -d' ' -f2)" ] || { echo "::error::version code not higher than $PREVIOUS_TAG"; exit 1; }
+            [ "$(cert previous.apk)" = "$(cert new.apk)" ] || { echo "::error::$PREVIOUS_TAG was signed with another certificate: phones running it cannot update to this release"; exit 1; }
+          fi
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Write the emulator check
+        run: |
+          cat > release-check.sh <<'SH'
+          set -u
+          PKG=pk.nisar.solarmaster; FAIL=0
+          start() {
+            adb logcat -b all -c; adb shell am start -W -n $PKG/.MainActivity >/dev/null 2>&1; sleep 15
+            pid=$(adb shell pidof $PKG | tr -d '\r'); crashes=$(adb logcat -d -b crash | grep -c "$PKG" || true)
+            adb shell am force-stop $PKG; sleep 2
+            echo "RELEASE_VERIFY $1 running=$([ -n "$pid" ] && echo yes || echo no) crashes=$crashes"
+            [ -n "$pid" ] && [ "$crashes" = "0" ] || FAIL=1
+          }
+          if [ -f previous.apk ]; then
+            adb install previous.apk >/dev/null && start previous-release
+            adb install -r new.apk >/dev/null && echo "RELEASE_VERIFY update-installed $(adb shell dumpsys package $PKG | grep -m1 versionCode | tr -s ' ')" || { echo "RELEASE_VERIFY update refused"; FAIL=1; }
+            start updated-release
+            adb uninstall $PKG >/dev/null
+          fi
+          adb install new.apk >/dev/null && start fresh-install
+          echo "RELEASE_VERIFY result=$([ $FAIL = 0 ] && echo PASSED || echo FAILED)"
+          exit $FAIL
+          SH
+      - uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: bash release-check.sh
+
+  publish:
+    # Only on main, only after the signed APK passed release-verify, and only when the build inputs changed.
+    needs: [build, sign, release-verify]
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.release_needed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Fetch the verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n SolarMaster-apk
+          echo "SHA=$(sha256sum SolarMaster-1.0.${{ github.run_number }}.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
-        if: github.ref == 'refs/heads/main' && needs.build.outputs.release_needed == 'true'
         with:
           tag_name: v1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           name: Solar Master 1.0.${{ github.run_number }}
           body: |
             Solar Master 1.0.${{ github.run_number }}
-            sha256: ${{ steps.sha.outputs.sha }}
+            sha256: ${{ env.SHA }}
+            build-inputs: ${{ needs.build.outputs.build_inputs }}
           files: SolarMaster-1.0.${{ github.run_number }}.apk

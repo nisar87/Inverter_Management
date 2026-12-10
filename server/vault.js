@@ -12,7 +12,7 @@
 // The server keeps the random data key in its private state file (chmod 600, next to server.env), so it can re-seal by itself
 // whenever the configuration changes; the sequence number rises each time. The controlling phone fetches the sealed vault over the
 // authenticated device channel and stores it in the owner's Drive (SolarMaster-vault/<installation>/), never replacing a newer one.
-// The sequence number is at least the sealing time in seconds, so a vault sealed by a rebuilt server is newer than the old one.
+// The sequence number is at least the sealing time in milliseconds, so a vault sealed by a rebuilt server is newer than the old one.
 //
 // A vault holds configuration and credentials only: never the authority journal, device credentials, pending commands or
 // commissioning approvals. Restoring it therefore never restores who controls the installation: phones are enrolled again.
@@ -34,6 +34,10 @@ const SERVER_FIELDS = ['SOLAR_API_KEY', 'TUYA_DEVICE_ID', 'TUYA_LOCAL_KEY', 'PAS
   'AI_INPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK', 'AI_CAP_MICRO_USD', 'TLS_MODE', 'HOST_NAMES', 'PUBLIC_URL'];
 const NEVER = ['authority', 'deviceToken', 'device_token', 'pendingCommands', 'commands', 'commissioning', 'controller', 'AUTHORITY_FILE'];
 const INSTALLATION = /^(inst-[a-f0-9]{32}|origin-[a-f0-9]{16})$/;
+// Audit item 2: ONE location for the vault state, used by the CLI, the server and the systemd unit alike.
+const DEFAULT_STATE_FILE = '/var/lib/solar-master/vault-state.json';
+const DEFAULT_TLS_DIR = '/var/lib/solar-master/tls';
+const stateFile = (env = process.env) => env.VAULT_STATE_FILE || DEFAULT_STATE_FILE;
 
 function newRecoveryKey() {
   let s = '';
@@ -101,6 +105,28 @@ function outline(text) {
   } catch (e) { return null; }
 }
 
+/**
+ * Audit item 3: on a rebuilt server the LOGICAL installation identity is restored — the id phones, archives and learned knowledge
+ * are bound to — while the TLS key, certificate and the authority journal are created fresh. Writes <tlsDir>/installation-id before
+ * the server first starts (the server then makes a new key and certificate for that id). Refuses to replace a different id.
+ */
+function restoreInstallation(installation, tlsDir) {
+  const m = /^inst-([a-f0-9]{32})$/.exec(installation || '');
+  if (!m) return 'not needed (installation named by its public address)';
+  fs.mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
+  const f = path.join(tlsDir, 'installation-id');
+  if (fs.existsSync(f)) {
+    const have = fs.readFileSync(f, 'utf8').trim();
+    if (have === m[1]) return 'already in place';
+    throw new Error(`${f} holds another installation id; move that TLS directory away first`);
+  }
+  for (const stale of ['host-key.pem', 'host-cert.pem', 'rotation.json', 'host-key.pem.next']) {
+    if (fs.existsSync(path.join(tlsDir, stale))) throw new Error(`${tlsDir} already has a TLS identity; restore into an empty directory`);
+  }
+  writeAtomic(f, m[1] + '\n');
+  return 'restored';
+}
+
 /** { contents, installation, seq }, or null for a wrong key or an altered or relabelled vault. */
 function open(text, recovery) {
   try {
@@ -149,24 +175,28 @@ class VaultState {
     const s = this.read();
     const contents = fromServerSettings(env); const h = hashOf(contents);
     if (s.sealed && s.hash === h && s.installation === installation) return { installation, seq: s.seq, vault: s.sealed };
-    const seq = Math.max(s.seq + 1, Math.floor(now / 1000));   // rises across hosts too: a restored server's vault is newer
+    const seq = Math.max(s.seq + 1, now);   // milliseconds: rises across hosts too, so a rebuilt server's vault is newer
     const sealed = seal(contents, Buffer.from(s.dataKey, 'base64'), s.wrap, { installation, seq, now });
     writeAtomic(this.file, JSON.stringify({ ...s, seq, hash: h, installation, sealed }));
     return { installation, seq, vault: sealed };
   }
 }
 
-module.exports = { seal, open, outline, newKeys, newRecoveryKey, normalize, format, toServerSettings, fromServerSettings, installationOf, VaultState, writeAtomic, SERVER_FIELDS };
+module.exports = { seal, open, outline, newKeys, newRecoveryKey, normalize, format, toServerSettings, fromServerSettings, installationOf, VaultState, writeAtomic,
+  restoreInstallation, stateFile, DEFAULT_STATE_FILE, DEFAULT_TLS_DIR, SERVER_FIELDS };
 
 if (require.main === module) {
-  const [cmd, a, b] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const opt = (name, dflt) => { const i = args.indexOf(name); if (i < 0) return dflt; const v = args[i + 1]; args.splice(i, 2); return v; };
+  const tlsDir = opt('--tls-dir', process.env.TLS_DIR || DEFAULT_TLS_DIR);
+  const [cmd, a, b] = args;
   const envFile = require('./env-file');
-  const stateFile = process.env.VAULT_STATE_FILE || '/var/lib/solar-master/vault-state.json';
+  const vaultStateFile = stateFile();
   try {
     if (cmd === 'init') {
-      const key = new VaultState(stateFile).init();
+      const key = new VaultState(vaultStateFile).init();
       // The only time the key exists outside the owner's notes.
-      process.stdout.write(`Vault state created at ${stateFile}. The server seals the vault itself and the controlling phone stores it in Drive.\n` +
+      process.stdout.write(`Vault state created at ${vaultStateFile}. The server seals the vault itself and the controlling phone stores it in Drive.\n` +
         `Vault recovery key (write it down; keep it away from Drive, from the phone and from the backup recovery key):\n  ${format(key)}\n`);
     } else if (cmd === 'open' && a && b) {
       if (fs.existsSync(b)) throw new Error(`${b} exists; restore into a new file`);
@@ -174,9 +204,12 @@ if (require.main === module) {
       const o = open(fs.readFileSync(a, 'utf8'), key);
       if (!o) { console.error('That key does not open this vault, or the vault was altered.'); process.exit(1); }
       const settings = toServerSettings(o.contents);
+      const identity = restoreInstallation(o.installation, tlsDir);
       envFile.write(b, settings);
-      console.log(`Restored ${Object.keys(settings).length} settings of ${o.installation} (vault #${o.seq}) to ${b} (chmod 600). ` +
-        'Phones must be enrolled again; no authority, command or approval was restored.');
-    } else { console.error('Usage: node vault.js init | node vault.js open <vault.smv> <env-file>  (key on stdin)'); process.exit(2); }
+      console.log(`Restored ${Object.keys(settings).length} settings of ${o.installation} (vault #${o.seq}) to ${b} (chmod 600); ` +
+        `installation identity: ${identity} (${tlsDir}). A new TLS key and a new authority journal are created at start-up: pair the ` +
+        'phones again from the new QR; their archives and learned knowledge continue under the same installation. ' +
+        'No authority, command or approval was restored.');
+    } else { console.error('Usage: node vault.js init | node vault.js open <vault.smv> <env-file> [--tls-dir DIR]  (key on stdin; VAULT_STATE_FILE, TLS_DIR as in solar-master.service)'); process.exit(2); }
   } catch (e) { console.error('Vault: ' + e.message); process.exit(1); }
 }

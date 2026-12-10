@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Audit item 2: data for the upgrade / rollback check on the emulator — an installation that has been used, not an empty one.
 
-  upgrade_fixture.py build <schemas dir> <out dir>    databases at the newest schema version of that tree, rows in every table
+  upgrade_fixture.py build <base tree> <head schemas> <out>   databases at the BASE release's schema versions, rows in every table
+  upgrade_fixture.py same-schemas <tree a> <tree b>         exit 0 when both use the same database versions
   upgrade_fixture.py snapshot <dir with pulled files>  JSON: schema version, identity, rows per table, preference keys
   upgrade_fixture.py compare <before.json> <after.json>  exit 1 when data, schema or settings were lost or reset
 
@@ -33,44 +34,82 @@ def value(affinity, i, col):
     return f"upgrade-check-{col}-{i}"
 
 
-def build(schemas, out):
-    os.makedirs(out, exist_ok=True)
-    made = {}
-    for d, name in DB_FILES.items():
-        versions = sorted(int(os.path.basename(p)[:-5]) for p in glob.glob(os.path.join(schemas, d, "*.json")))
-        if not versions:
-            continue
-        with open(os.path.join(schemas, d, f"{versions[-1]}.json")) as f:
-            db = json.load(f)["database"]
-        path = os.path.join(out, name)
-        if os.path.exists(path):
-            os.remove(path)
-        con = sqlite3.connect(path)
-        con.execute("PRAGMA foreign_keys=OFF")
-        for e in db["entities"]:
+def db_version(tree, cls):
+    """The version in the @Database annotation of [cls] in the source tree [tree], or None when the tree has no such database."""
+    for p in glob.glob(os.path.join(tree, "app/src/main/java/pk/nisar/solarmaster/data/db/*.kt")):
+        with open(p, encoding="utf-8") as f:
+            src = f.read()
+        m = re.search(r"@Database\(([^@]*?)\)\s*(?:internal\s+|public\s+)?abstract\s+class\s+" + cls + r"\b", src, re.S)
+        if m:
+            v = re.search(r"version\s*=\s*(\d+)", m.group(1))
+            return int(v.group(1)) if v else None
+    return None
+
+
+def create(path, version, json_db=None, sql=None):
+    """A database at [version] as the app would have it: Room's exported schema (with its identity), or for releases that exported
+    none, the schema rebuilt from the migration history without room_master_table — Room then validates the tables itself and
+    records its identity, exactly as for a database it did not create."""
+    if os.path.exists(path):
+        os.remove(path)
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA foreign_keys=OFF")
+    if json_db:
+        for e in json_db["entities"]:
             con.execute(e["createSql"].replace("${TABLE_NAME}", e["tableName"]))
             for ix in e.get("indices", []):
                 con.execute(ix["createSql"].replace("${TABLE_NAME}", e["tableName"]))
-        for v in db.get("views", []):
+        for v in json_db.get("views", []):
             con.execute(v["createSql"].replace("${VIEW_NAME}", v["viewName"]))
-        for q in db.get("setupQueries", []):
+        for q in json_db.get("setupQueries", []):
             con.execute(q)
-        seeded = 0
-        for e in db["entities"]:
-            cols = [c for c in e["fields"]]
-            ok = 0
-            for i in range(ROWS):
-                vals = [value(c.get("affinity"), i, c["columnName"]) for c in cols]
-                try:
-                    con.execute(f"INSERT INTO `{e['tableName']}` ({','.join('`'+c['columnName']+'`' for c in cols)}) VALUES ({','.join('?'*len(cols))})", vals)
-                    ok += 1
-                except sqlite3.DatabaseError:
-                    pass
-            seeded += ok > 0
-        con.execute(f"PRAGMA user_version={db['version']}")
-        con.commit(); con.close()
-        made[name] = {"version": db["version"], "tables": len(db["entities"]), "seeded": seeded}
+    else:
+        con.executescript(sql)
+    seeded = 0
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('android_metadata','room_master_table')")]
+    for t in tables:
+        cols = [(r[1], r[2]) for r in con.execute(f"PRAGMA table_info(`{t}`)")]
+        ok = 0
+        for i in range(ROWS):
+            vals = [value(affinity(typ), i, c) for c, typ in cols]
+            try:
+                con.execute(f"INSERT INTO `{t}` ({','.join('`'+c+'`' for c, _ in cols)}) VALUES ({','.join('?'*len(cols))})", vals)
+                ok += 1
+            except sqlite3.DatabaseError:
+                pass
+        seeded += ok > 0
+    con.execute(f"PRAGMA user_version={version}")
+    con.commit(); con.close()
+    return {"version": version, "tables": len(tables), "seeded": seeded, "identity": bool(json_db)}
+
+
+def affinity(typ):
+    t = (typ or "").upper()
+    return "INTEGER" if "INT" in t else "REAL" if any(k in t for k in ("REAL", "FLOA", "DOUB")) else "BLOB" if "BLOB" in t else "TEXT"
+
+
+def build(base_tree, head_schemas, out):
+    """Databases of the BASE release's schema versions (read from its source), filled with rows."""
+    os.makedirs(out, exist_ok=True)
+    made = {}
+    for cls_path, name in DB_FILES.items():
+        cls = cls_path.rsplit(".", 1)[1]
+        v = db_version(base_tree, cls)
+        if v is None:
+            continue
+        exported = os.path.join(base_tree, "app/schemas", cls_path, f"{v}.json")
+        if os.path.exists(exported):
+            with open(exported) as f:
+                made[name] = create(os.path.join(out, name), v, json_db=json.load(f)["database"])
+        elif name == "history.db" and os.path.exists(os.path.join(head_schemas, "history-sql", f"{v}.sql")):
+            with open(os.path.join(head_schemas, "history-sql", f"{v}.sql")) as f:
+                made[name] = create(os.path.join(out, name), v, sql=f.read())
     print("UPGRADE_FIXTURE " + json.dumps(made, sort_keys=True))
+
+
+def versions(tree):
+    """{database file: version} of a source tree (for deciding whether a rollback is a downgrade)."""
+    return {name: db_version(tree, p.rsplit(".", 1)[1]) for p, name in DB_FILES.items() if db_version(tree, p.rsplit(".", 1)[1]) is not None}
 
 
 def snapshot(d):
@@ -124,7 +163,11 @@ def compare(before_path, after_path):
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "build":
-        build(sys.argv[2], sys.argv[3])
+        build(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif cmd == "same-schemas":        # exit 0 when both trees use the same database versions (a rollback is then not a downgrade)
+        a, b = versions(sys.argv[2]), versions(sys.argv[3])
+        print("UPGRADE_SCHEMAS " + json.dumps({"base": a, "head": b}))
+        sys.exit(0 if a == b else 1)
     elif cmd == "snapshot":
         snapshot(sys.argv[2])
     elif cmd == "compare":

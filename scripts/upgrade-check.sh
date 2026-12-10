@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Audit item 2: installs FROM over a used installation, then TO over it (an update, or a rollback when TO is older code), and
 # proves that the app starts, nothing crashes, no database row, schema version or setting is lost, and the databases are intact.
-#   scripts/upgrade-check.sh <from.apk> <to.apk> <schemas dir of FROM> <label>
+#   scripts/upgrade-check.sh <from.apk> <to.apk> <source tree of FROM> <schemas dir of the newest code> <label>
+# The databases are made at FROM's own schema versions (read from its source), so a release that exported no schema (v1.0.37:
+# history.db version 1) is covered as well. Both APKs must be signed with the same (test) key.
 set -u
-FROM=$1; TO=$2; SCHEMAS=$3; LABEL=$4
+FROM=$1; TO=$2; FROM_TREE=$3; SCHEMAS=$4; LABEL=$5
 PKG=pk.nisar.solarmaster
 W=$(mktemp -d)
 pull() {  # databases and settings of the stopped app into $1
@@ -37,7 +39,7 @@ FAIL=0
 adb uninstall $PKG >/dev/null 2>&1
 adb install -r "$FROM" >/dev/null || { echo "UPGRADE_CHECK $LABEL install-from failed"; exit 1; }
 start_and_check first-start-from || FAIL=1                       # FROM creates its own settings
-python3 scripts/upgrade_fixture.py build "$SCHEMAS" "$W/fixture"    # a used installation's databases
+python3 scripts/upgrade_fixture.py build "$FROM_TREE" "$SCHEMAS" "$W/fixture"    # a used installation's databases
 for f in "$W"/fixture/*.db; do push "$f" "databases/$(basename "$f")"; adb shell "run-as $PKG rm -f databases/$(basename "$f")-wal databases/$(basename "$f")-shm"; done
 pull "$W/p0"
 if [ -f "$W/p0/solar.xml" ]; then

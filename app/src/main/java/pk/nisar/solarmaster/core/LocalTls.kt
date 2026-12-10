@@ -60,6 +60,19 @@ data class TlsAnchor(val origin: String, val pin: String, val installation: Stri
     }
 }
 
+/**
+ * Audit item 3: the anchor an explicit pairing stores. Pairing is the owner's own act (one-time code, host fingerprint confirmed on
+ * screen), so it may name a REBUILT host of the same installation — same installation id, new key — after a complete server
+ * recovery. The keys the phone trusted before for that installation are retired for good, and the rotation floor starts again at the
+ * new anchor's sequence (DeviceLinkRepository). Rotation announcements over the network still never lower the floor.
+ */
+object TlsAnchorPolicy {
+    fun onPairing(previous: TlsAnchor?, fresh: TlsAnchor): TlsAnchor =
+        if (previous != null && previous.installation == fresh.installation && previous.pin != fresh.pin)
+            fresh.copy(retired = (previous.retired + previous.pin + listOfNotNull(previous.nextPin)).filter { it != fresh.pin }.distinct().takeLast(16))
+        else fresh
+}
+
 /** Nothing reached the server: the host's identity did not match, or the installation is not this phone's. */
 class TransportRefused(message: String) : IOException(message)
 
