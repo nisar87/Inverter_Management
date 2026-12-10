@@ -1,22 +1,21 @@
-# LAI-01 … LAI-14 and LAI-FINAL-01 … 08 — final evidence report
+# LAI-01 … LAI-14, LAI-FINAL-01 … 08 and final acceptance — consolidated evidence report
 
 Branch `chatgpt/v2-final-integration`. The final commit and its CI run are named in `LAI_PROGRESS.md`. Nothing has been merged to
 `main` or `dev`, deployed or released. Real actuation stays disabled (`NoActuator`, simulation only). No paid AI call was made, the
 owner's Google account was not authorised, and no live vendor API was used. Status of every requirement, including what remains
 PARTIAL or GATE: `LAI_TRACEABILITY.md`.
 
-## CI evidence (run 48564362864, commit `edb28f2`; later commits are listed in LAI_PROGRESS.md)
+## CI evidence (run 48579395941, commit `c347ddb` — the last code change; the documentation-only commit after it is re-run in full)
 
 | Check | Result |
 |---|---|
-| JVM unit tests | 805 / 805 in 115 suites |
+| JVM unit tests | 806 / 806 in 115 suites |
 | Node server tests | 192 / 192 |
-| Emulator instrumentation | 118 / 118 |
+| Emulator instrumentation | 122 / 122 |
 | Real Room ↔ real Node server | 10 / 10 |
-| Room schema history | versions 1 … 17 consistent; `17.json` committed |
-| Lint | Information 1, Warning 28 (unchanged; the extra one since FINAL is a newer `play-services-auth` notice) |
-| Maven HTTP 429 | resolved: `scripts/gradle_retry.sh` retries only refused or interrupted downloads, and the Gradle cache is writable on this branch; every run since `8309e0e` resolved dependencies |
-| App crashes during the emulator run | 0 (`PROFILE_APP_CRASHES 0`) |
+| Room schema history | versions 1 … 17 consistent |
+| Lint | Information 1, Warning 28 (unchanged) |
+| App crashes during the emulator run | 0 |
 
 ## The installable artifact
 
@@ -27,11 +26,46 @@ PARTIAL or GATE: `LAI_TRACEABILITY.md`.
   - SHA-1 `faac6aaf8314114d1133ed519cc28d988ae317f3`;
   - SHA-256 `109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261`;
   - the build fails on a debug certificate or a debuggable release.
-- Run 48564362864 produced versionCode 302, targetSdk 35, APK SHA-256 `d248e7a7225fbd5851042f069122059f85e1a1add63e69351394e803a49638c7`.
+- Run 48579395941 produced versionCode 305, targetSdk 35, APK SHA-256 `202f70da92236e1e32088eec7164e5b6cda5145f9c98f8d01905e16040f02a59`.
+  The final documentation-only commit produces a new build number and checksum; the owner installs whichever run is quoted at
+  hand-over, after checking its `APK_SHA256` line.
 - A `benchmark` build type exists only for profiling: it is the release configuration signed with the debug key and is never
   distributed.
 
-## What was corrected in this round
+## Final acceptance corrections (review of 10 December, 20:17)
+
+1. **Archive bound to its installation.**
+   - Every manifest carries the installation it belongs to, inside its MAC.
+   - A recovered archive moves to a newly paired installation only when its manifests name that installation. An unrelated
+     installation, or an archive made before pairing, is refused with a message.
+   - A paired phone never continues another installation's archive. A round refuses an archive whose newest record names a
+     different installation.
+2. **Recovery proves nothing about local data.**
+   - After recovery, "verified through" is empty and change-capture entries are kept.
+   - The next archive is a full snapshot. Retention may not prune until that snapshot is verified.
+   - Tested on a phone that already held readings absent from the archive: they are archived by that snapshot and recoverable.
+3. **Archive rounds keep their context.**
+   - Each round captures its installation, controller generation and equipment. Every state write uses the captured installation.
+   - Every authoritative step re-checks the context; a changed context ends the round with "context-changed".
+   - Tested by switching installation in the middle of an upload: nothing is recorded under either installation.
+4. **Maker battery voltages.**
+   - Settings now has the maker's end-of-discharge voltage. Bulk, float, equalisation and end-of-discharge voltages, once the owner
+     confirms them, set:
+     - the full-charge reference;
+     - the absorption reached;
+     - high-voltage exposure;
+     - the low-voltage point used for measured backup.
+   - Without them, analysis is labelled PROVISIONAL and can never raise usable capacity. A lower measurement can still lower it,
+     the cautious direction.
+5. **Dispatched AI requests.**
+   - A request already sent may be charged even if authority changes before the answer arrives. The server reconciles it against the
+     cap like any other call.
+   - The phone records the reply and its cost as not used and learns nothing from it. Documented in `AI_CONFIGURATION.md`.
+6. **Traceability and evidence.** Stale "pending" and "(build)" entries are corrected: rows without a dedicated test now say so.
+   Final-acceptance rows were added to `LAI_TRACEABILITY.md`. This report consolidates the evidence. Short owner instructions are in
+   `OWNER_SETUP.md`.
+
+## What was corrected in the LAI-FINAL round
 
 ### LAI-FINAL-01 Comprehensive AI-assisted learning
 - **Six bounded principle kinds** (`core/Principles.kt`):
@@ -168,17 +202,18 @@ Archive and recovery at scale (through the production repositories, fake Drive):
 
 | Dataset | Result |
 |---|---|
-| 3 years + late import (1 620 000 minute rows), snapshot 12.7 MB, delta 0.35 MB | the upload was resumed after a dropped connection and a killed process, and only the rest of the file was sent; recovery onto an empty database took 139 s; a repeat recovery added 0 rows; peak heap 38 MB of 192 MB |
+| 3 years + late import (1 620 000 minute rows), snapshot 12.7 MB, delta 0.35 MB | the interrupted first round (export plus upload until the kill) took 105 s; the upload resumed, sending only the rest of the file; recovery onto an empty database took 104 s; a repeat recovery added 0 rows; peak heap 38 MB of 192 MB (run 48579395941) |
 | 1 year (525 600 rows), passphrase package 4.2 MB | export 23.5 s, review 15.3 s, restore 32.0 s, repeat 46.4 s, peak heap 19 MB |
 
 ## Remaining limitations
 
 - The benefit of the grid-budget and economic principles cannot be scored per night while switching is simulated. They are verified
   only not to change safety outcomes.
-- Full-charge reference and exposure thresholds of the per-bank ledger are fixed by chemistry family (lead-acid or lithium); the maker's
-  own voltages are not used for them yet.
-- Recovery of three years takes about 2.5 minutes on the emulator, because the archive is read twice: once to review it, once to
-  apply it.
+- Battery analysis stays provisional until the owner enters and confirms the maker's voltages (see `OWNER_SETUP.md`).
+- Some episode context has no dedicated test (it is marked so in the traceability): outages, settings, harvest and forecast error kept
+  with each night.
+- Recovery of three years takes under 2 minutes on the emulator, because the archive is read twice: once to review it, once to
+  apply it. A full snapshot follows each recovery.
 
 ## External blockers (owner; nothing done)
 

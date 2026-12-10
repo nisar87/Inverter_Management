@@ -30,6 +30,8 @@ All eighteen section-19 scenarios have a named automated test (see `LAI_TRACEABI
 | `ee3f476` | Three-year archive test; frame time split UI vs render; release-configuration profiling |
 | `edb28f2` | Lifecycle tests, Drive disconnect/reconnect, AI allowance priority, owner guides — CI run 48564362864 fully green (JVM 805, server 192, emulator 118 + Room/Node 10) |
 | `a3f1e60` | Change capture bounded on phones without authority |
-| final | This report, the ledger device test — see the commit and run quoted in the reply to the owner |
+| `ec59b33` | Per-bank ledger device test, reports — CI run 48571397150 fully green |
+| `c347ddb` | Final acceptance items 1–5 — CI run 48579395941 fully green (JVM 806, server 192, emulator 122 + Room/Node 10) |
+| final | Consolidated traceability, report and owner instructions (documentation only) |
 
 Requirement detail: `LAI_TRACEABILITY.md`. Evidence: `LAI_FINAL_REPORT.md`. Owner setup: `GOOGLE_DRIVE_SETUP.md`, `AI_CONFIGURATION.md`.

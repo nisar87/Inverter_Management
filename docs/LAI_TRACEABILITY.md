@@ -18,10 +18,10 @@ A table or a screen on its own never counts as complete.
 |---|---|---|
 | Room-based, not JSON files | CI VERIFIED | Room v16 `experience_episode`, `knowledge_item`, `ai_consultation`, `equipment_profile`, `daily_summary` (`data/db/Experience.kt`); `MIGRATION_15_16`; `UpgradeTest` from released v1 |
 | Situation evidence: installation, equipment epochs, versions, time and season, solar actual and forecast, demand, reserve and uncertainty, meter identity and remaining allowance, constraints, alternatives | IMPLEMENTED | `ExperienceModel.situation/features/strategies`; meter remaining per meter, active meter, essential load, pump state, intent, policy |
-| Situation evidence: recent AC absence, current inverter settings | CI VERIFIED (build) | `PlanOutcomeRepository.evidence`: outages and open minutes in the 24 h before the night, the relevant settings (reserve, bank, chemistry, charging limits) and the principles' effect on the plan (`situation.adjust`) are kept with each episode |
+| Situation evidence: recent AC absence, current inverter settings | IMPLEMENTED (no dedicated test) | `PlanOutcomeRepository.evidence`: outages and open minutes in the 24 h before the night, the relevant settings (reserve, bank, chemistry, charging limits) and the principles' effect on the plan (`situation.adjust`) are kept with each episode |
 | Decision evidence: strategies considered, predictions, confidence, AI consulted, AI rationale, rejected alternatives and reasons, final decision, policy version | CI VERIFIED | `ExperienceEpisode.strategies/chosen/confidence/consultationKey/knowledgeUsed/engineVersion/policyVersion`; `ExperienceRepositoryTest` |
 | Outcome evidence: actual demand, grid during the night, dawn reserve, objective met, keep/revise/retire | CI VERIFIED | `PlanOutcomes.evaluate`; `PlanOutcomeTest`, `ExperienceRepositoryTest` |
-| Outcome evidence: solar harvested, charging exposure, forecast error per episode | CI VERIFIED (build) | day's harvest, issued low forecast and its error, the bank's measured night (`battery`), next day's harvest added once known (`enrichNextDay`); prediction, battery and action judged separately (`ExperienceModel.outcome`) |
+| Outcome evidence: solar harvested, charging exposure, forecast error per episode | IMPLEMENTED (no dedicated test) | day's harvest, issued low forecast and its error, the bank's measured night (`battery`), next day's harvest added once known (`enrichNextDay`); prediction, battery and action judged separately (`ExperienceModel.outcome`) |
 | Simulated / predicted / executed / observed / verified distinguished; a hypothetical is never a success | CI VERIFIED | `DecisionStatus`; `strategyExecuted` only for EXECUTED; `objectiveMet` null for simulated plans; `aNightPlanIsOneEpisodeAndASimulatedOutcomeNeverClaimsSuccess` |
 | Explainable after raw telemetry expires | CI VERIFIED | episodes and summaries are permanent; `RetentionDeviceTest` |
 
@@ -80,7 +80,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Like-for-like comparison; decline lowers planning share | CI VERIFIED | `BatteryLifetime.trend`, `planningFactor` |
 | No invented health, life, electrolyte or temperature | IMPLEMENTED | no such figure exists in code or UI |
 | New bank gets a new model; old record kept | CI VERIFIED | per-epoch records |
-| Throughput, full-charge references, maintenance per bank | IMPLEMENTED | `BatteryLifetimeRepository.ledger` per bank epoch: throughput (one reading per minute; pruned days from verified summaries of that bank), full-charge days, high- and low-voltage minutes, measured nights and nights from full, maintenance records; kept in the profile and shown in Learning |
+| Throughput, full-charge references, maintenance per bank | CI VERIFIED (`KnowledgeLifecycleTest#aBanksLedgerCountsOnlyItsOwnWindowOnce`) | `BatteryLifetimeRepository.ledger` per bank epoch: throughput (one reading per minute; pruned days from verified summaries of that bank), full-charge days, high- and low-voltage minutes, measured nights and nights from full, maintenance records; kept in the profile and shown in Learning |
 
 ## LAI-07 Retention
 
@@ -125,6 +125,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Authority and credentials re-established separately | CI VERIFIED | nothing authority-bound restored |
 | Status: last verified backup, recoverable through, pending, problem | IMPLEMENTED | `ArchiveCard`, Learning view, Home attention |
 | Real Google account on a new phone | GATE | owner authorisation |
+| Archive bound to its installation; recovery proves nothing about local data | CI VERIFIED | see Final acceptance items 1–2 below |
 
 ## LAI-11 Multi-phone
 
@@ -199,8 +200,8 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | F2 Transferable intelligence by physics; principles vs numbers vs observations | CI VERIFIED | `PrincipleTransfer`, `KnowledgeRepository.transfer`, `EquipmentProfiles.Change` | `PrincipleTest#knowledgeTransfersByPhysics…`, `KnowledgeLifecycleTest#aLargerBankKeeps…` |
 | F2 Solar-array and breaker epochs | IMPLEMENTED | `EquipmentIdentity.ARRAY`, profiles | build; server `equipment.epoch` accepts `array` |
 | F2 Caches and async jobs cannot cross installation, equipment or controller | CI VERIFIED | `ExperienceRecall.Scope`, `AsyncAuthority` | `KnowledgeLifecycleTest#theRecallCacheNeverCrosses…`, `#aConsultationBegunUnderAPreviousController…` |
-| F3 Per-bank maintenance, throughput, full-charge references, exposure, performance | CI VERIFIED (pending final run) | `BatteryLifetimeRepository.ledger/refreshLedgers`, `BankLedger` | `KnowledgeLifecycleTest#aBanksLedgerCountsOnlyItsOwnWindowOnce`; shown in Learning |
-| F3 Episode linkage (harvest, forecast error, outages, settings); prediction vs battery vs action | CI VERIFIED (build) | `PlanOutcomeRepository.evidence/enrichNextDay`, `ExperienceModel.outcome` | build; existing episode tests |
+| F3 Per-bank maintenance, throughput, full-charge references, exposure, performance | CI VERIFIED | `BatteryLifetimeRepository.ledger/refreshLedgers`, `BankLedger` | `KnowledgeLifecycleTest#aBanksLedgerCountsOnlyItsOwnWindowOnce`; shown in Learning |
+| F3 Episode linkage (harvest, forecast error, outages, settings); prediction vs battery vs action | IMPLEMENTED (no dedicated test) | `PlanOutcomeRepository.evidence/enrichNextDay`, `ExperienceModel.outcome` | build; existing episode tests |
 | F3 No capacity increase from successful predictions | CI VERIFIED | `EquipmentRecalibration.usableFraction` (measured from a full-charge reference only, lower fifth, never above 0.9) | `EquipmentRecalibrationTest#theShareMovesOnlyWithPhysicalMeasurement…` |
 | F3 Drift detection and reassessment | CI VERIFIED | `KnowledgeDrift`, `KnowledgeRepository.reassessDrift` | `KnowledgeLifecycleTest`, `PrincipleTest` |
 | F4 Bounded streaming (no whole-file reads) | CI VERIFIED | `FileSource`, `HashingOutputStream`, `BoundedBuffer`, streamed download | `MultiYearArchiveTest` (1 620 000 rows, peak heap 39 MB of 192) |
@@ -221,3 +222,14 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | F8 Google setup guide, AI configuration workflow | DONE | `GOOGLE_DRIVE_SETUP.md`, `AI_CONFIGURATION.md`; allowance priority on the server | `ai-consult.test.js#the last quarter…` |
 | F8 Maven 429 | CI VERIFIED | `scripts/gradle_retry.sh`, writable Gradle cache | green runs since `8309e0e` |
 | F8 APK configuration and signing | CI VERIFIED | release build, v2-signed with the owner's key (CN=Solar Master), not debuggable; checked on every build | `APK_SIGNING`, `APK_BADGING` lines |
+
+## Final acceptance (review of 10 December, 20:17)
+
+| Item | Status | Production code | Tests |
+|---|---|---|---|
+| 1 Archive permanently bound to an authenticated installation; adoption only when the manifests name the newly paired installation | CI VERIFIED | `ArchiveManifest.installation` (inside the MAC), `ArchiveRepository.adoptScope`, `recover`, `runOnce` (`foreign-archive`) | `ArchiveDriveTest#afterRecoveryAndFreshPairing…` (unrelated installation first, then its own), `#anArchiveMadeBeforePairingIsNotCarried…` |
+| 2 Recovery onto a non-empty phone marks nothing as archived without proof | CI VERIFIED | `recover`: "verified through" empty, change-capture entries kept, `CAPTURE_GAP` → next archive a full snapshot; retention holds until it is verified | `ArchiveDriveTest#recoveryOntoANonEmptyPhone…` |
+| 3 Archive rounds capture installation, controller generation and equipment; re-checked before authoritative commits; never write into a newly selected installation | CI VERIFIED | `ArchiveRepository.Context`, `allowed()`, scope-bound Store keys | `ArchiveDriveTest#aRoundStartedForOneInstallation…`, `#authorityLostDuringARound…` |
+| 4 Maker-specific battery voltages for health analysis, full-charge references and exposure; provisional otherwise, no unsupported capacity conclusion | CI VERIFIED | `BatteryThresholds` (maker bulk, float, equalisation, end-of-discharge, owner-confirmed); `BatteryLifetime.observe(knee)`, ledger, `usableFraction(thresholdsVerified)`; Settings field for end-of-discharge | `EquipmentRecalibrationTest#withoutTheMakersConfirmedVoltages…`, `KnowledgeLifecycleTest#aBanksLedger…` |
+| 5 A dispatched AI request may be charged after authority changes; cost reconciled, recommendation not applied | CI VERIFIED | `AiConsultant.consult` records reply and cost as not used; server settles every call against the cap; `AI_CONFIGURATION.md` | `KnowledgeLifecycleTest#aConsultationBegunUnderAPreviousController…` |
+| 6 Stale traceability corrected; evidence consolidated; full CI | DONE | this file, `LAI_FINAL_REPORT.md` | final run quoted there |
