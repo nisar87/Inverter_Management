@@ -12,7 +12,9 @@ import pk.nisar.solarmaster.data.db.*
  * the server origin and this phone's device id, so switching to another server or installation never reuses another installation's
  * progress. A run that started for one scope keeps writing only to that scope.
  */
-class RoomSyncStore(private val deviceId: String, private val scope: String = "x") : SyncStore {
+class RoomSyncStore(private val deviceId: String, private val scope: String = "x",
+    /** CP1-07: may this local bill be uploaded now (the authority that confirmed it is the one in force)? */
+    private val billUploadable: (Long) -> Boolean = BillAuthority::uploadable) : SyncStore {
     override fun applyEquipment(current: Map<String, String>, since: Map<String, Long>) {
         for ((kind, id) in current) if (kind in setOf("inverter", "breaker")) {
             Store.quiet(ns + "equip_$kind", id)
@@ -98,7 +100,7 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
 
     // CP1-07: a bill goes up only under the authority that confirmed it; others wait for the owner's review on this controller.
     override fun pendingBills(limit: Int): List<Pair<Long, PortableBill>> = unsent("bill", limit) { after, n ->
-        db().bills().pendingAfter(after, n).filter { BillAuthority.uploadable(it.id) }
+        db().bills().pendingAfter(after, n).filter { billUploadable(it.id) }
             .map { it.id to PortableBill(it.meter, it.revision, it.details.readingDate, it.savedAt, it.provenance, detailsOf(it.details)) }
     }
 

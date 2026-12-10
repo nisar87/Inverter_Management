@@ -27,7 +27,10 @@ object BillAuthority {
     fun of(id: Long): String = Store.s(key(id), "")
 
     /** May this bill be uploaded now? Only under the authority that confirmed it. */
-    fun uploadable(id: Long): Boolean { val a = of(id); return a.isNotEmpty() && a != "standalone" && a == current() }
+    fun uploadable(id: Long): Boolean = uploadable(of(id), current())
+
+    /** Pure rule: only a bill confirmed under exactly the authority in force now, and never a standalone one. */
+    fun uploadable(recorded: String, now: String?): Boolean = recorded.isNotEmpty() && recorded != "standalone" && recorded == now
 
     /**
      * The owner reviews a held bill on the current controller and adopts it: it will be uploaded under this authority. Only the
