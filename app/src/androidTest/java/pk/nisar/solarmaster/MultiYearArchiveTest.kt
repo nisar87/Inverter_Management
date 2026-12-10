@@ -64,7 +64,7 @@ class MultiYearArchiveTest {
 
     @Test fun threeYearsArchiveThroughFailuresAndRecoverExactlyOnceInBoundedMemory() {
         val log = StringBuilder()
-        fun <T> timed(name: String, f: () -> T): T { val t = System.nanoTime(); return f().also { log.append("$name=${(System.nanoTime() - t) / 1_000_000}ms ") } }
+        fun <T> timed(name: String, f: () -> T): T { val t = System.nanoTime(); try { return f() } finally { log.append("$name=${(System.nanoTime() - t) / 1_000_000}ms ") } }
         val recovery = ArchiveRepository.setUp(drive, 1_000L)
         drive.failChunkOnce = drive.chunks + 3                                     // a dropped connection early in the upload
         drive.crashChunkOnce = drive.chunks + 8                                    // and the process killed a little later

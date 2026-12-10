@@ -18,10 +18,10 @@ A table or a screen on its own never counts as complete.
 |---|---|---|
 | Room-based, not JSON files | CI VERIFIED | Room v16 `experience_episode`, `knowledge_item`, `ai_consultation`, `equipment_profile`, `daily_summary` (`data/db/Experience.kt`); `MIGRATION_15_16`; `UpgradeTest` from released v1 |
 | Situation evidence: installation, equipment epochs, versions, time and season, solar actual and forecast, demand, reserve and uncertainty, meter identity and remaining allowance, constraints, alternatives | IMPLEMENTED | `ExperienceModel.situation/features/strategies`; meter remaining per meter, active meter, essential load, pump state, intent, policy |
-| Situation evidence: recent AC absence, current inverter settings | PARTIAL | grid state over the night is part of the outcome (`GridDuringNight`); the settings snapshot is not copied into the episode |
+| Situation evidence: recent AC absence, current inverter settings | CI VERIFIED (build) | `PlanOutcomeRepository.evidence`: outages and open minutes in the 24 h before the night, the relevant settings (reserve, bank, chemistry, charging limits) and the principles' effect on the plan (`situation.adjust`) are kept with each episode |
 | Decision evidence: strategies considered, predictions, confidence, AI consulted, AI rationale, rejected alternatives and reasons, final decision, policy version | CI VERIFIED | `ExperienceEpisode.strategies/chosen/confidence/consultationKey/knowledgeUsed/engineVersion/policyVersion`; `ExperienceRepositoryTest` |
 | Outcome evidence: actual demand, grid during the night, dawn reserve, objective met, keep/revise/retire | CI VERIFIED | `PlanOutcomes.evaluate`; `PlanOutcomeTest`, `ExperienceRepositoryTest` |
-| Outcome evidence: solar harvested, charging exposure, forecast error per episode | PARTIAL | kept elsewhere permanently (daily summaries, forecast accuracy, battery nights) but not linked into the episode |
+| Outcome evidence: solar harvested, charging exposure, forecast error per episode | CI VERIFIED (build) | day's harvest, issued low forecast and its error, the bank's measured night (`battery`), next day's harvest added once known (`enrichNextDay`); prediction, battery and action judged separately (`ExperienceModel.outcome`) |
 | Simulated / predicted / executed / observed / verified distinguished; a hypothetical is never a success | CI VERIFIED | `DecisionStatus`; `strategyExecuted` only for EXECUTED; `objectiveMet` null for simulated plans; `aNightPlanIsOneEpisodeAndASimulatedOutcomeNeverClaimsSuccess` |
 | Explainable after raw telemetry expires | CI VERIFIED | episodes and summaries are permanent; `RetentionDeviceTest` |
 
@@ -41,7 +41,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Requirement | Status | Evidence |
 |---|---|---|
 | Automatic consultation: unfamiliar, conflicting, unusual battery behaviour, poor recovery, abnormal demand, repeatedly ineffective, season change, new equipment, low confidence | CI VERIFIED (fake provider) | `AiConsultant.signals/trigger`; `ConsultationTriggerTest`, `AiConsultantTest` |
-| Unexplained equipment performance change; material improvement opportunity | NOT DONE | no measured signal defined yet that would not be a guess |
+| Unexplained equipment performance change; material improvement opportunity | CI VERIFIED | `DaytimeSignals.solarShortfall` (measured harvest below the issued low forecast on most recent days), `DaytimeSignals.opportunity` (replay: ≥ 30 % needlessly cautious nights, none unsafe); `DaytimeIntelligence`; `PrincipleTest#daytimeTriggersNeedEnoughFinishedDays` |
 | Compact structured evidence with alternatives | CI VERIFIED | `AiConsultant.evidence`; server `sanitizeConsultation` |
 | Strict versioned response schema; no code, commands, links or configuration | CI VERIFIED | server `parseConsultation` (`consult-1`, CODEISH filter), phone `ConsultCodec`; `ai-consult.test.js`, `KnowledgeTest` |
 | Never operates equipment or changes safety limits | CI VERIFIED | proposals change only planned demand and extra reserve; interlocks are separate (`DecisionPipelineTest`) |
@@ -70,7 +70,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Immediate recalculation for a larger bank; household knowledge not relearned | CI VERIFIED | usable share from new specs × provisional factor; `EquipmentRecalibrationTest` |
 | Never scale charging currents; chemistry change requires new validation | CI VERIFIED | `EquipmentRecalibrationTest`; readiness asks for new-bank limits |
 | Consult AI on new equipment | CI VERIFIED | `NEW_EQUIPMENT` trigger |
-| Solar array and breaker as separate equipment epochs | PARTIAL | inverter and battery epochs only; the array and breaker have no identity of their own yet |
+| Solar array and breaker as separate equipment epochs | IMPLEMENTED | `EquipmentIdentity.ARRAY` reconciled with the equipment book's panel asset; array and breaker profiles in `EquipmentProfiles.ensure`; server accepts `array` epochs |
 
 ## LAI-06 Lifelong battery
 
@@ -80,7 +80,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Like-for-like comparison; decline lowers planning share | CI VERIFIED | `BatteryLifetime.trend`, `planningFactor` |
 | No invented health, life, electrolyte or temperature | IMPLEMENTED | no such figure exists in code or UI |
 | New bank gets a new model; old record kept | CI VERIFIED | per-epoch records |
-| Throughput, full-charge references, maintenance per bank | PARTIAL | kept in the existing cycle analysis and maintenance log, not joined per epoch |
+| Throughput, full-charge references, maintenance per bank | IMPLEMENTED | `BatteryLifetimeRepository.ledger` per bank epoch: throughput (one reading per minute; pruned days from verified summaries of that bank), full-charge days, high- and low-voltage minutes, measured nights and nights from full, maintenance records; kept in the profile and shown in Learning |
 
 ## LAI-07 Retention
 
@@ -96,14 +96,14 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Requirement | Status | Evidence |
 |---|---|---|
 | `drive.file` only; official API; no password | IMPLEMENTED | `GoogleAuth`, `GoogleDriveRest`; scope verified against Google's auth guide |
-| Account authorisation, renewal, revocation behaviour | PARTIAL / GATE | revocation and offline handled (`revokedAccessOrNoConnectionPausesBackupsButNothingElse`); the real OAuth client and consent screen need the owner's Google Cloud setup |
+| Account authorisation, renewal, revocation behaviour | IMPLEMENTED / GATE | token renewal by `AuthorizationClient` with cache clearing on rejection; disconnect and reconnect in the Data screen; revocation and offline device-tested (`revokedAccessOrNoConnection…`); the owner's OAuth client and consent screen remain GATE |
 | Opaque names; folder layout | IMPLEMENTED | `SolarMaster/<opaque>/…` with no household data in names |
 | Incremental archives, periodic snapshots, compressed, immutable parts, authenticated chained manifests | CI VERIFIED | `ArchiveFormat`, `ArchiveManifest`; `ArchiveDriveTest` |
 | Resumable upload, durable progress, idempotent retry, no duplicates | CI VERIFIED | `ResumableUpload`; `anInterruptedUploadResumesWithoutDuplicates…` |
 | Completeness verified before it counts | CI VERIFIED | verified-through moves only after read-back |
 | Consistent transactional export, never a live file copy | CI VERIFIED | single read transaction; `FullYearRecoveryTest` |
 | Bounded background work; no per-minute upload | IMPLEMENTED | daily delta, weekly snapshot |
-| Re-verify quotas and upload guidance | GATE | auth guide checked; upload and quota pages to be re-read before activation |
+| Re-verify quotas and upload guidance | IMPLEMENTED | re-read 10 Dec (auth, uploads, quotas, Android authorisation); implementation aligned: any 4xx in a session restarts it, backoff with jitter capped at 64 s, rejected token cleared and retried once; see `GOOGLE_DRIVE_SETUP.md` |
 
 ## LAI-09 Encryption and recovery
 
@@ -147,7 +147,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Correlation not causation; simulated plans prove nothing | CI VERIFIED | `PlanOutcomeTest` |
 | Revert to an earlier validated revision | CI VERIFIED | `…ContradictionFallsBackToThePreviousRevision` |
 | No experimentation or deliberate discharge | IMPLEMENTED | no such path exists; actuation off |
-| Drift across seasons and equipment | PARTIAL | season change triggers consultation; knowledge is bound to a battery epoch; no formal drift statistic |
+| Drift across seasons and equipment | CI VERIFIED | `KnowledgeDrift` (recent record clearly worse than earlier) → `KnowledgeRepository.reassessDrift` takes it out of use and re-tests it; `KnowledgeLifecycleTest#knowledgeWhoseRecentNightsContradictIt…`, `PrincipleTest#driftNeedsAClearlyWorseRecentRecord` |
 
 ## LAI-13 Automatic operation
 
@@ -188,3 +188,36 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Old backup restored | CI VERIFIED | `anOldBackupDoesNotResurrectCommandsAuthorityOrContradictedKnowledge` |
 | Long-term dataset | CI VERIFIED | `FullYearRecoveryTest` (525 600 rows, peak heap 35 MB), `FrameTimingTest` |
 | AI provider changed | CI VERIFIED | `aChangedProviderKeepsEarlierKnowledgeAndItsProvenance` |
+
+## LAI-FINAL-01 … 08 (review of 10 December, evening)
+
+| Item | Status | Production code | Tests |
+|---|---|---|---|
+| F1 Principles beyond night demand (charging recovery, solar contribution, reserve, grid utilisation, equipment performance, economic) | CI VERIFIED | `core/Principles.kt` (`PrincipleKind`, `Principle`, `PlanAdjustments`, `PrincipleValidation`), `IntelligenceEngine` (clamped again), `KnowledgeRepository` (per kind) | `PrincipleTest`, `KnowledgeLifecycleTest` |
+| F1 Local optimiser evaluates each hypothesis itself; AI never controls equipment or widens limits | CI VERIFIED | each kind's deterministic test; cautious kinds only raise reserve, ranking kinds only order safe options | `PrincipleTest#cautiousPrinciples…`, `#eachKindHasItsOwnDeterministicTest` |
+| F1 Consultations throughout the day; equipment-performance and improvement triggers | CI VERIFIED | `DaytimeIntelligence`, `DaytimeSignals`, consult-2 on server and phone | `ai-consult.test.js` (consult-2, triggers), `PrincipleTest` |
+| F2 Transferable intelligence by physics; principles vs numbers vs observations | CI VERIFIED | `PrincipleTransfer`, `KnowledgeRepository.transfer`, `EquipmentProfiles.Change` | `PrincipleTest#knowledgeTransfersByPhysics…`, `KnowledgeLifecycleTest#aLargerBankKeeps…` |
+| F2 Solar-array and breaker epochs | IMPLEMENTED | `EquipmentIdentity.ARRAY`, profiles | build; server `equipment.epoch` accepts `array` |
+| F2 Caches and async jobs cannot cross installation, equipment or controller | CI VERIFIED | `ExperienceRecall.Scope`, `AsyncAuthority` | `KnowledgeLifecycleTest#theRecallCacheNeverCrosses…`, `#aConsultationBegunUnderAPreviousController…` |
+| F3 Per-bank maintenance, throughput, full-charge references, exposure, performance | IMPLEMENTED | `BatteryLifetimeRepository.ledger/refreshLedgers`, `BankLedger` | build; shown in Learning |
+| F3 Episode linkage (harvest, forecast error, outages, settings); prediction vs battery vs action | CI VERIFIED (build) | `PlanOutcomeRepository.evidence/enrichNextDay`, `ExperienceModel.outcome` | build; existing episode tests |
+| F3 No capacity increase from successful predictions | CI VERIFIED | `EquipmentRecalibration.usableFraction` (measured from a full-charge reference only, lower fifth, never above 0.9) | `EquipmentRecalibrationTest#theShareMovesOnlyWithPhysicalMeasurement…` |
+| F3 Drift detection and reassessment | CI VERIFIED | `KnowledgeDrift`, `KnowledgeRepository.reassessDrift` | `KnowledgeLifecycleTest`, `PrincipleTest` |
+| F4 Bounded streaming (no whole-file reads) | CI VERIFIED | `FileSource`, `HashingOutputStream`, `BoundedBuffer`, streamed download | `MultiYearArchiveTest` (1 620 000 rows, peak heap 39 MB of 192) |
+| F4 Interrupted export never treated as finished | CI VERIFIED | temp file → hash → record → rename | `ArchiveDriveTest#anInterruptedLocalExport…` |
+| F4 Late imports and corrections captured regardless of timestamps | CI VERIFIED | `ChangeCapture` (triggers, `archive_change`, schema 17) | `ArchiveDriveTest#lateImports…`, `MultiYearArchiveTest` |
+| F4 Consultation answers and knowledge revisions archived when updated | CI VERIFIED | change capture on UPDATE; newest-wins restore | `ArchiveDriveTest#lateImports…` |
+| F4 Manifests and progress consistent across interruptions, retries, controller transfers | CI VERIFIED | chain state read from Drive; late-recorded manifest committed; no manifest number written twice | `#aManifestThatReachedDrive…`, `#aStalePhoneContinuesTheChain…`, `#authorityLost…` |
+| F4 Duplicate names, expired sessions, missing parts, corrupt files, interrupted manifest commits | CI VERIFIED | `ResumableUpload`, `ArchiveFormat.restorePlan`, `recover` | `ArchiveDriveTest` (11), `ArchiveFormatTest` |
+| F4 Completeness verified before the retention watermark moves | CI VERIFIED | `commit` after read-back; retention gate on unarchived rows | `ArchiveDriveTest`, `RetentionDeviceTest#aLateImport…` |
+| F4 Replacement-phone recovery keeps archive and installation after fresh pairing | CI VERIFIED | `ArchiveRepository.adoptScope` (never from another installation) | `#afterRecoveryAndFreshPairing…` |
+| F4 No simultaneous modification by multiple phones | CI VERIFIED | every archive file new and immutable; writer only with authority | `#aStalePhone…` |
+| F5 Qualified, deduplicated, installation- and equipment-bound summaries | CI VERIFIED | `DataRetention.qualify/quality`, `RetentionRepository.summarise` | `RetentionDeviceTest#unverifiedAndConflicting…` |
+| F5 Nothing removed before summarised and archived, late imports included | CI VERIFIED | per-day transaction, `rawPruned`, gate on `archive_change` | `RetentionDeviceTest#aLateImport…`, `#readingsArrivingAfterADayWasPruned…` |
+| F5 Owner deletion, open episodes, source changes, interruption, three-year boundary | CI VERIFIED | per-day atomic re-summary at prune time | `RetentionDeviceTest` (4) |
+| F6 Authority and identity re-checked at learning commits, knowledge sharing, AI requests, archive state | CI VERIFIED | `AsyncAuthority`, `AiConsultant.consult(valid)`, `SharedSyncEngine` per row, `ArchiveRepository.mayWrite`, retention per day | `KnowledgeLifecycleTest`, `ArchiveDriveTest#authorityLost…` |
+| F6 No resurrection through stale sync or recovery | CI VERIFIED | `RecoveryRepository.TERMINAL` states never regress | `RecoveryRestoreTest#anOldBackup…`, `RoomSyncIntegrationTest` |
+| F7 Frame time split, release-configuration profiling | CI VERIFIED (measurement) | `FrameTimingTest` UI vs render thread; `benchmark` build type; `scripts/framestats.py` | emulator job `PROFILE_FRAMESTATS` |
+| F8 Google setup guide, AI configuration workflow | DONE | `GOOGLE_DRIVE_SETUP.md`, `AI_CONFIGURATION.md`; allowance priority on the server | `ai-consult.test.js#the last quarter…` |
+| F8 Maven 429 | CI VERIFIED | `scripts/gradle_retry.sh`, writable Gradle cache | green runs since `8309e0e` |
+| F8 APK configuration and signing | CI VERIFIED | release build, v2-signed with the owner's key (CN=Solar Master), not debuggable; checked on every build | `APK_SIGNING`, `APK_BADGING` lines |

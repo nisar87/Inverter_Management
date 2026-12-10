@@ -35,6 +35,8 @@ object ArchiveRepository {
     /** LAI-FINAL-06: authority at each commit point; tests substitute. */
     @Volatile internal var mayWrite: () -> Boolean = { !DeviceLinkRepository.member || DeviceLinkRepository.mayDecide() }
     private const val META_LIMIT = 1 shl 20
+    /** Set when change-capture entries were cleared without being archived (this phone lacked authority): next archive is a snapshot. */
+    const val CAPTURE_GAP = "archive_capture_gap"
 
     private val STRINGS = listOf("id", "problem", "ran_day", "progress", "pending", "keyring")
     private val LONGS = listOf("seq", "through", "verified_at", "pending_since", "snapshot_at", "change_mark")
@@ -152,7 +154,8 @@ object ArchiveRepository {
             val fresh = ChangeCapture.install(sql)
             // A delta only continues a verified chain; otherwise (first round, broken or missing head, capture just installed, weekly)
             // the export is a full snapshot.
-            val needSnapshot = head == null || brokenHead || fresh || Store.l(k("through"), 0) == 0L || now - Store.l(k("snapshot_at"), 0) > 7 * 86_400_000L
+            val needSnapshot = head == null || brokenHead || fresh || Store.b(CAPTURE_GAP, false) || Store.l(k("through"), 0) == 0L ||
+                now - Store.l(k("snapshot_at"), 0) > 7 * 86_400_000L
             val usable = recorded?.takeIf { r -> val f = File(dir, r.file)
                 f.exists() && f.length() == r.size && ArchiveFormat.digests(f).first == r.sha && !(needSnapshot && r.kind != "snapshot") }
             if (recorded != null && usable == null) { File(dir, recorded.file).delete(); Store.quiet(k("pending"), ""); Store.quiet(k("progress"), "") }
@@ -207,7 +210,7 @@ object ArchiveRepository {
     private fun commit(db: pk.nisar.solarmaster.data.db.HistoryDatabase, dir: File, seq: Int, p: Pending, now: Long) {
         val mark = maxOf(Store.l(k("change_mark"), 0), p.changeTo)
         Store.quiet(k("seq"), seq.toLong()); Store.quiet(k("through"), p.exportAt); Store.quiet(k("verified_at"), now); Store.quiet(k("pending_since"), 0L)
-        if (p.kind == "snapshot") Store.quiet(k("snapshot_at"), now)
+        if (p.kind == "snapshot") { Store.quiet(k("snapshot_at"), now); Store.quiet(CAPTURE_GAP, false) }
         Store.quiet(k("change_mark"), mark); Store.quiet(k("pending"), ""); Store.quiet(k("progress"), ""); Store.quiet(k("problem"), "")
         File(dir, p.file).delete()
         runCatching { ChangeCapture.trim(db.openHelper.writableDatabase, mark) }

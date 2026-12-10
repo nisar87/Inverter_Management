@@ -94,8 +94,13 @@ object RetentionRepository {
     }
 
     fun run(now: Long = System.currentTimeMillis()): Report? {
-        if (DeviceLinkRepository.member && !DeviceLinkRepository.mayDecide()) return null
         val db = database() ?: return null
+        if (DeviceLinkRepository.member && !DeviceLinkRepository.mayDecide()) {
+            // A phone without authority prunes nothing, but its change-capture bookkeeping must not grow without end: it is cleared,
+            // and should this phone archive again later, its next archive is a full snapshot (nothing changed is ever missed).
+            runCatching { val sql = db.openHelper.writableDatabase; if (ChangeCapture.maxSeq(sql) > 0) { ChangeCapture.trim(sql, ChangeCapture.maxSeq(sql)); Store.quiet(ArchiveRepository.CAPTURE_GAP, true) } }
+            return null
+        }
         val r = db.retention(); val zone = MeterAccounting.zone
         val sql = db.openHelper.writableDatabase
         val today = MeterAccounting.date(now)
