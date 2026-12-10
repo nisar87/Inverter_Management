@@ -2,6 +2,7 @@ package pk.nisar.solarmaster.data.db
 
 import android.content.Context
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.OnConflictStrategy
