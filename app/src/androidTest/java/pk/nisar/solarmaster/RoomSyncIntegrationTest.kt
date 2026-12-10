@@ -138,7 +138,7 @@ class RoomSyncIntegrationTest {
         assertEquals(0, sync().pushed)
         assertNotNull(db.bills().pendingAfter(0, 50).firstOrNull { it.id == stale })
         // ... and the server refuses it even from an old client that would send it anyway.
-        val raw = JSONObject().put("meter", 1).put("revision", 1).put("accountEpoch", acct[1]).put("readingDate", "2026-12-02").put("savedAt", 1L)
+        val raw = JSONObject().put("meter", 1).put("revision", 1).put("accountEpoch", acct[1]).put("readingDate", "2026-12-02").put("savedAt", System.currentTimeMillis())
             .put("provenance", "confirmed_entry").put("details", JSONObject(RoomSyncStore.detailsOf(BillDetails("2026-12-02", 140, 630000, null, 9000, "Protected", null, 1200, null, null)).mapValues { it.value ?: JSONObject.NULL }))
         assertEquals("account_changed", master.link.sharedEvent("bill.record", raw, "old-client-bill", gen).reason)
         // The new account's first bill is accepted.
