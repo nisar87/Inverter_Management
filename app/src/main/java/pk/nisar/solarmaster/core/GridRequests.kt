@@ -185,6 +185,8 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
                 }
             }
         }catch(_:Exception){dispatchException=true;false}
+        // Refused by an interlock before the grant was spent or the actuator entered: definitively not sent.
+        if(!sent && blocked.isNotEmpty() && !ledgerAccepted && !permitAttempted && !enteredActuator && !dispatchException)return refused()
         if(!sent){
             // A previously used grant or a lost reply after dispatch eligibility
             // is not proof of no physical write. Preserve uncertainty; do not

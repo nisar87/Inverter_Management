@@ -12,8 +12,10 @@ class SimLogicTest {
         val modes = listOf(true, false, null)
         for (closed in modes) for (inv in listOf(30L, 900L, null)) for (solar in listOf(0.0, 450.0, 900.0, null)) for (res in listOf(10.0, 90.0, null))
             for (ext in listOf(0.0, 2700.0, null)) for (rem in listOf(0L, 9000L, null)) for (fault in listOf(true, false)) for (sust in listOf(2, 20))
-                for (since in listOf(1, 60)) for (hr in listOf(0, 3)) for (intent in Intent.values()) for (pre in listOf(true, false)) {
-                    val s = Snapshot(inv, 30, closed, solar, 650.0, res, ext, rem, rem != null, fault, pre, sust, since, hr, Commissioning.SIMULATION)
+                for (since in listOf(1, 60)) for (hr in listOf(0, 3)) for (intent in Intent.values()) for (pre in listOf(true, false))
+                for (cause in OpenCause.values()) {
+                    val s = Snapshot(inv, 30, closed, solar, 650.0, res, ext, rem, rem != null, fault, pre, sust, since, hr, Commissioning.SIMULATION,
+                        openCause = cause)
                     seen.addAll(EnergyDecisionEngine.evaluate(s, intent).reasons)
                 }
         val missing = seen.filter { it !in Reasons.text }
