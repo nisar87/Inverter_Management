@@ -54,14 +54,19 @@ object RecoveryRepository {
         write(RecoveryStream.SealOutput(out, passphrase, now), now)
 
     /** LAI-08/09: the same content sealed with the automatic archive key (see [pk.nisar.solarmaster.core.ArchiveKeys]). */
-    fun createArchive(out: Writer, archiveKey: ByteArray, now: Long = System.currentTimeMillis()): Map<String, Long> =
-        write(RecoveryStream.SealOutput.withKey(out, archiveKey, pk.nisar.solarmaster.core.ArchiveKeys.keyId(archiveKey), now), now)
+    fun createArchive(out: Writer, archiveKey: ByteArray, now: Long = System.currentTimeMillis(), delta: Map<String, String>? = null): Map<String, Long> =
+        write(RecoveryStream.SealOutput.withKey(out, archiveKey, pk.nisar.solarmaster.core.ArchiveKeys.keyId(archiveKey), now), now, delta)
 
-    private fun write(sealed: RecoveryStream.SealOutput, now: Long): Map<String, Long> {
+    /**
+     * LAI-08: [delta] limits each table to rows changed since the previous archive (a SQL condition per table); tables without a
+     * condition are written whole. Restoring a full snapshot and then every later delta reproduces the database.
+     */
+    private fun write(sealed: RecoveryStream.SealOutput, now: Long, delta: Map<String, String>? = null): Map<String, Long> {
         val db = database()
         val w = RecoveryStream.RecordWriter(sealed)
         w.use { rw ->
             rw.write("manifest", JSONObject().put("format", FORMAT).put("createdAtMs", now).put("schema", db?.openHelper?.readableDatabase?.version ?: 0)
+                .put("delta", delta != null)
                 .put("installation", DeviceLinkRepository.tlsAnchor()?.installation ?: JSONObject.NULL)
                 .put("inverter", EquipmentIdentity.current(EquipmentIdentity.INVERTER) ?: JSONObject.NULL)
                 .put("breaker", EquipmentIdentity.current(EquipmentIdentity.BREAKER) ?: JSONObject.NULL))
@@ -88,7 +93,7 @@ object RecoveryRepository {
                 for (t in TABLES) {
                     val cols = columns(sql, t)
                     rw.write("table", JSONObject().put("table", t).put("columns", JSONArray(cols)))
-                    sql.query("SELECT * FROM `$t`").use { c ->
+                    sql.query("SELECT * FROM `$t`" + (delta?.get(t)?.let { " WHERE $it" } ?: "")).use { c ->
                         while (c.moveToNext()) {
                             val a = JSONArray()
                             for (i in cols.indices) a.put(cell(c, i, t, cols[i]))
@@ -227,7 +232,8 @@ object RecoveryRepository {
                                 x is JSONObject -> java.util.Base64.getDecoder().decode(x.getString("b64"))
                                 table == "history_source" && cols[i] == "continuity" && !trustSources -> "UNVERIFIED"
                                 else -> x } } }
-                            val inserted = if (auto.getValue(table)) insertByContent(sql, table, cols, values) else insertIgnore(sql, table, cols, values)
+                            val inserted = NATURAL[table]?.let { (keys, updated) -> upsertNewer(sql, table, cols, values, keys, updated) }
+                                ?: if (auto.getValue(table)) insertByContent(sql, table, cols, values) else insertIgnore(sql, table, cols, values)
                             if (inserted) added[table] = (added[table] ?: 0) + 1 else present[table] = (present[table] ?: 0) + 1
                         }
                     }
@@ -260,6 +266,31 @@ object RecoveryRepository {
     fun interrupted(): Boolean = Store.s(JOURNAL, "").isNotEmpty()
 
     private fun bind(values: List<Any?>): Array<Any?> = values.map { if (it is Int) it.toLong() else it }.toTypedArray()
+    /**
+     * Rows that evolve under a natural key (an episode gains its outcome, a knowledge revision its evidence, a consultation its reply,
+     * a profile its learned values): the newer copy by its update time wins and the row is never duplicated. Older copies are kept out.
+     */
+    private val NATURAL = mapOf("experience_episode" to (listOf("episodeKey") to "updatedAt"), "knowledge_item" to (listOf("knowledgeKey", "revision") to "updatedAt"),
+        "ai_consultation" to (listOf("requestKey") to "createdAt"), "equipment_profile" to (listOf("epochId") to "updatedAt"))
+
+    /** Inserts, or replaces the existing row with the same natural key when this copy is newer. Returns true when anything changed. */
+    private fun upsertNewer(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, keys: List<String>, updated: String): Boolean {
+        val ki = keys.map { cols.indexOf(it) }; val ui = cols.indexOf(updated)
+        if (ki.any { it < 0 } || ui < 0) return insertIgnore(sql, t, cols, values)
+        val where = keys.joinToString(" AND ") { "`$it` = ?" }
+        val existing = sql.query("SELECT `$updated` FROM `$t` WHERE $where LIMIT 1", bind(ki.map { values[it] })).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        val incoming = (values[ui] as? Number)?.toLong() ?: return false
+        if (existing != null && existing >= incoming) return false
+        val data = cols.indices.filter { cols[it] != "id" }
+        if (existing == null) {
+            val st = stmts.getOrPut("n|$t|$cols") { sql.compileStatement("INSERT INTO `$t` (${data.joinToString { "`${cols[it]}`" }}) VALUES (${data.joinToString { "?" }})") }
+            st.clearBindings(); bindAll(st, data.map { values[it] }); st.executeInsert(); return true
+        }
+        val set = data.filter { cols[it] !in keys }
+        val st = stmts.getOrPut("u|$t|$cols") { sql.compileStatement("UPDATE `$t` SET ${set.joinToString { "`${cols[it]}` = ?" }} WHERE $where") }
+        st.clearBindings(); bindAll(st, set.map { values[it] } + ki.map { values[it] }); st.executeUpdateDelete(); return true
+    }
+
     private val stmts = HashMap<String, androidx.sqlite.db.SupportSQLiteStatement>()
     private fun insertIgnore(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>): Boolean {
         val st = stmts.getOrPut("i|$t|$cols") { sql.compileStatement("INSERT OR IGNORE INTO `$t` (${cols.joinToString { "`$it`" }}) VALUES (${cols.joinToString { "?" }})") }

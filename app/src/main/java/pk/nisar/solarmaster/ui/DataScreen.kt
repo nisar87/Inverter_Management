@@ -211,6 +211,7 @@ fun DataScreen(onBack: () -> Unit) {
                     if (ok) { correctPeriod = ""; correctKwh = "" } }
             }) { Text("Save value") }
         }
+        ArchiveCard()
         Section("Keeping and deleting history")
         GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             var confirmDelete by remember { mutableStateOf(false) }

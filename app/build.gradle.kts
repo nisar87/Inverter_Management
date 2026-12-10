@@ -75,6 +75,8 @@ dependencies {
     // Bundled on-device Latin text recognition: no paid service or model download at first scan.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // LAI-08: Google authorisation (drive.file only) for the optional encrypted archive. No Drive SDK: the REST calls are ours.
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")   // the Android stub returns nothing on the JVM, so parsing tests need the real library

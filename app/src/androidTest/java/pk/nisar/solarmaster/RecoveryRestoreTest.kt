@@ -30,6 +30,7 @@ class RecoveryRestoreTest {
         source.telemetry().insert((0 until 2000L).map { row(29_000_000 + it, it.toDouble()) })
         repeat(3) { source.decisions().add(DecisionRow(0, 1_765_000_000_000 + it, "AUTO", "HOLD", "SIMULATION", false, "SIMULATION", "inputs $it")) }
         Store.quiet("plan_outcomes_i-0ldphone01", "[{\"from\":1}]"); Store.quiet("plan_outcomes_standalone", "")
+        source.experience().insertEpisode(episode(200L, "OBSERVED"))
         RecoveryRepository.database = { source }
         file.bufferedWriter().use { RecoveryRepository.create(it, pass) }
         RecoveryRepository.database = { target }
@@ -55,6 +56,20 @@ class RecoveryRestoreTest {
         RecoveryRepository.apply(file, pass, RecoveryRepository.review(file, pass))
         assertEquals("[{\"from\":1}]", Store.s(pk.nisar.solarmaster.data.PortableKnowledge.key("plan_outcomes_"), ""))
         assertTrue("no authority-bound pending record is restored", Store.s("plan_pending_standalone", "").isEmpty())
+    }
+
+    private fun episode(updated: Long, status: String) = ExperienceEpisode(episodeKey = "standalone|NIGHT_PLAN|7", installation = "standalone", kind = "NIGHT_PLAN",
+        startedAt = 1L, endedAt = 2L, equipment = "{}", engineVersion = "e", policyVersion = "p", situation = "{}", features = "{}", strategies = "[]", chosen = "GRID_ON",
+        confidence = "LOW", consultationKey = null, knowledgeUsed = "{}", decisionStatus = "SIMULATED", authority = "standalone", outcome = if (status == "PENDING") null else "{}",
+        outcomeStatus = status, objectiveMet = null, permanent = true, createdAt = 1L, updatedAt = updated)
+
+    @Test fun anEpisodeThatGainedItsOutcomeReplacesTheOlderCopyByKeyAndIsNeverDuplicated() {
+        target.experience().insertEpisode(episode(100L, "PENDING"))
+        RecoveryRepository.apply(file, pass, RecoveryRepository.review(file, pass))
+        assertEquals(1L, target.experience().count())
+        assertEquals("OBSERVED", target.experience().episode("standalone|NIGHT_PLAN|7")!!.outcomeStatus)
+        val again = RecoveryRepository.apply(file, pass, RecoveryRepository.review(file, pass))
+        assertNull(again.added["experience_episode"]); assertEquals(1L, target.experience().count())
     }
 
     @Test fun existingRowsAreKeptNotReplaced() {

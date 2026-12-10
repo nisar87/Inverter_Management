@@ -168,6 +168,7 @@ object SimController {
         brief.value = DecisionBriefs.build(d, snap, mode, policy, now, plan.value)
         runCatching { pk.nisar.solarmaster.data.PlanOutcomeRepository.tick(now, plan.value, est?.lowPct) }
         runCatching { pk.nisar.solarmaster.data.RetentionRepository.maybeRun(now) }
+        runCatching { pk.nisar.solarmaster.data.ArchiveRepository.maybeRun(now) }
         return d
     }
 
