@@ -1,0 +1,101 @@
+'use strict';
+// IL-01/03/04/05/06/08: offline-testable consultation boundary. Production routing is deliberately not enabled here.
+// Reuses the consult-2 sanitizer, schema, validator and response shape. No actuation or raw database uploads.
+// The caller must derive authority from authenticated server generation and equipment identity, not client flags.
+const { createHash } = require('crypto');
+const { sanitizeConsultation, parseConsultation2, CONSULT2_SYSTEM, CONSULT2_SCHEMA, CONSULT2_VERSION, ESSENTIAL_TRIGGERS } = require('./ai-advisor');
+const PHASE_FOCUS = Object.freeze({
+  household_discovery: 'Prioritize observed household demand, generation, grid availability, missing readings and uncertain patterns.',
+  battery_and_charging: 'Prioritize measured battery response, reserve uncertainty, recovery and expected solar availability. Never infer unknown temperature, capacity or battery health.',
+  energy_and_finance: 'Prioritize evidence of energy use, meter headroom and safe strategy comparisons. Never invent savings or tariff data.',
+  advanced_decisions: 'Prioritize conflicting evidence, missed opportunities, prediction errors and competing interpretations. Do not treat future outcomes as known.',
+  knowledge_consolidation: 'Prioritize contradictions, duplicate proposals, weak hypotheses, further measurements and support for existing bounded principles.'
+});
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])]));
+  return v;
+}
+function fingerprint(clean, equipmentEpoch) {
+  // These two arrays are sets of alternatives and current principles, not historical time series.
+  const sort = xs => xs.map(canonical).sort((a,b) => {
+    const x=JSON.stringify(a), y=JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0;
+  });
+  const evidence = { ...clean.evidence, alternatives: sort(clean.evidence.alternatives),
+    currentPrinciples: sort(clean.evidence.currentPrinciples) };
+  return 'il:' + createHash('sha256').update(JSON.stringify(canonical({ trigger:clean.trigger, evidence, equipmentEpoch }))).digest('hex').slice(0, 56);
+}
+function isCurrent(check) { try { return typeof check === 'function' && check() === true; } catch (_) { return false; } }
+const deny = status => ({ status });
+class IntensiveAdvisor {
+  constructor({ campaign, provider, pricing, maxOutputTokens = 1800 }) {
+    if (!campaign || !provider || !pricing || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 900 || maxOutputTokens > 4096)
+      throw new Error('Invalid intensive advisor configuration');
+    Object.assign(this, { campaign, provider, pricing, maxOutputTokens });
+  }
+
+  /** equipmentEpoch is a trusted opaque server-side identity used only in the local deduplication hash.
+   * No installation or equipment identifiers are sent to Claude. The controller generation is NOT in the hash:
+   * transfer alone must not create a new paid question. */
+  async consult(req, { current, equipmentEpoch, signal } = {}) {
+    if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
+    if (typeof equipmentEpoch !== 'string' || !equipmentEpoch || equipmentEpoch.length > 160) return deny('unknown_equipment');
+    const clean = sanitizeConsultation(req);
+    if (!clean || clean.schema !== CONSULT2_VERSION) return deny('invalid_request');
+    const key = fingerprint(clean, equipmentEpoch);
+    let status;
+    try { status = this.campaign.status(); } catch (_) { return deny('ledger_error'); }
+    if (status.state !== 'active') return deny(status.state);
+    const focus = PHASE_FOCUS[status.phase];
+    if (!focus) return deny('invalid_campaign_phase');
+    const system = CONSULT2_SYSTEM + ' Campaign priority: ' + focus +
+      ' Significant anomalies take precedence regardless of phase. Distinguish measured observations from hypotheses and unresolved uncertainty. ' +
+      'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts.';
+    const user = JSON.stringify(clean);
+    const kind = ESSENTIAL_TRIGGERS.has(clean.trigger) ? 'event' : 'routine';
+    let reserve, r;
+    try {
+      reserve = this.pricing.reserve(this.maxOutputTokens);
+      // Synchronous authority check and durable reservation before any network operation.
+      if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
+      r = this.campaign.reserve(key, reserve, { kind });
+    } catch (_) { return deny('ledger_error'); }
+    if (!r.ok) {
+      if (r.reason === 'cached' && r.report && !r.report.validationHold && isCurrent(current) && !signal?.aborted)
+        return { status:'cached', consultation:r.report, key };
+      return deny(r.reason === 'cached' ? 'authority_changed' : r.reason);
+    }
+    if (!isCurrent(current) || signal?.aborted) {
+      try { this.campaign.fail(r.id, false); } catch (_) { return deny('ledger_error'); }
+      return deny('not_controller');
+    }
+    let reply;
+    try { reply = await this.provider.complete({ system, user, maxOutputTokens:this.maxOutputTokens, schema:CONSULT2_SCHEMA, signal }); }
+    catch (e) {
+      try {
+        // Only a proven pre-dispatch failure releases the reservation. A credit or account rejection
+        // must not silently start another provider or retry against purchased credits.
+        this.campaign.fail(r.id, e?.notSent !== true);
+        if (e?.spendLimit || [401, 402, 403].includes(e?.statusCode)) this.campaign.stop('provider_credit_unavailable');
+      } catch (_) { return deny('ledger_error'); }
+      return deny('provider_error');
+    }
+    const actual = this.pricing.actual(reply, this.maxOutputTokens);
+    const parsed = parseConsultation2(reply?.text);
+    const stale = !isCurrent(current) || !!signal?.aborted;
+    const hold = stale ? 'authority_or_equipment_changed' : !actual || actual.anomalous || actual.microUsd > reserve ? 'usage_unreconciled' : null;
+    const consultation = parsed ? { kind:'consultation', trigger:clean.trigger, response:parsed, provider:'anthropic',
+      model:reply.model === this.pricing.model ? reply.model : null, generatedAt:new Date(this.campaign.now()).toISOString(),
+      evidence:clean.evidence, campaignId:status.campaignId, phase:status.phase,
+      costMicroUsd:actual?.microUsd ?? reserve, costEstimated:!actual || actual.estimated,
+      ...(hold ? { validationHold:hold } : {}) } : undefined;
+    try {
+      // Persist cost and validated-format response atomically; these are hypotheses, not validated knowledge.
+      this.campaign.settle(r.id, actual?.microUsd ?? reserve, consultation, actual?.usage ?? null, actual?.anomalous === true);
+    } catch (_) { return deny('ledger_error'); }
+    if (hold) return { status:stale ? 'authority_changed' : 'usage_unreconciled', key };
+    return consultation ? { status:'ok', consultation, key, costMicroUsd:actual.microUsd } :
+      { status:'rejected_output', key, costMicroUsd:actual.microUsd };
+  }
+}
+module.exports = { IntensiveAdvisor, PHASE_FOCUS, fingerprint };

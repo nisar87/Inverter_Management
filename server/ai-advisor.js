@@ -395,4 +395,4 @@ AiAdvisor.prototype.consult = async function consult(req) {
   return consultation ? { status: 'ok', consultation, key, costMicroUsd: actual } : { status: 'rejected_output', costMicroUsd: actual, key };
 };
 
-module.exports = { sanitizeConsultation, parseConsultation, parseConsultation2, PRINCIPLES, TRIGGERS, ESSENTIAL_TRIGGERS, ROUTINE_SHARE, CONSULT2_VERSION, CONSULT2_SCHEMA, CONSULT_SCHEMA_VERSION, CONSULT_SCHEMA, sanitizeQuestion, evidenceFromIntelligence, parseAnswer, QUESTION_SYSTEM, periodComplete, inconsistent, MIN_COVERAGE, AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };
+module.exports = { sanitizeConsultation, parseConsultation, parseConsultation2, PRINCIPLES, TRIGGERS, ESSENTIAL_TRIGGERS, ROUTINE_SHARE, CONSULT2_VERSION, CONSULT2_SCHEMA, CONSULT2_SYSTEM, CONSULT_SCHEMA_VERSION, CONSULT_SCHEMA, sanitizeQuestion, evidenceFromIntelligence, parseAnswer, QUESTION_SYSTEM, periodComplete, inconsistent, MIN_COVERAGE, AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };

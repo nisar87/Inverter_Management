@@ -89,7 +89,7 @@ class IntensiveCampaign extends AiBudget {
       case 'settle': {
         const v = this.entries.get(e.id);
         if (!a || !v || !integer(e.actualMicroUsd) || (e.usage !== null && !usageOK(e.usage)) ||
-            (e.usage === null && e.actualMicroUsd !== v.reserved) ||
+            (e.usage === null && e.actualMicroUsd !== v.reserved) || (e.anomaly !== undefined && typeof e.anomaly !== 'boolean') ||
             (e.report !== undefined && (!e.report || typeof e.report !== 'object' || Array.isArray(e.report))))
           return 'invalid campaign settlement';
         return super._validate(e);
@@ -123,10 +123,10 @@ class IntensiveCampaign extends AiBudget {
         if (e.kind === 'daily') this.dailyAttempts.add(Math.floor((e.at - this.startedAt) / DAY));
       } else if (e.t === 'fail' && e.charged) this.entries.get(e.id).uncertainDurable = true;
       else if (e.t === 'settle') {
-        const v = this.entries.get(e.id); v.usage = e.usage; v.uncertainDurable = false;
+        const v = this.entries.get(e.id); v.usage = e.usage; v.anomaly = e.anomaly === true; v.uncertainDurable = false;
         // Atomic result and cost: there is no gap between recording a paid response and the cache entry.
         if (e.report !== undefined) this.reports.set(v.key, e.report);
-        if (!this.stopReason && (e.actualMicroUsd > v.reserved || e.usage === null)) {
+        if (!this.stopReason && (e.actualMicroUsd > v.reserved || e.usage === null || e.anomaly === true)) {
           this.stopReason = e.actualMicroUsd > v.reserved ? 'usage_exceeded_reservation' : 'usage_unreconciled';
           this.stopReasonAt = e.at;
         }
@@ -220,12 +220,12 @@ class IntensiveCampaign extends AiBudget {
 
   /** Call only with reconciled provider pricing and actual raw counters. Missing counters conservatively stop the campaign
    * and keep the full reservation. The caller must not turn a missing report into a zero-dollar settlement. */
-  settle(id, actualMicroUsd, report, usage = null) {
+  settle(id, actualMicroUsd, report, usage = null, anomaly = false) {
     const v = this.entries.get(id);
     if (!v || v.status === 'settled') return;
     if (usage !== null && !usageOK(usage)) throw new Error('Invalid token accounting');
     if (usage === null) actualMicroUsd = v.reserved;
-    this._append({ t: 'settle', id, actualMicroUsd, usage, ...(report === undefined ? {} : { report }), at: this.now() });
+    this._append({ t: 'settle', id, actualMicroUsd, usage, anomaly: anomaly === true, ...(report === undefined ? {} : { report }), at: this.now() });
     this.refresh();
   }
 
@@ -255,7 +255,7 @@ class IntensiveCampaign extends AiBudget {
       consumedMicroUsd: entries.filter(v => v.status === 'settled').reduce((s, v) => s + v.actual, 0),
       reservedMicroUsd: entries.filter(v => ['open', 'unknown'].includes(v.status)).reduce((s, v) => s + v.reserved, 0),
       remainingMicroUsd: this.remaining(), attempts: entries.length, settled: entries.filter(v => v.status === 'settled').length,
-      responses: this.reports.size, uncertain: entries.filter(v => v.status === 'unknown' || (v.status === 'settled' && v.usage === null)).length
+      responses: this.reports.size, uncertain: entries.filter(v => v.status === 'unknown' || (v.status === 'settled' && (v.usage === null || v.anomaly))).length
     };
   }
 }

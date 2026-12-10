@@ -97,6 +97,8 @@ function createClaudeProvider({ apiKey, model, fetchImpl = fetch, timeoutMs = 60
           try {
             const error = JSON.parse(await readLimited(res, maxBodyBytes));
             spendLimit = error?.error?.details?.error_code === 'enforced_spend_limit_reached';
+            // Official subscriber-credit exhaustion message (never returned or logged).
+            spendLimit ||= typeof error?.error?.message === 'string' && /credit balance is too low|credit balance too low/i.test(error.error.message);
           } catch (_) { /* No provider error text enters logs or the caller. */ }
           // Conservative until the campaign reconciles; no automatic repeat after any dispatched attempt.
           throw fail('claude_http_error', false, { statusCode: res.status, retryAt, spendLimit });
