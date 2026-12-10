@@ -1,21 +1,16 @@
 package pk.nisar.solarmaster.data
 
-import org.json.JSONArray
 import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
 
 /**
- * FINAL-01 / item 6: decision-outcome evidence, written only by the phone that may decide (the controller, or a phone alone), so a
- * secondary phone never produces a competing record. One prediction per night, bound to installation, inverter, authority and
- * decision status (always SIMULATED while switching is not commissioned); after dawn it is checked against trusted measurements.
- * Kept under the installation scope so a replacement phone keeps the history.
+ * FINAL-01 / item 6 / LAI-01: decision-outcome evidence, kept as permanent experience episodes in Room. Written only by the phone
+ * that may decide (the controller, or a phone alone), so a secondary phone never produces a competing record. One episode per
+ * night, bound to installation, inverter, authority and decision status (always SIMULATED while switching is not commissioned);
+ * after dawn it is completed with what trusted measurements show. Episodes carry the installation scope, so a replacement phone
+ * of the same installation keeps them.
  */
 object PlanOutcomeRepository {
-    private fun key() = PortableKnowledge.key("plan_outcomes_")
-    private fun pendingKey() = "plan_pending_" + DeviceLinkRepository.evidenceScope()
-
-    fun scores(): List<JSONObject> = runCatching { JSONArray(Store.s(key(), "[]")).let { a -> (0 until a.length()).map { a.getJSONObject(it) } } }.getOrDefault(emptyList())
-
     /** The binding a record made now would carry; null when this phone may not produce authoritative learning. */
     fun binding(): PlanBinding? {
         val repo = DeviceLinkRepository
@@ -25,32 +20,44 @@ object PlanOutcomeRepository {
         return PlanBinding(installation, EquipmentIdentity.current(EquipmentIdentity.INVERTER), authority)
     }
 
-    @Synchronized fun tick(now: Long, plan: IntelligencePlan?, reserveLowPct: Double?) {
+    /** Recent completed night-plan outcomes (newest last), for sharing and reports. Must run off the main thread. */
+    fun scores(limit: Int = 30): List<JSONObject> = runCatching {
+        val db = ExperienceRepository.database() ?: return emptyList()
+        db.experience().recent("NIGHT_PLAN", DeviceLinkRepository.installationScope(), limit).filter { it.outcome != null }
+            .map { JSONObject(it.outcome!!) }.reversed()
+    }.getOrDefault(emptyList())
+
+    @Volatile private var lastContext: PlanningContext? = null
+    fun context(c: PlanningContext) { lastContext = c }
+
+    fun tick(now: Long, plan: IntelligencePlan?, reserveLowPct: Double?) {
         val night = BatteryRepository.state.value.nightPlan?.demand ?: return
         val current = binding() ?: return
-        val pending = Store.s(pendingKey(), "").takeIf { it.isNotEmpty() }?.let { runCatching { PlanOutcomes.decode(JSONObject(it)) }.getOrNull() }
-        val nowMin = now / 60_000L
-        if (pending == null) {
-            if (plan?.chosen == null || nowMin !in (night.fromMinute - 60)..night.fromMinute) return
-            val chosen = plan.outcomes.firstOrNull { it.strategy == plan.chosen }
-            val record = PlanRecord(night.fromMinute, night.toMinute, plan.chosen, chosen?.dawnLowPct, night.highKwh, current, DecisionStatus.SIMULATED, now)
-            Store.quiet(pendingKey(), PlanOutcomes.encode(record).toString())
-            return
+        val ctx = lastContext
+        ExperienceRepository.run {
+            val db = ExperienceRepository.database() ?: return@run
+            EquipmentProfiles.ensure(db, current.installation, now)
+            val nowMin = now / 60_000L
+            // Complete every pending episode whose night has ended (within three hours of dawn; later ones expire unscored).
+            for (e in db.experience().pending(now, 20).filter { it.kind == "NIGHT_PLAN" && it.installation == current.installation }) {
+                val endMin = (e.endedAt ?: continue) / 60_000L
+                if (nowMin < endMin) continue
+                if (nowMin > endMin + 180) { ExperienceRepository.complete(db, e, null, now); continue }
+                val rec = PlanRecord(e.startedAt / 60_000L, endMin, Strategy.valueOf(e.chosen ?: continue),
+                    org.json.JSONArray(e.strategies).let { a -> (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.getBoolean("chosen") } }
+                        ?.let { if (it.isNull("dawnLowPct")) null else it.getDouble("dawnLowPct") },
+                    JSONObject(e.situation).optDouble("nightHighKwh", Double.NaN).takeIf { it.isFinite() } ?: continue,
+                    PlanBinding(e.installation, JSONObject(e.equipment).let { if (it.isNull("inverter")) null else it.getString("inverter") }, e.authority),
+                    DecisionStatus.valueOf(e.decisionStatus), e.createdAt)
+                val rows = pk.nisar.solarmaster.data.db.History.trusted(db, rec.nightFrom, rec.nightTo)
+                val actualKwh = if (rows.count { it.loadW != null } >= (rec.nightTo - rec.nightFrom) * 0.9) rows.sumOf { it.loadW ?: 0.0 } / 60_000.0 else null
+                val breaker = db.breaker().since(rec.nightFrom * 60).filter { it.epochSec < rec.nightTo * 60 }.map { it.epochSec / 60 to it.closed }
+                // A binding that no longer matches (other installation, inverter or authority) is not scored: the episode expires.
+                ExperienceRepository.complete(db, e, PlanOutcomes.evaluate(rec, current, PlanOutcomes.gridDuring(breaker, rec.nightFrom, rec.nightTo), actualKwh, reserveLowPct), now)
+            }
+            // One prediction per night, made within the hour before the night begins.
+            if (plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute)
+                ExperienceRepository.recordNightPlan(db, ctx, plan, night.fromMinute, night.toMinute, current, now)
         }
-        if (nowMin < pending.nightTo) return
-        Store.quiet(pendingKey(), "")
-        if (nowMin > pending.nightTo + 180) return           // too late to read the dawn reserve
-        val db = pk.nisar.solarmaster.data.db.History.meterDatabase() ?: return
-        worker.execute { runCatching { score(db, pending, current, reserveLowPct) } }
-    }
-
-    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-
-    private fun score(db: pk.nisar.solarmaster.data.db.HistoryDatabase, p: PlanRecord, current: PlanBinding, reserveLowPct: Double?) {
-        val rows = pk.nisar.solarmaster.data.db.History.trusted(db, p.nightFrom, p.nightTo)
-        val actualKwh = if (rows.count { it.loadW != null } >= (p.nightTo - p.nightFrom) * 0.9) rows.sumOf { it.loadW ?: 0.0 } / 60_000.0 else null
-        val breaker = db.breaker().since(p.nightFrom * 60).filter { it.epochSec < p.nightTo * 60 }.map { it.epochSec / 60 to it.closed }
-        val outcome = PlanOutcomes.evaluate(p, current, PlanOutcomes.gridDuring(breaker, p.nightFrom, p.nightTo), actualKwh, reserveLowPct) ?: return
-        synchronized(this) { Store.quiet(key(), JSONArray((scores() + PlanOutcomes.encode(outcome)).takeLast(365)).toString()) }
     }
 }

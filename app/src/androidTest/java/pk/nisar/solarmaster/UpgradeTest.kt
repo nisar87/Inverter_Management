@@ -10,7 +10,7 @@ import pk.nisar.solarmaster.core.*
 
 class UpgradeTest {
     private val all = with(HistoryMigrations) { arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
-        MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15) }
+        MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16) }
 
     /** The released v1.0.37 app shipped schema 1 (day_usage only). Every migration since then runs on a real Android database. */
     @Test fun releasedV1DatabaseUpgradesThroughEveryMigrationAndKeepsItsHistory() {
@@ -49,7 +49,7 @@ class UpgradeTest {
                 old.execSQL("INSERT INTO breaker(epochSec,quality,importRaw) VALUES(6000,'FRESH',82957)")
                 old.version = 12
             }
-            val db = Room.databaseBuilder(ctx, HistoryDatabase::class.java, name).addMigrations(HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15).build()
+            val db = Room.databaseBuilder(ctx, HistoryDatabase::class.java, name).addMigrations(HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16).build()
             try {
                 val legacy = db.telemetry().rangeFor(listOf("legacy-inverter"), 0, 1_000)
                 assertEquals(1234.0, legacy.single().pvW!!, 0.0)
@@ -76,7 +76,7 @@ class UpgradeTest {
             }
             repeat(2) {
                 val db = Room.databaseBuilder(ctx,HistoryDatabase::class.java,name)
-                    .addMigrations(HistoryMigrations.MIGRATION_4_5,HistoryMigrations.MIGRATION_5_6,HistoryMigrations.MIGRATION_6_7,HistoryMigrations.MIGRATION_7_8,HistoryMigrations.MIGRATION_8_9,HistoryMigrations.MIGRATION_9_10,HistoryMigrations.MIGRATION_10_11,HistoryMigrations.MIGRATION_11_12,HistoryMigrations.MIGRATION_12_13,HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15).build()
+                    .addMigrations(HistoryMigrations.MIGRATION_4_5,HistoryMigrations.MIGRATION_5_6,HistoryMigrations.MIGRATION_6_7,HistoryMigrations.MIGRATION_7_8,HistoryMigrations.MIGRATION_8_9,HistoryMigrations.MIGRATION_9_10,HistoryMigrations.MIGRATION_10_11,HistoryMigrations.MIGRATION_11_12,HistoryMigrations.MIGRATION_12_13,HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16).build()
                 try {
                     assertEquals(250L,db.breaker().latest(1).single().importRaw!!)
                     assertNull(db.loads().latest("synthetic"))
@@ -102,7 +102,7 @@ class UpgradeTest {
                 old.version=10
             }
             fun open()=Room.databaseBuilder(ctx,HistoryDatabase::class.java,name)
-                .addMigrations(HistoryMigrations.MIGRATION_10_11,HistoryMigrations.MIGRATION_11_12,HistoryMigrations.MIGRATION_12_13,HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15).build()
+                .addMigrations(HistoryMigrations.MIGRATION_10_11,HistoryMigrations.MIGRATION_11_12,HistoryMigrations.MIGRATION_12_13,HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16).build()
             val details=EquipmentDetails("Synthetic battery",null,null,null,null)
             val oldAsset=EquipmentAssetRow("old","BATTERY","BATTERY",details,100,1,null,null)
             val next=EquipmentAssetRow("new","BATTERY","BATTERY",details.copy(label="Replacement"),200,1,null,null)

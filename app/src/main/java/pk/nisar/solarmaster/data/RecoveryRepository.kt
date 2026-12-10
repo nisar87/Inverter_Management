@@ -30,7 +30,9 @@ object RecoveryRepository {
 
     /** Tables restored as rows. Excluded on purpose: inverter_operation (commands), bill_authority, bill_meter_identity (account). */
     val TABLES = listOf("history_source", "telemetry", "breaker", "meter_journal", "maintenance_event", "load_sample", "pump_training",
-        "pump_episode", "demand_event", "decision", "equipment_asset", "equipment_record")
+        "pump_episode", "demand_event", "decision", "equipment_asset", "equipment_record",
+        // LAI-01: permanent experience, knowledge, AI consultations and equipment profiles travel with the installation.
+        "experience_episode", "knowledge_item", "ai_consultation", "equipment_profile")
     /** On a linked phone these come from the installation's server, so a package never overrides them there. */
     val SERVER_OWNED = setOf("maintenance_event", "equipment_asset", "equipment_record")
 

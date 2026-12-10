@@ -112,6 +112,7 @@ object SimController {
             pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,
             policy = Policy(reservePct = profile.reservePct + if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0))
         val intelligence = IntelligenceEngine.plan(ctxPlan)
+        pk.nisar.solarmaster.data.PlanOutcomeRepository.context(ctxPlan)
         plan.value = intelligence
         val required = ReserveRequirement(intelligence.requiredReservePct, intelligence.reserveReasons)
         val snap = Snapshot(

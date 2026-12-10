@@ -202,6 +202,22 @@ object HistoryMigrations {
     val V13_V14 = listOf("ALTER TABLE inverter_operation ADD COLUMN equipmentId TEXT")
     /** FINAL-05: the authority and billing account each bill was confirmed under, stored in the bill's own transaction. */
     val V14_V15 = listOf("CREATE TABLE IF NOT EXISTS `bill_authority` (`billId` INTEGER NOT NULL, `authority` TEXT NOT NULL, `accountEpoch` TEXT, PRIMARY KEY(`billId`))")
+    /** LAI-01: permanent experience, versioned knowledge, AI consultations and equipment profiles. Additive; nothing existing changes. */
+    val V15_V16 = listOf(
+        "CREATE TABLE IF NOT EXISTS `experience_episode` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `episodeKey` TEXT NOT NULL, `installation` TEXT NOT NULL, `kind` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER, `equipment` TEXT NOT NULL, `engineVersion` TEXT NOT NULL, `policyVersion` TEXT NOT NULL, `situation` TEXT NOT NULL, `features` TEXT NOT NULL, `strategies` TEXT NOT NULL, `chosen` TEXT, `confidence` TEXT NOT NULL, `consultationKey` TEXT, `knowledgeUsed` TEXT NOT NULL, `decisionStatus` TEXT NOT NULL, `authority` TEXT NOT NULL, `outcome` TEXT, `outcomeStatus` TEXT NOT NULL, `objectiveMet` INTEGER, `permanent` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_experience_episode_episodeKey` ON `experience_episode` (`episodeKey`)",
+        "CREATE INDEX IF NOT EXISTS `index_experience_episode_kind_startedAt` ON `experience_episode` (`kind`, `startedAt`)",
+        "CREATE TABLE IF NOT EXISTS `knowledge_item` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `knowledgeKey` TEXT NOT NULL, `revision` INTEGER NOT NULL, `scope` TEXT NOT NULL, `installation` TEXT, `equipmentEpoch` TEXT, `topic` TEXT NOT NULL, `statement` TEXT NOT NULL, `parameters` TEXT NOT NULL, `applicability` TEXT NOT NULL, `status` TEXT NOT NULL, `origin` TEXT NOT NULL, `provenance` TEXT NOT NULL, `support` INTEGER NOT NULL, `contradict` INTEGER NOT NULL, `current` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_knowledge_item_knowledgeKey_revision` ON `knowledge_item` (`knowledgeKey`, `revision`)",
+        "CREATE INDEX IF NOT EXISTS `index_knowledge_item_scope_status` ON `knowledge_item` (`scope`, `status`)",
+        "CREATE TABLE IF NOT EXISTS `ai_consultation` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `requestKey` TEXT NOT NULL, `installation` TEXT NOT NULL, `trigger` TEXT NOT NULL, `schemaVersion` INTEGER NOT NULL, `evidence` TEXT NOT NULL, `provider` TEXT, `model` TEXT, `response` TEXT, `validation` TEXT NOT NULL, `validationReason` TEXT NOT NULL, `costMicroUsd` INTEGER, `createdAt` INTEGER NOT NULL, `answeredAt` INTEGER)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_ai_consultation_requestKey` ON `ai_consultation` (`requestKey`)",
+        "CREATE TABLE IF NOT EXISTS `equipment_profile` (`epochId` TEXT NOT NULL, `kind` TEXT NOT NULL, `installation` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `retiredAt` INTEGER, `predecessor` TEXT, `specs` TEXT NOT NULL, `specSource` TEXT NOT NULL, `learned` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`epochId`))",
+        "CREATE INDEX IF NOT EXISTS `index_equipment_profile_kind_retiredAt` ON `equipment_profile` (`kind`, `retiredAt`)",
+    )
+    val MIGRATION_15_16 = object : Migration(15,16) {
+        override fun migrate(db: SupportSQLiteDatabase) { V15_V16.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_14_15 = object : Migration(14,15) {
         override fun migrate(db: SupportSQLiteDatabase) { V14_V15.forEach { db.execSQL(it) } }
     }
@@ -246,10 +262,11 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class], version = 15, exportSchema = true)
+@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class, ExperienceEpisode::class, KnowledgeItem::class, AiConsultation::class, EquipmentProfile::class], version = 16, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
     abstract fun billAuthority(): BillAuthorityDao
+    abstract fun experience(): ExperienceDao
     abstract fun billIdentities(): BillMeterIdentityDao
     abstract fun equipmentBook(): EquipmentBookDao
     abstract fun operations(): OperationDao
@@ -271,7 +288,7 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db
