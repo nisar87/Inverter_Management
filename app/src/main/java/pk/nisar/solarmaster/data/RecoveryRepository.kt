@@ -36,9 +36,10 @@ object RecoveryRepository {
 
     /** Evidence kept in settings: battery calibration, forecast and decision-outcome history, weather archive, system profile. */
     private val EVIDENCE_PREFIXES = listOf("battery_anchor_v", "battery_recovery_anchor_v", "forecast_issued_v", "grid_forecast_issued_v",
-        "sunset_path_issued_v", "weather_archive", "plan_outcomes_", "sp_", "lat", "lon", "weather_consent", "weather_confirmed_site", "weather_training_from")
+        "sunset_path_issued_v", "weather_archive", "plan_outcomes_", "whole_house_history_", "shared_reports_", "sp_")
+    private val EVIDENCE_EXACT = setOf("lat", "lon", "weather_consent", "weather_confirmed_site", "weather_training_from")
     private val NEVER = Regex("(?i).*(token|key|secret|pass|pin|lease|grant|approv|pair|tls|credential|cookie|cmd|command|pending|outbox|install_member|server_url|device_id|account).*")
-    fun evidencePref(key: String, value: Any?): Boolean = !NEVER.matches(key) && EVIDENCE_PREFIXES.any { key == it || key.startsWith(it) } &&
+    fun evidencePref(key: String, value: Any?): Boolean = !NEVER.matches(key) && (key in EVIDENCE_EXACT || EVIDENCE_PREFIXES.any { key.startsWith(it) }) &&
         (value is Boolean || value is Int || value is Long || value is Float || (value is String && value.length <= 4 * 1024 * 1024))
 
     private const val JOURNAL = "recovery_restore_journal"

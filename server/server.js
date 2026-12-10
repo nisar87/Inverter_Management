@@ -92,16 +92,31 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       const me = authority.authenticate(credential);
       if (!me) return send(res, 401, { error: 'Unknown device' });
       if (req.url.startsWith('/api/device/ai/')) {
-        // Enrolled phones may request and read reports. They can never change the cap, resume spending or see the API key.
+        // Enrolled phones may read reports and ask read-only questions. They can never change the cap, resume spending or see the
+        // API key. FINAL-07: only the controller submits report evidence (its own qualified evidence); another phone gets a cached
+        // report or nothing. Questions are answered from the controller's shared snapshot held here, never from the asking phone,
+        // once per question and evidence for every phone, inside the one central monthly budget.
         if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
         if (req.method === 'GET' && req.url === '/api/device/ai/status')
-          return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended, note: 'Application ledger, not the provider balance.' });
+          return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended });
         if (req.method === 'GET' && req.url === '/api/device/ai/reports') return send(res, 200, { reports: ai.budget.listReports() });
-        if (req.method === 'POST' && req.url === '/api/device/ai/report') {
-          let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+        if (req.method === 'POST' && (req.url === '/api/device/ai/report' || req.url === '/api/device/ai/question')) {
+          let body; try { body = JSON.parse(await readBody(req, 16 * 1024)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
-          const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
-          return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' || r.status === 'period_incomplete' || r.status === 'insufficient_coverage' ? 400 : 409, r);
+          let r;
+          if (req.url === '/api/device/ai/report') {
+            if (me !== authority.controllerId) {
+              const cached = body && typeof body.kind === 'string' && typeof body.period === 'string' ? ai.budget.reports.get(`${body.kind}:${body.period}`) : null;
+              return cached ? send(res, 200, { status: 'cached', report: cached }) : send(res, 403, { status: 'not_controller' });
+            }
+            r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
+          } else {
+            const snap = intelligence && intelligence.read().snapshot;
+            const evidence = snap ? require('./ai-advisor').evidenceFromIntelligence(snap.data) : null;
+            if (!evidence) return send(res, 409, { status: 'no_evidence' });
+            r = await ai.advisor.ask({ question: body && body.question, evidence });
+          }
+          return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : ['invalid_request', 'no_evidence', 'period_incomplete', 'insufficient_coverage'].includes(r.status) ? 400 : 409, r);
         }
         return send(res, 404, { error: 'Not found' });
       }

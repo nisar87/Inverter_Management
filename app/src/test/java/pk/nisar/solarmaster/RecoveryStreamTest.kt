@@ -30,9 +30,9 @@ class RecoveryStreamTest {
         val big = make(4000, 400)                              // well over several 256 KB chunks before compression of random-free padding
         assertEquals(4000, read(big).second)
         val many = StringWriter().also { sw -> RecoveryStream.RecordWriter(RecoveryStream.SealOutput(sw, pass, 1L, 100_000)).use { w ->
-            w.write("manifest", JSONObject()); repeat(3000) { w.write("row", JSONObject().put("i", it).put("r", java.util.UUID.randomUUID().toString().repeat(8))) } } }.toString()
+            w.write("manifest", JSONObject()); repeat(6000) { w.write("row", JSONObject().put("i", it).put("r", (1..8).joinToString("") { java.util.UUID.randomUUID().toString() })) } } }.toString()
         assertTrue("several encrypted chunks", many.lines().size > 4)
-        assertEquals(3000, read(many).second)
+        assertEquals(6000, read(many).second)
     }
 
     @Test fun aWrongPassphraseIsRefused() = fails(make(3), "another passphrase".toCharArray())
@@ -47,7 +47,7 @@ class RecoveryStreamTest {
     @Test fun truncationReorderingAndRepetitionAreRefused() {
         val sw = StringWriter()
         RecoveryStream.RecordWriter(RecoveryStream.SealOutput(sw, pass, 1L, 100_000)).use { w ->
-            w.write("manifest", JSONObject()); repeat(3000) { w.write("row", JSONObject().put("i", it).put("r", java.util.UUID.randomUUID().toString().repeat(8))) } }
+            w.write("manifest", JSONObject()); repeat(6000) { w.write("row", JSONObject().put("i", it).put("r", (1..8).joinToString("") { java.util.UUID.randomUUID().toString() })) } }
         val lines = sw.toString().trimEnd().lines()
         assertTrue(lines.size >= 5)
         fails(lines.dropLast(1).joinToString("\n"))                                       // final chunk missing

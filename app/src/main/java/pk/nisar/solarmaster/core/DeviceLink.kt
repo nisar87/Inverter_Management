@@ -196,6 +196,16 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST","/api/device/finance/projection",request){SharedFinanceCodec.ack(it)}
     }
 
+    /** FINAL-07: the optional AI. Read-only; never a path to equipment or settings. */
+    fun aiStatus(): LinkResult<AiStatus> = call("GET", "/api/device/ai/status", null) { AiCodec.status(it) }
+    fun aiReports(): LinkResult<List<AiText>> = call("GET", "/api/device/ai/reports", null) { AiCodec.reports(it) }
+    /** Controller only: its own qualified evidence. Never retried automatically: the call may cost money. */
+    fun aiReport(kind: String, period: String, evidence: JSONObject): LinkResult<AiText> =
+        call("POST", "/api/device/ai/report", JSONObject().put("kind", kind).put("period", period).put("evidence", evidence), parseAlways = true) { AiCodec.report(it, kind, period) }
+    /** Any member: the question only; the server answers from the controller's shared snapshot. */
+    fun aiQuestion(question: String): LinkResult<AiText> =
+        call("POST", "/api/device/ai/question", JSONObject().put("question", question), parseAlways = true) { AiCodec.answer(it) }
+
     /** FINAL-02: the controller's shared intelligence. */
     fun intelligence():LinkResult<SharedIntelligenceRead> =
         call("GET","/api/device/product/intelligence",null){SharedIntelligenceRead(SharedIntelligenceCodec.read(it))}

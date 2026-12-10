@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -89,6 +90,21 @@ fun DataScreen(onBack: () -> Unit) {
             }
         }
     }
+
+    // T03: the owner's own whole-house history export (a "date,kWh" or "month,kWh" file); nothing is fetched from Tuya.
+    val wholeHousePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            note = withContext(Dispatchers.IO) { runCatching {
+                val bytes = ctx.contentResolver.openInputStream(uri)?.use { pk.nisar.solarmaster.core.BoundedRead.bytes(it, 4L * 1024 * 1024) }
+                    ?: return@runCatching "The file could not be opened, or it is larger than 4 MB."
+                pk.nisar.solarmaster.data.WholeHouseHistoryRepository.importFile(bytes) }.getOrElse { "The file could not be read. Nothing was changed." } }
+        }
+    }
+    var correctPeriod by remember { mutableStateOf("") }
+    var correctKwh by remember { mutableStateOf("") }
+    val wholeHouse by pk.nisar.solarmaster.data.WholeHouseHistoryRepository.entries.collectAsState()
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.WholeHouseHistoryRepository.load() } }
 
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -173,6 +189,28 @@ fun DataScreen(onBack: () -> Unit) {
     Screen("Data", "History, export and backup", action = { Pill("Back", C.dim, onClick = onBack) }) {
         if (working) Text("Working on the recovery file…", color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
         note?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.batt) { Text(it, color = C.text, fontSize = 13.sp) } }
+        Section("Whole-house history (Tuya)")
+        GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            val today = LocalDate.now()
+            val cov = remember(wholeHouse) { pk.nisar.solarmaster.core.WholeHouseHistory.coverage(wholeHouse, today.minusDays(365), today.minusDays(1)) }
+            Text("Import the daily or monthly consumption you exported from the Tuya app, or enter a value by hand. These are whole-house totals " +
+                "(both meters and the pump together); they are never split between the meters.", color = C.dim, fontSize = 13.sp)
+            Text(if (wholeHouse.none { !it.superseded }) "Nothing recorded yet." else "Last 12 months: ${cov.daysCovered} of ${cov.daysInRange} days covered" +
+                (if (cov.missing.isNotEmpty()) "; the rest is unavailable." else "."), color = C.text, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { wholeHousePicker.launch(arrayOf("text/*", "application/octet-stream")) }, enabled = !Demo.on) { Text("Import file") }
+            }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(correctPeriod, { correctPeriod = it.take(10) }, label = { Text("Date or month") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(correctKwh, { correctKwh = it.take(8) }, label = { Text("kWh") }, singleLine = true, modifier = Modifier.weight(0.6f))
+            }
+            TextButton(enabled = !Demo.on && correctPeriod.isNotBlank() && correctKwh.toDoubleOrNull() != null, onClick = {
+                val p = correctPeriod; val k = correctKwh.toDouble()
+                scope.launch { val ok = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.WholeHouseHistoryRepository.correct(p, k) }
+                    note = if (ok) "Saved $p: $k kWh (whole house). Any earlier value is kept as history." else "Use a past date (2026-11-30) or month (2026-11) and a plausible kWh value."
+                    if (ok) { correctPeriod = ""; correctKwh = "" } }
+            }) { Text("Save value") }
+        }
         Section("Import inverter data")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Import a Smart Solar export", if (importing) "Reading…" else "Choose file",

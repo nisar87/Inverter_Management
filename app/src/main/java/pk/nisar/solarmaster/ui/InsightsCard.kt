@@ -44,6 +44,7 @@ fun InsightsCard(){
     Section("Installation review")
     InstallationReviewCard(review,busy,eligible){request++}
     PeriodicHealthReportHistory()
+    AiCard()
 }
 
 @Composable

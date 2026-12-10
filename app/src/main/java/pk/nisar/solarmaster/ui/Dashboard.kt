@@ -136,6 +136,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
             Pill("Update available",C.accent,Modifier.padding(bottom=8.dp),onClick=onSettings)
         if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
             "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
+        ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
         HomeEnergyCard(power,onBattery)
         DecisionCard()
         // Keep the existing shared intent / simulation component untouched. No new actuator path.
