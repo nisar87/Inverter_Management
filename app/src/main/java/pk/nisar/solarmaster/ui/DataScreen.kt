@@ -67,7 +67,12 @@ fun DataScreen(onBack: () -> Unit) {
         scope.launch {
             imp = withContext(Dispatchers.IO) {
                 try {
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext ImportResult(null, null, "The file could not be opened.")
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        val limit = pk.nisar.solarmaster.core.ImportPlan.MAX_BYTES
+                        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024); var total = 0L
+                        while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > limit) return@withContext ImportResult(null, null, "The file is larger than ${limit / (1024 * 1024)} MB; import it in parts."); out.write(buf, 0, n) }
+                        out.toByteArray()
+                    } ?: return@withContext ImportResult(null, null, "The file could not be opened.")
                     val texts = if (bytes.size > 3 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) TelemetryImport.readZip(bytes.inputStream())
                         else listOf(String(bytes, Charsets.UTF_8))
                     val (samples, report) = TelemetryImport.parse(texts)
@@ -139,6 +144,8 @@ private fun ImportSummary(r: ImportResult) {
         if (st != null) {
             RowItem("New minutes saved", "${st.first.added}")
             RowItem("Already on this phone", "${st.first.alreadyThere}", "Not saved again")
+            if (st.first.conflicts > 0) RowItem("Conflicting minutes", "${st.first.conflicts}", "Readings differ from ones already stored, or repeat inside the file with different values; these minutes were not saved from this file")
+            st.first.refused?.let { RowItem("Not imported", "", it) }
             RowItem("Modes seen", st.second.first.entries.joinToString("  ") { "${it.key}: ${it.value}" })
             RowItem("Fault codes seen", st.second.second.entries.joinToString("  ") { "${it.key}: ${it.value}" }, "Shown as sent. No meaning is assumed for a code.")
         }

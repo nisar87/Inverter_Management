@@ -54,3 +54,45 @@ object HistoryIdentity {
     fun <T> dedupe(rows: List<T>, time: (T) -> Long, origin: (T) -> SourceOrigin): List<T> =
         rows.groupBy(time).toSortedMap().values.map { same -> same.minByOrNull { origin(it).priority }!! }
 }
+
+/**
+ * CP1-05: owner imports are idempotent. The import's identity is a digest of its normalised readings, so the same file imported again
+ * maps to the same source; and at most one imported reading exists per minute within an equipment epoch, so learning never has to
+ * choose between two equal-priority imported rows. A different reading for a minute already imported is a conflict and is not stored.
+ */
+object ImportPlan {
+    /** Upper bound on readings in one import: a year of minutes. Larger files are refused rather than partially loaded. */
+    const val MAX_READINGS = 527_040
+    /** Upper bound on the file read into memory. */
+    const val MAX_BYTES = 96L * 1024 * 1024
+
+    data class Plan<T>(val insert: List<T>, val duplicates: Int, val conflicts: Int, val conflictMinutes: List<Long>)
+
+    /** Stable identity of a set of (minute, fingerprint) readings, independent of order and of in-file repetition. */
+    fun identity(kind: String, epoch: Long, readings: List<Pair<Long, String>>): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update("$kind|$epoch\n".toByteArray())
+        readings.distinct().sortedWith(compareBy({ it.first }, { it.second })).forEach { md.update("${it.first}|${it.second}\n".toByteArray()) }
+        return "import-" + md.digest().take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * [existing]: minute → fingerprint of readings already imported for this kind and epoch (any import source).
+     * A minute repeated inside the file with different values is a conflict too; it is not stored from either copy.
+     */
+    fun <T> plan(incoming: List<T>, existing: Map<Long, String>, minute: (T) -> Long, fingerprint: (T) -> String): Plan<T> {
+        val byMinute = incoming.groupBy(minute)
+        val insert = ArrayList<T>(); var dup = 0; val conflicts = ArrayList<Long>()
+        for ((m, rows) in byMinute.toSortedMap()) {
+            val fps = rows.map(fingerprint).toSet()
+            if (fps.size > 1) { conflicts += m; continue }
+            val fp = fps.single(); val have = existing[m]
+            when {
+                have == null -> { insert += rows.first(); dup += rows.size - 1 }
+                have == fp -> dup += rows.size
+                else -> conflicts += m
+            }
+        }
+        return Plan(insert, dup, conflicts.size, conflicts)
+    }
+}

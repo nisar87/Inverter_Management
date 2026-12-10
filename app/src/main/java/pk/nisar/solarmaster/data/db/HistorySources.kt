@@ -22,6 +22,7 @@ interface HistorySourceDao {
     /** Only sources recorded in the current equipment epoch can be confirmed; a recorded replacement is never undone this way. */
     @Query("UPDATE history_source SET continuity='VERIFIED', note=:note WHERE sourceKey IN (:keys) AND kind=:kind AND equipmentEpoch=:epoch")
     fun confirm(keys: List<String>, kind: String, epoch: Long, note: String): Int
+    @Query("UPDATE history_source SET note=:note WHERE sourceKey=:key") fun note(key: String, note: String): Int
 }
 
 /**
@@ -76,12 +77,18 @@ object HistorySources {
         }
     }
 
-    /** A new source for one owner import. Unverified until the owner confirms it came from the current equipment. */
-    fun importKey(db: HistoryDatabase, kind: String, now: Long = System.currentTimeMillis()): String {
-        val key = "import-" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
-        db.sources().add(HistorySourceRow(key, kind, "import", now, null, epoch(kind), "UNVERIFIED", "Imported by the owner"))
-        return key
+    /** CP1-05: the import source for content identity [key], created once in the current epoch; an existing one is reused. */
+    @Synchronized fun beginImport(db: HistoryDatabase, kind: String, key: String, now: Long = System.currentTimeMillis()) {
+        if (db.sources().all().any { it.sourceKey == key }) return
+        db.sources().add(HistorySourceRow(key, kind, "import", now, null, syncEpoch(kind), "UNVERIFIED", "Import in progress"))
     }
+
+    fun finishImport(db: HistoryDatabase, key: String, readings: Int, conflicts: Int) =
+        db.sources().note(key, "Imported by the owner: $readings readings" + if (conflicts > 0) ", $conflicts conflicting minutes left out" else "")
+
+    /** Every import source of [kind] in [epoch], verified or not: duplicate detection spans all of them. */
+    fun importKeys(db: HistoryDatabase, kind: String, epoch: Long): List<String> =
+        db.sources().all().filter { it.kind == kind && it.origin == "import" && it.equipmentEpoch == epoch }.map { it.sourceKey }
 
     fun trusted(db: HistoryDatabase, kind: String): List<String> {
         val epochNow = syncEpoch(kind)

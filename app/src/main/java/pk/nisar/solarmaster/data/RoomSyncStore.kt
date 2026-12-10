@@ -13,10 +13,6 @@ import pk.nisar.solarmaster.data.db.*
  * progress. A run that started for one scope keeps writing only to that scope.
  */
 class RoomSyncStore(private val deviceId: String, private val scope: String = "x") : SyncStore {
-    companion object {
-        /** The installation's current equipment identity for [kind], as last read from the server under [scope]; null when unknown. */
-        fun equipment(scope: String, kind: String): String? = Store.s("sync_${scope}_equip_$kind", "").ifEmpty { null }
-    }
     override fun applyEquipment(current: Map<String, String>) {
         for ((kind, id) in current) if (kind in setOf("inverter", "breaker")) Store.quiet(ns + "equip_$kind", id)
     }
@@ -230,6 +226,8 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     }
 
     companion object {
+        /** The installation's current equipment identity for [kind], as last read from the server under [scope]; null when unknown. */
+        fun equipment(scope: String, kind: String): String? = Store.s("sync_${scope}_equip_$kind", "").ifEmpty { null }
         fun detailsOf(d: BillDetails): Map<String, Any?> = linkedMapOf("readingDate" to d.readingDate, "units" to d.units, "amount" to d.amount, "previous" to d.previous, "current" to d.current,
             "classification" to d.classification, "fpa" to d.fpa, "taxes" to d.taxes, "fees" to d.fees, "subsidy" to d.subsidy)
         private fun num(v: Any?): Long? = (v as? Number)?.toLong()

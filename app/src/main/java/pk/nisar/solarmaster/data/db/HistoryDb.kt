@@ -294,18 +294,37 @@ object History {
     fun trustedLast(database: HistoryDatabase): Long? =
         HistorySources.trusted(database, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER).takeIf { it.isNotEmpty() }?.let { database.telemetry().lastFor(it) }
 
-    /** Result of storing samples: how many were new and how many were already there. Run off the main thread. */
-    data class Stored(val added: Int, val alreadyThere: Int)
+    /** Result of storing samples: new minutes, readings already held, and minutes that conflict with readings already imported. */
+    data class Stored(val added: Int, val alreadyThere: Int, val conflicts: Int = 0, val refused: String? = null)
 
+    fun fingerprint(r: TelemetryRow) = r.copy(sourceKey = "", source = "").toString()
+
+    /**
+     * CP1-05. One owner import: idempotent, bounded and recoverable. The source key is the content identity, so an interrupted import
+     * finishes, and a repeated one adds nothing, when the same file is imported again. Run off the main thread.
+     */
     fun storeSamples(list: List<TelemetrySample>, source: String): Stored {
-        val d = db ?: return Stored(0, list.size)
-        var added = 0
-        try {
-            // Each import is its own source, unverified until the owner confirms it came from the current inverter.
-            val key = d.runInTransaction(java.util.concurrent.Callable { HistorySources.importKey(d, pk.nisar.solarmaster.core.HistoryIdentity.INVERTER) })
-            for (chunk in list.chunked(1000)) added += d.telemetry().insert(chunk.map { toRow(it, source, key) }).count { it != -1L }
-        } catch (e: Exception) { }
-        return Stored(added, list.size - added)
+        val d = db ?: return Stored(0, 0, refused = "History storage is unavailable")
+        if (list.size > pk.nisar.solarmaster.core.ImportPlan.MAX_READINGS)
+            return Stored(0, 0, refused = "The file holds more than a year of minutes; import it in parts")
+        val kind = pk.nisar.solarmaster.core.HistoryIdentity.INVERTER
+        return try {
+            val epoch = HistorySources.syncEpoch(kind)
+            val draft = list.map { toRow(it, source, "") }
+            val key = pk.nisar.solarmaster.core.ImportPlan.identity(kind, epoch, draft.map { it.minute to fingerprint(it) })
+            HistorySources.beginImport(d, kind, key)
+            val imports = HistorySources.importKeys(d, kind, epoch)
+            if (draft.isEmpty()) return Stored(0, 0)
+            val from = draft.minOf { it.minute }; val to = draft.maxOf { it.minute }
+            val existing = HashMap<Long, String>()
+            if (imports.isNotEmpty()) d.telemetry().rangeFor(imports, from, to).forEach { existing.putIfAbsent(it.minute, fingerprint(it)) }
+            val plan = pk.nisar.solarmaster.core.ImportPlan.plan(draft, existing, { it.minute }, { fingerprint(it) })
+            var added = 0
+            for (chunk in plan.insert.chunked(1000))
+                added += d.runInTransaction(java.util.concurrent.Callable { d.telemetry().insert(chunk.map { it.copy(sourceKey = key) }).count { it != -1L } })
+            HistorySources.finishImport(d, key, plan.insert.size, plan.conflicts)
+            Stored(added, plan.duplicates + (plan.insert.size - added), plan.conflicts)
+        } catch (e: Exception) { Stored(0, 0, refused = "The import stopped; importing the same file again completes it") }
     }
 
     /** One live reading. Stored under its own minute; a minute that is already there is left alone. */
