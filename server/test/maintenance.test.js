@@ -118,16 +118,16 @@ test('phone and server both replaced: one vault file and one key restore every c
   const key = /\n {2}([A-Z0-9-]{29,})\n/.exec(printed)[1];
   const sealed = new vault.VaultState(stateFile).refresh(FAKE, INST).vault;            // what the old controller stored in Drive
   fs.writeFileSync(path.join(d, 'vault.smv'), sealed);
-  const r = spawnSync(process.execPath, [cli, 'open', path.join(d, 'vault.smv'), restored], { input: key, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [cli, 'open', path.join(d, 'vault.smv'), restored, '--tls-dir', path.join(d, 'tls')], { input: key, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
   for (const v of Object.values(FAKE).filter((x) => x.length > 6)) assert.ok(!r.stdout.includes(v) && !printed.includes(v));
   assert.strictEqual(fs.statSync(restored).mode & 0o777, 0o600);
   const env = {}; envFile.load(restored, env);
   assert.deepStrictEqual(env, FAKE, 'nothing has to be typed again');
   assert.ok(!/AUTHORITY|controller|device_token|deviceToken/i.test(fs.readFileSync(restored, 'utf8')));
-  const again = spawnSync(process.execPath, [cli, 'open', path.join(d, 'vault.smv'), restored], { input: key, encoding: 'utf8' });
+  const again = spawnSync(process.execPath, [cli, 'open', path.join(d, 'vault.smv'), restored, '--tls-dir', path.join(d, 'tls')], { input: key, encoding: 'utf8' });
   assert.notStrictEqual(again.status, 0, 'an existing configuration is never overwritten');
-  const bad = spawnSync(process.execPath, [cli, 'open', path.join(d, 'vault.smv'), path.join(d, 'x.env')], { input: vault.newRecoveryKey(), encoding: 'utf8' });
+  const bad = spawnSync(process.execPath, [cli, 'open', path.join(d, 'vault.smv'), path.join(d, 'x.env'), '--tls-dir', path.join(d, 'tls2')], { input: vault.newRecoveryKey(), encoding: 'utf8' });
   assert.notStrictEqual(bad.status, 0); assert.ok(!fs.existsSync(path.join(d, 'x.env')));
 });
 
