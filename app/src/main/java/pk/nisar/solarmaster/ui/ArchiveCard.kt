@@ -30,6 +30,8 @@ fun ArchiveCard() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st by ArchiveRepository.status.collectAsState()
+    // Pairing may have changed the installation: the archive association is re-checked whenever this card is shown.
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { ArchiveRepository.refreshStatus() } }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     var recoveryShown by remember { mutableStateOf<String?>(null) }

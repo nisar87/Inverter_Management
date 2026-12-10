@@ -37,8 +37,9 @@ object ArchiveRepository {
     private const val META_LIMIT = 1 shl 20
     /** Set when change-capture entries were cleared without being archived (this phone lacked authority): next archive is a snapshot. */
     const val CAPTURE_GAP = "archive_capture_gap"
+    private const val ADOPT_REFUSED = "archive_adopt_refused"
 
-    private val STRINGS = listOf("id", "problem", "ran_day", "progress", "pending", "keyring")
+    private val STRINGS = listOf("id", "problem", "ran_day", "progress", "pending", "keyring", "installation")
     private val LONGS = listOf("seq", "through", "verified_at", "pending_since", "snapshot_at", "change_mark")
     /** The installation scope the archive state is kept under; tests substitute. */
     @Volatile internal var scopeOf: () -> String = { DeviceLinkRepository.installationScope() }
@@ -60,6 +61,14 @@ object ArchiveRepository {
         val from = Store.s("archive_owner_scope", "")
         if (from.isEmpty() || from == now || !(from == "standalone" || from.startsWith("origin-"))) return
         if (Store.s(k("id", from), "").isEmpty()) return
+        // Final acceptance item 1: only an archive whose authenticated manifests name THIS installation moves to it. An archive of
+        // another installation, or one made before installations were bound (no identity in its manifests), stays where it was.
+        val bound = Store.s(k("installation", from), "")
+        if (bound != now) {
+            Store.quiet(ADOPT_REFUSED, if (bound.isEmpty()) "The recovered backup does not say which installation it belongs to, so it was not continued here. Set up backups for this installation."
+                else "The recovered backup belongs to another installation, so it was not continued here. Set up backups for this installation.")
+            return
+        }
         STRINGS.forEach { Store.quiet(k(it, now), Store.s(k(it, from), "")); Store.quiet(k(it, from), "") }
         LONGS.forEach { Store.quiet(k(it, now), Store.l(k(it, from), 0)); Store.quiet(k(it, from), 0L) }
         Store.secureSet(k("key", now), Store.secureGet(k("key", from))); Store.secureSet(k("key", from), "")
@@ -69,7 +78,8 @@ object ArchiveRepository {
     fun refreshStatus(problem: String? = null) {
         val c = configured
         status.value = Status(c, Store.l(k("verified_at"), 0).takeIf { it > 0 }, Store.l(k("through"), 0).takeIf { it > 0 },
-            Store.l(k("pending_since"), 0).takeIf { it > 0 }, problem ?: Store.s(k("problem"), "").ifEmpty { null })
+            Store.l(k("pending_since"), 0).takeIf { it > 0 }, problem ?: Store.s(k("problem"), "").ifEmpty { null }
+                ?: Store.s(ADOPT_REFUSED, "").ifEmpty { null }?.takeIf { !c })
         RetentionRepository.archive = { configured to Store.l(k("through"), 0).takeIf { it > 0 }?.let { MeterAccounting.date(it) } }
         RetentionRepository.archivedChanges = { changeMark() }
     }
@@ -87,6 +97,7 @@ object ArchiveRepository {
         Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
         STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
         Store.quiet(k("id"), id); Store.quiet(k("keyring"), ring); Store.quiet("archive_owner_scope", scope())
+        Store.quiet(k("installation"), scope()); Store.quiet(ADOPT_REFUSED, "")
         refreshStatus()
         return ArchiveKeys.format(recovery)
     }
@@ -97,8 +108,13 @@ object ArchiveRepository {
         val day = MeterAccounting.date(now).toString()
         if (Store.s(k("ran_day"), "") == day) return
         Store.quiet(k("ran_day"), day)
-        ExperienceRepository.run { runCatching { runOnce(now) } }
+        // Final acceptance item 3: the installation, controller generation and equipment the round was started under.
+        val ctx = Context(scope(), AsyncAuthority.capture())
+        ExperienceRepository.run { runCatching { runOnce(now, ctx) } }
     }
+
+    /** What an archive round belongs to; every authoritative step re-checks it. */
+    data class Context(val scope: String, val token: AsyncAuthority.Token?)
 
     /** One export waiting to be archived; recorded before its file is renamed into place. */
     internal data class Pending(val file: String, val name: String, val kind: String, val exportAt: Long, val sha: String, val md5: String, val size: Long, val changeTo: Long) {
@@ -124,76 +140,84 @@ object ArchiveRepository {
     }
 
     /** One archive round. Returns a short result for logs and tests. */
-    fun runOnce(now: Long): String {
+    fun runOnce(now: Long, context: Context? = null): String {
         adoptScope()
-        val svc = try { service() } catch (e: DriveException) { return "offline".also { problem("Backup waiting: ${e.message}. Changes are kept and will be uploaded later.") } }
-            ?: return "no-service".also { problem("Google Drive is not connected on this phone.") }
+        val ctx = context ?: Context(scope(), null)
+        val sc = ctx.scope
+        // Authority as now, AND the same installation, controller generation and equipment the round began under: an older round
+        // never writes into a newly selected installation or under a new controller.
+        fun allowed() = mayWrite() && scope() == sc && (ctx.token == null || AsyncAuthority.still(ctx.token))
+        val svc = try { service() } catch (e: DriveException) { return "offline".also { problem(sc, "Backup waiting: ${e.message}. Changes are kept and will be uploaded later.") } }
+            ?: return "no-service".also { problem(sc, "Google Drive is not connected on this phone.") }
         val key = archiveKey() ?: return "not-configured"
         val db = RecoveryRepository.database() ?: return "no-database"
         val dir = cacheDir() ?: return "no-cache"
-        val id = Store.s(k("id"), "")
-        if (Store.l(k("pending_since"), 0) == 0L) Store.quiet(k("pending_since"), now)
+        val id = Store.s(k("id", sc), "")
+        if (Store.l(k("pending_since", sc), 0) == 0L) Store.quiet(k("pending_since", sc), now)
         return try {
             val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
             val listing = svc.list(folder)
             // A keyring lost from Drive is put back from the wrapped copy kept on the phone (it holds no usable secret by itself).
-            if (listing.none { it.name == "keyring.json" }) Store.s(k("keyring"), "").takeIf { it.isNotEmpty() }?.let {
+            if (listing.none { it.name == "keyring.json" }) Store.s(k("keyring", sc), "").takeIf { it.isNotEmpty() }?.let {
                 ResumableUpload.upload(svc, folder, "keyring.json", it.toByteArray(), null, { }) }
             val head = head(svc, listing, key)
-            val recorded = Pending.of(Store.s(k("pending"), ""))
+            // Final acceptance item 1: an archive whose newest authenticated record names another installation is never continued.
+            val bound = Store.s(k("installation", sc), "").ifEmpty { null }
+            head?.manifest?.installation?.let { if (bound != null && it != bound) return "foreign-archive".also { problem(sc, "This backup belongs to another installation; it is not continued here.") } }
+            val recorded = Pending.of(Store.s(k("pending", sc), ""))
             // The previous round's manifest reached Drive but the phone stopped before recording it: record it now.
             val headManifest = head?.manifest
             if (recorded != null && head != null && headManifest != null && headManifest.files.any { it.sha256 == recorded.sha }) {
-                if (!mayWrite()) return "not-controller"
-                commit(db, dir, head.seq, recorded, now); return "committed-earlier-round"
+                if (!allowed()) return "context-changed"
+                commit(db, dir, head.seq, recorded, now, sc); return "committed-earlier-round"
             }
             val brokenHead = head != null && headManifest == null
-            if (head != null && brokenHead) problem(if (head.ambiguous) "Two different archive records share one number; a fresh full archive is being made." else
+            if (head != null && brokenHead) problem(sc, if (head.ambiguous) "Two different archive records share one number; a fresh full archive is being made." else
                 "The newest archive record could not be verified; a fresh full archive is being made.")
             val sql = db.openHelper.writableDatabase
             val fresh = ChangeCapture.install(sql)
             // A delta only continues a verified chain; otherwise (first round, broken or missing head, capture just installed, weekly)
             // the export is a full snapshot.
-            val needSnapshot = head == null || brokenHead || fresh || Store.b(CAPTURE_GAP, false) || Store.l(k("through"), 0) == 0L ||
-                now - Store.l(k("snapshot_at"), 0) > 7 * 86_400_000L
+            val needSnapshot = head == null || brokenHead || fresh || Store.b(CAPTURE_GAP, false) || Store.l(k("through", sc), 0) == 0L ||
+                now - Store.l(k("snapshot_at", sc), 0) > 7 * 86_400_000L
             val usable = recorded?.takeIf { r -> val f = File(dir, r.file)
                 f.exists() && f.length() == r.size && ArchiveFormat.digests(f).first == r.sha && !(needSnapshot && r.kind != "snapshot") }
-            if (recorded != null && usable == null) { File(dir, recorded.file).delete(); Store.quiet(k("pending"), ""); Store.quiet(k("progress"), "") }
+            if (recorded != null && usable == null) { File(dir, recorded.file).delete(); Store.quiet(k("pending", sc), ""); Store.quiet(k("progress", sc), "") }
             val pending = usable
-            val p = pending ?: export(db, key, dir, needSnapshot, now)
-            if (!mayWrite()) return "not-controller"
-            val saved = Store.s(k("progress"), "").takeIf { it.isNotEmpty() }?.let { runCatching { JSONObject(it).let { j ->
+            val p = pending ?: export(db, key, dir, needSnapshot, now, sc)
+            if (!allowed()) return "context-changed"
+            val saved = Store.s(k("progress", sc), "").takeIf { it.isNotEmpty() }?.let { runCatching { JSONObject(it).let { j ->
                 ResumableUpload.Progress(j.getString("name"), j.optString("session").ifEmpty { null }, j.getLong("offset"), j.getLong("total")) } }.getOrNull() }
-            ResumableUpload.upload(svc, folder, p.name, FileSource(File(dir, p.file)), p.md5, p.sha, saved, { pr -> Store.quiet(k("progress"), pr?.let { JSONObject().put("name", it.name)
+            ResumableUpload.upload(svc, folder, p.name, FileSource(File(dir, p.file)), p.md5, p.sha, saved, { pr -> Store.quiet(k("progress", sc), pr?.let { JSONObject().put("name", it.name)
                 .put("session", it.session ?: "").put("offset", it.offset).put("total", it.total).toString() } ?: "") })
             // The chain continues from the verified head; a snapshot after a broken head starts a new chain.
             val seq = (head?.seq ?: 0) + 1
             val previous = head?.text?.takeIf { !brokenHead }?.let { ArchiveFormat.sha256(it.toByteArray()) }
-            val manifest = ArchiveManifest(id, seq, now, p.exportAt, listOf(ArchiveFileEntry(p.name, p.sha, p.size, p.kind)), previous)
+            val manifest = ArchiveManifest(id, seq, now, p.exportAt, listOf(ArchiveFileEntry(p.name, p.sha, p.size, p.kind)), previous, bound)
             val mName = ArchiveFormat.manifestName(seq)
-            if (!mayWrite()) return "not-controller"
+            if (!allowed()) return "context-changed"
             // Never a second manifest with the same number: someone else wrote it since this round listed. Try again next round.
-            if (svc.list(folder).any { it.name == mName }) return "conflict".also { problem("Another phone archived at the same time; this phone will continue next time.") }
+            if (svc.list(folder).any { it.name == mName }) return "conflict".also { problem(sc, "Another phone archived at the same time; this phone will continue next time.") }
             ResumableUpload.upload(svc, folder, mName, ArchiveFormat.seal(manifest, key).toByteArray(), null, { })
             // Read back: exactly one manifest with this number, opening with the archive key, naming the verified file, chained.
             val back = svc.list(folder).filter { it.name == mName }.mapNotNull { readSmall(svc, it)?.let { b -> String(b) } }.distinct()
             val ok = back.size == 1 && ArchiveFormat.open(back[0], key)?.let { m -> m.files.singleOrNull()?.sha256 == p.sha && m.previous == previous } == true
-            if (!ok) return "manifest-not-verified".also { problem("The archive could not be verified after upload; it will be tried again.") }
-            if (!mayWrite()) return "not-controller"
-            commit(db, dir, seq, p, now)
+            if (!ok) return "manifest-not-verified".also { problem(sc, "The archive could not be verified after upload; it will be tried again.") }
+            if (!allowed()) return "context-changed"
+            commit(db, dir, seq, p, now, sc)
             p.kind
         } catch (e: DriveAuthRevoked) {
-            "revoked".also { problem("Google Drive access was withdrawn. Backups are paused; everything else keeps working. Authorise Drive again to resume.") }
+            "revoked".also { problem(sc, "Google Drive access was withdrawn. Backups are paused; everything else keeps working. Authorise Drive again to resume.") }
         } catch (e: DriveException) {
-            "offline".also { problem("Backup waiting: ${e.message}. Changes are kept and will be uploaded later.") }
+            "offline".also { problem(sc, "Backup waiting: ${e.message}. Changes are kept and will be uploaded later.") }
         }
     }
 
     /** Writes one export to a temporary file, hashes it while streaming, records it, and only then renames it into place. */
-    private fun export(db: pk.nisar.solarmaster.data.db.HistoryDatabase, key: ByteArray, dir: File, snapshot: Boolean, now: Long): Pending {
+    private fun export(db: pk.nisar.solarmaster.data.db.HistoryDatabase, key: ByteArray, dir: File, snapshot: Boolean, now: Long, sc: String): Pending {
         dir.listFiles()?.filter { it.name.startsWith("archive-") }?.forEach { it.delete() }     // leftovers of interrupted exports
         val sql = db.openHelper.writableDatabase
-        val from = Store.l(k("change_mark"), 0)
+        val from = Store.l(k("change_mark", sc), 0)
         val to = ChangeCapture.maxSeq(sql)
         val kind = if (snapshot) "snapshot" else "delta"
         val tmp = File(dir, "archive-$now.tmp")
@@ -201,23 +225,24 @@ object ArchiveRepository {
         hashing.bufferedWriter().use { w -> RecoveryRepository.createArchive(w, key, now, if (snapshot) null else ChangeCapture.delta(from, to)) }
         val sha = hashing.sha256(); val md5 = hashing.md5()
         val final = File(dir, "archive-$now-$kind.sma")
-        val p = Pending(final.name, ArchiveFormat.dataName(kind, (Store.l(k("seq"), 0) + 1).toInt(), sha), kind, now, sha, md5, tmp.length(), to)
-        Store.quiet(k("pending"), p.json()); Store.quiet(k("progress"), "")
+        val p = Pending(final.name, ArchiveFormat.dataName(kind, (Store.l(k("seq", sc), 0) + 1).toInt(), sha), kind, now, sha, md5, tmp.length(), to)
+        Store.quiet(k("pending", sc), p.json()); Store.quiet(k("progress", sc), "")
         if (!tmp.renameTo(final)) throw DriveTransient("could not finish the local export")
         return p
     }
 
-    private fun commit(db: pk.nisar.solarmaster.data.db.HistoryDatabase, dir: File, seq: Int, p: Pending, now: Long) {
-        val mark = maxOf(Store.l(k("change_mark"), 0), p.changeTo)
-        Store.quiet(k("seq"), seq.toLong()); Store.quiet(k("through"), p.exportAt); Store.quiet(k("verified_at"), now); Store.quiet(k("pending_since"), 0L)
-        if (p.kind == "snapshot") { Store.quiet(k("snapshot_at"), now); Store.quiet(CAPTURE_GAP, false) }
-        Store.quiet(k("change_mark"), mark); Store.quiet(k("pending"), ""); Store.quiet(k("progress"), ""); Store.quiet(k("problem"), "")
+    private fun commit(db: pk.nisar.solarmaster.data.db.HistoryDatabase, dir: File, seq: Int, p: Pending, now: Long, sc: String) {
+        val mark = maxOf(Store.l(k("change_mark", sc), 0), p.changeTo)
+        Store.quiet(k("seq", sc), seq.toLong()); Store.quiet(k("through", sc), p.exportAt); Store.quiet(k("verified_at", sc), now); Store.quiet(k("pending_since", sc), 0L)
+        if (p.kind == "snapshot") { Store.quiet(k("snapshot_at", sc), now); Store.quiet(CAPTURE_GAP, false) }
+        Store.quiet(k("change_mark", sc), mark); Store.quiet(k("pending", sc), ""); Store.quiet(k("progress", sc), ""); Store.quiet(k("problem", sc), "")
         File(dir, p.file).delete()
         runCatching { ChangeCapture.trim(db.openHelper.writableDatabase, mark) }
         refreshStatus()
     }
 
-    private fun problem(text: String) { Store.quiet(k("problem"), text); refreshStatus(text) }
+    private fun problem(sc: String, text: String) { Store.quiet(k("problem", sc), text); if (sc == scope()) refreshStatus(text) }
+    private fun problem(text: String) = problem(scope(), text)
     /** After the owner reconnects Google Drive. */
     fun clearProblem() { Store.quiet(k("problem"), ""); refreshStatus() }
     /** After the owner disconnected Google Drive: backups paused, said plainly until reconnected. */
@@ -266,17 +291,28 @@ object ArchiveRepository {
             if (!confirmInstallation(reviews.first())) return "Restore cancelled."
             var added = 0L
             staged.zip(reviews).forEach { (f, r) -> added += RecoveryRepository.apply(f, null, r, lookup).added.values.sum() }
-            // The archive continues on this phone with the same key; what was just restored is already in it.
             val db = RecoveryRepository.database()
-            val mark = db?.let { ChangeCapture.install(it.openHelper.writableDatabase); ChangeCapture.maxSeq(it.openHelper.writableDatabase) } ?: 0L
+            db?.let { runCatching { ChangeCapture.install(it.openHelper.writableDatabase) } }
+            // Final acceptance item 1: the archive continues only where its authenticated manifests say it belongs. Restoring the data
+            // was the owner's confirmed choice; continuing someone else's archive from a phone of this installation is not.
+            val archiveInstallation = manifests.filter { it.first.seq == highest }.firstNotNullOfOrNull { it.first.installation }
+            val here = scope()
+            if (here.startsWith("inst-") && archiveInstallation != here) {
+                refreshStatus()
+                return "Recovered ${plan.size} archive parts ($added rows). This backup belongs to another installation, so it is not continued here; " +
+                    "set up backups for this installation. Pair this phone again to get authority; keys are not part of a backup."
+            }
             Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
             STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
-            Store.quiet(k("id"), archiveId); Store.quiet(k("keyring"), ringText); Store.quiet("archive_owner_scope", scope())
-            Store.quiet(k("seq"), highest.toLong()); Store.quiet(k("through"), manifests.filter { it.first.seq <= highest }.maxOf { it.first.coversThroughMs })
-            Store.quiet(k("change_mark"), mark)
-            db?.let { runCatching { ChangeCapture.trim(it.openHelper.writableDatabase, mark) } }
+            Store.quiet(k("id"), archiveId); Store.quiet(k("keyring"), ringText); Store.quiet("archive_owner_scope", here)
+            Store.quiet(k("installation"), archiveInstallation ?: ""); Store.quiet(ADOPT_REFUSED, "")
+            // Final acceptance item 2: nothing on this phone counts as archived yet — neither what was already here nor what was written
+            // during the restore. The chain continues from the archive's newest record, but "verified through" stays empty and
+            // change-capture entries are kept, until this phone's own next archive, a full snapshot, has been verified.
+            Store.quiet(k("seq"), highest.toLong()); Store.quiet(CAPTURE_GAP, true)
             refreshStatus()
-            return "Recovered ${plan.size} archive parts ($added rows). Pair this phone again to get authority; keys are not part of a backup."
+            return "Recovered ${plan.size} archive parts ($added rows). A full backup of this phone follows before older data may be pruned. " +
+                "Pair this phone again to get authority; keys are not part of a backup."
         } finally { staged.forEach { it.delete() }; dir.listFiles()?.filter { it.name.startsWith("recover-") }?.forEach { it.delete() } }
     }
 }

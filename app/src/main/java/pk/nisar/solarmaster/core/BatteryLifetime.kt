@@ -39,11 +39,12 @@ object BatteryLifetime {
     fun band(loadW: Double): String = when { loadW < 300 -> "<300"; loadW < 500 -> "300-500"; loadW < 800 -> "500-800"; loadW < 1200 -> "800-1200"; else -> ">1200" }
 
     /** One night's observation, or null when under 90 % covered or without a starting voltage. */
-    fun observe(minutes: List<NightMinute>, from: Long, to: Long, epoch: String, chemistry: String, nominalVolts: Double, season: String): BatteryNight? {
+    fun observe(minutes: List<NightMinute>, from: Long, to: Long, epoch: String, chemistry: String, nominalVolts: Double, season: String,
+                kneeVolts: Double? = null): BatteryNight? {
         val m = minutes.filter { it.minute in from until to }.sortedBy { it.minute }.distinctBy { it.minute }
         val span = (to - from).toInt(); if (span <= 0 || m.size < span * 0.9) return null
         val start = m.firstOrNull { it.volts != null }?.volts ?: return null
-        val blocks = nominalVolts / 12.0; val knee = kneePerBlock(chemistry) * blocks
+        val blocks = nominalVolts / 12.0; val knee = kneeVolts?.takeIf { it.isFinite() && it > 0 } ?: (kneePerBlock(chemistry) * blocks)
         var ah = 0.0; var ahToKnee: Double? = null; var minToKnee: Int? = null; var low = 0; var sag: Double? = null
         for ((i, x) in m.withIndex()) {
             ah += (x.dischargeA ?: 0.0) / 60.0
@@ -70,17 +71,48 @@ object BatteryLifetime {
 }
 
 /**
+ * Final acceptance item 4: the voltages battery analysis judges against. With the maker's figures entered AND confirmed by the owner
+ * they are VERIFIED: full-charge reference (just off float), absorption reached (at the maker's bulk voltage), high-voltage exposure
+ * (above the maker's bulk, or equalisation where given) and the low-voltage point (the maker's end of discharge). Otherwise chemistry
+ * defaults are used and every result built on them is PROVISIONAL: it may make planning more cautious, never support a conclusion
+ * that the bank holds more than assumed.
+ */
+data class BatteryThresholds(val fullReference: Double, val absorption: Double, val exposure: Double, val knee: Double, val verified: Boolean,
+                             val missing: List<String>) {
+    val label get() = if (verified) "MAKER_VERIFIED" else "PROVISIONAL"
+    companion object {
+        /** All values in bank volts. [confirmed]: the owner confirmed the maker's figures for this bank. */
+        fun of(chemistry: String, bankVolts: Double, bulk: Double, float: Double, equal: Double, low: Double, confirmed: Boolean): BatteryThresholds {
+            val blocks = (bankVolts / 12.0).takeIf { it.isFinite() && it > 0 } ?: 1.0
+            val lithium = EquipmentRecalibration.family(chemistry) == "lithium"
+            fun ok(v: Double) = v.isFinite() && v > 0
+            val missing = listOfNotNull("bulk".takeIf { !ok(bulk) }, "float".takeIf { !ok(float) }, "end-of-discharge".takeIf { !ok(low) },
+                "owner confirmation".takeIf { !confirmed })
+            return BatteryThresholds(
+                fullReference = if (ok(float)) float * 0.97 else (if (lithium) 13.3 else 12.9) * blocks,
+                absorption = if (ok(bulk)) bulk * 0.99 else (if (lithium) 13.9 else 14.1) * blocks,
+                exposure = if (ok(equal) && !lithium) equal * 1.01 else if (ok(bulk)) bulk * 1.02 else (if (lithium) 14.4 else 14.8) * blocks,
+                knee = if (ok(low)) low else (if (lithium) 12.6 else 11.8) * blocks,
+                verified = missing.isEmpty(), missing = missing)
+        }
+        fun of(specs: JSONObject): BatteryThresholds = of(specs.optString("chemistry"),
+            specs.optDouble("cellVolts", 12.0) * specs.optInt("series", 1), specs.optDouble("makerBulkV", 0.0), specs.optDouble("makerFloatV", 0.0),
+            specs.optDouble("makerEqualV", 0.0), specs.optDouble("makerLowV", 0.0), specs.optBoolean("makerVoltagesConfirmed", false))
+    }
+}
+
+/**
  * LAI-FINAL-03: everything measured about one battery bank, gathered from its own epoch only: charge and discharge throughput,
  * days that reached a full-charge voltage, minutes of high-voltage charging exposure and of low-voltage exposure, its measured
  * nights, and the maintenance recorded for it. Counts and measured quantities only; no health score.
  */
 data class BankLedger(val epoch: String, val since: Long, val retired: Long?, val chargeAh: Double, val dischargeAh: Double, val measuredDays: Int,
                       val fullChargeDays: Int, val highVoltMinutes: Long, val lowVoltMinutes: Long, val nights: Int, val nightsFromFull: Int,
-                      val maintenance: List<String>) {
+                      val maintenance: List<String>, val thresholds: String = "PROVISIONAL") {
     fun json(): JSONObject = JSONObject().put("epoch", epoch).put("since", since).put("retired", retired ?: JSONObject.NULL).put("chargeAh", chargeAh)
         .put("dischargeAh", dischargeAh).put("measuredDays", measuredDays).put("fullChargeDays", fullChargeDays).put("highVoltMinutes", highVoltMinutes)
         .put("lowVoltMinutes", lowVoltMinutes).put("nights", nights).put("nightsFromFull", nightsFromFull)
-        .put("maintenance", org.json.JSONArray(maintenance))
+        .put("maintenance", org.json.JSONArray(maintenance)).put("thresholds", thresholds)
     companion object {
         /** Volts per 12 V block for a full-charge reference (absorption reached) and for high-voltage exposure, by chemistry family. */
         fun absorptionPerBlock(chemistry: String) = if (EquipmentRecalibration.family(chemistry) == "lithium") 13.9 else 14.1

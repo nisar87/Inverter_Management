@@ -116,7 +116,7 @@ object AiConsultant {
         // A reply that arrives after this phone lost authority or the equipment changed is kept as a record, never learned from.
         if (!valid()) {
             db.experience().updateConsultation(row.copy(provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
-                response = cc.optJSONObject("response")?.toString(), validation = "REJECTED", validationReason = "Authority or equipment changed while it was answered; not used.",
+                response = cc.optJSONObject("response")?.toString(), validation = "REJECTED", validationReason = "Authority or equipment changed while it was being answered: not used. It was already sent, so the provider may have charged for it; the cost is recorded.",
                 costMicroUsd = cc.optLong("costMicroUsd", -1).takeIf { it >= 0 }, answeredAt = now))
             return "not-controller"
         }

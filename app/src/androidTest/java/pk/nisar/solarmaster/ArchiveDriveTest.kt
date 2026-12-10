@@ -89,11 +89,11 @@ class ArchiveDriveTest {
     @Before fun setUp() {
         Store.init(ctx); DeviceLinkRepository.stopLoop(); Store.set("install_member", ""); Store.set("server_url", "")
         for (sc in listOf("standalone", "inst-test-installation", "inst-other-installation")) {
-            listOf("id", "progress", "problem", "ran_day", "pending", "keyring").forEach { Store.quiet("archive_${it}_$sc", "") }
+            listOf("id", "progress", "problem", "ran_day", "pending", "keyring", "installation").forEach { Store.quiet("archive_${it}_$sc", "") }
             listOf("seq", "through", "snapshot_at", "pending_since", "verified_at", "change_mark").forEach { Store.quiet("archive_${it}_$sc", 0L) }
             Store.secureSet("archive_key_$sc", "")
         }
-        Store.quiet("archive_owner_scope", "")
+        Store.quiet("archive_owner_scope", ""); Store.quiet("archive_adopt_refused", ""); Store.quiet(ArchiveRepository.CAPTURE_GAP, false)
         drive = FakeDrive(File(ctx.cacheDir, "fake-drive").apply { deleteRecursively() })
         db = Room.inMemoryDatabaseBuilder(ctx, HistoryDatabase::class.java).allowMainThreadQueries().build()
         db.sources().add(HistorySourceRow("live-inverter", "inverter", "live", 1, null, 1, "VERIFIED", "live"))
@@ -218,7 +218,7 @@ class ArchiveDriveTest {
         var allowed = true
         ArchiveRepository.mayWrite = { allowed }
         drive.afterStored = { name -> if (name.endsWith(".sma")) allowed = false }
-        assertEquals("not-controller", ArchiveRepository.runOnce(2_000L))
+        assertEquals("context-changed", ArchiveRepository.runOnce(2_000L))
         assertEquals(0, drive.manifests().size)
         assertEquals(0L, l("through"))
         allowed = true; drive.afterStored = {}
@@ -273,25 +273,81 @@ class ArchiveDriveTest {
         } finally { target.close(); RecoveryRepository.database = { db } }
     }
 
+    /** Final acceptance item 1: an archive moves to a newly paired installation only if its authenticated manifests name it. */
     @Test fun afterRecoveryAndFreshPairingTheSameArchiveContinuesButNeverIntoAnotherInstallation() {
+        scope = "inst-test-installation"
         val recovery = setUpArchive()
-        ArchiveRepository.runOnce(2_000L)
+        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
         val id = s("id")
         // A replacement phone: nothing on it, unpaired, recovers with the key.
-        Store.quiet("archive_id_standalone", ""); Store.secureSet("archive_key_standalone", ""); Store.quiet("archive_owner_scope", "")
+        Store.quiet("archive_id_inst-test-installation", ""); Store.secureSet("archive_key_inst-test-installation", ""); Store.quiet("archive_owner_scope", "")
+        scope = "standalone"
         db.clearAllTables()
         assertTrue(ArchiveRepository.recover(drive, id, recovery, recoverDir) { true }.startsWith("Recovered"))
-        // Then it is paired: its scope changes. The archive moves with it and the chain continues.
+        // Paired first with an unrelated installation: the archive is not carried there.
+        scope = "inst-other-installation"
+        assertFalse(ArchiveRepository.configured)
+        ArchiveRepository.refreshStatus()
+        assertTrue(ArchiveRepository.status.value.problem!!.contains("another installation"))
+        assertEquals("not-configured", ArchiveRepository.runOnce(3_000L))
+        assertEquals(1, drive.manifests().size)
+        // Paired with its own installation: the archive moves with the phone and the chain continues (with a full snapshot first).
         scope = "inst-test-installation"
         assertTrue(ArchiveRepository.configured)
         assertEquals(id, s("id"))
         db.telemetry().insert((150_000L until 150_100L).map { row(28_000_000 + it) })
-        assertEquals("delta", ArchiveRepository.runOnce(3_000L))
+        assertEquals("snapshot", ArchiveRepository.runOnce(4_000L))
         assertEquals(2, drive.manifests().size)
-        // A phone later moved to a different installation does not carry this installation's archive there.
-        scope = "inst-other-installation"
-        assertFalse(ArchiveRepository.configured)
-        assertEquals("not-configured", ArchiveRepository.runOnce(4_000L))
+        assertEquals("then incremental again", "delta", ArchiveRepository.runOnce(5_000L))
+    }
+
+    @Test fun anArchiveMadeBeforePairingIsNotCarriedIntoAnInstallation() {
+        setUpArchive()                                                    // made on an unpaired phone: bound to no installation
+        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        scope = "inst-test-installation"
+        assertFalse("pairing alone does not prove the backup belongs to this installation", ArchiveRepository.configured)
+        ArchiveRepository.refreshStatus()
+        assertTrue(ArchiveRepository.status.value.problem!!.contains("installation"))
+    }
+
+    /** Final acceptance item 2: recovering onto a phone that already holds data proves nothing about that data being archived. */
+    @Test fun recoveryOntoANonEmptyPhoneArchivesNothingUnprovenUntilAFullSnapshotIsVerified() {
+        val recovery = setUpArchive()
+        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        val id = s("id")
+        Store.quiet("archive_id_standalone", ""); Store.secureSet("archive_key_standalone", "")
+        db.clearAllTables()
+        val sql = db.openHelper.writableDatabase
+        ChangeCapture.install(sql)
+        db.sources().add(HistorySourceRow("other-inverter", "inverter", "live", 1, null, 1, "VERIFIED", "live"))
+        db.telemetry().insert((0 until 500L).map { row(40_000_000 + it).copy(sourceKey = "other-inverter") })   // local readings not in any archive
+        val localChanges = ChangeCapture.maxSeq(sql)
+        assertTrue(ArchiveRepository.recover(drive, id, recovery, recoverDir) { true }.startsWith("Recovered"))
+        assertNull("nothing counts as archived yet", ArchiveRepository.status.value.verifiedThroughMs)
+        assertEquals("retention holds", DataRetention.Hold.ARCHIVE_NOT_VERIFIED, DataRetention.plan(java.time.LocalDate.of(2026, 12, 10),
+            java.time.LocalDate.of(2020, 1, 1), { true }, RetentionRepository.archive().first, RetentionRepository.archive().second, 0).hold)
+        assertTrue("the local readings' change entries are kept", sql.query("SELECT COUNT(*) FROM archive_change WHERE seq <= $localChanges").use { it.moveToFirst(); it.getLong(0) } >= 500)
+        assertEquals("the next archive is a full snapshot", "snapshot", ArchiveRepository.runOnce(3_000L))
+        assertEquals(3_000L, ArchiveRepository.status.value.verifiedThroughMs)
+        // The local readings are now provably in the archive.
+        db.clearAllTables()
+        assertTrue(ArchiveRepository.recover(drive, id, recovery, recoverDir) { true }.startsWith("Recovered"))
+        assertEquals(500, db.telemetry().rangeFor(listOf("other-inverter"), 0, Long.MAX_VALUE).size)
+    }
+
+    /** Final acceptance item 3: a round started for one installation never records anything once another is selected. */
+    @Test fun aRoundStartedForOneInstallationNeverWritesIntoANewlySelectedOne() {
+        scope = "inst-test-installation"
+        setUpArchive()
+        drive.afterStored = { name -> if (name.endsWith(".sma")) scope = "inst-other-installation" }
+        assertEquals("context-changed", ArchiveRepository.runOnce(2_000L))
+        assertEquals(0, drive.manifests().size)
+        assertEquals("nothing recorded for the installation it began under", 0L, Store.l("archive_through_inst-test-installation", 0))
+        assertEquals("nothing written into the newly selected one", "", Store.s("archive_id_inst-other-installation", ""))
+        assertEquals("", Store.s("archive_pending_inst-other-installation", ""))
+        drive.afterStored = {}
+        scope = "inst-test-installation"
+        assertEquals("snapshot", ArchiveRepository.runOnce(3_000L))
     }
 
     @Test fun revokedAccessOrNoConnectionPausesBackupsButNothingElse() {

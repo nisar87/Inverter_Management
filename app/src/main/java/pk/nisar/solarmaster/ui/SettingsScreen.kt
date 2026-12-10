@@ -118,6 +118,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Maker's bulk voltage", maker(sp.makerBulk), "While empty, the app never suggests or changes this voltage") { num("Maker's bulk voltage (V), 0 = not entered", "sp_m_bulk", sp.makerBulk.toFloat(), min = 0f, max = 80f) }
             RowItem("Maker's float voltage", maker(sp.makerFloat)) { num("Maker's float voltage (V), 0 = not entered", "sp_m_float", sp.makerFloat.toFloat(), min = 0f, max = 80f) }
             RowItem("Maker's equalization voltage", maker(sp.makerEqual)) { num("Maker's equalization voltage (V), 0 = not entered", "sp_m_equal", sp.makerEqual.toFloat(), min = 0f, max = 80f) }
+            RowItem("Maker's end-of-discharge voltage", maker(sp.makerLowV), "Battery health analysis is provisional until bulk, float and this voltage are entered and confirmed") {
+                num("Maker's end-of-discharge voltage for the bank (V), 0 = not entered", "sp_m_low", sp.makerLowV.toFloat(), min = 0f, max = 80f) }
             RowItem("Largest charging current the maker allows", if (sp.makerMaxChgA > 0) "${n0(sp.makerMaxChgA)} A" else "Not entered",
                 "Until entered: ceiling ${sp.chargeCeilingA.toInt()} A (20% of capacity), normal ${sp.chargeTargetA.toInt()} A (10%)") {
                 num("Largest charging current (A), 0 = not entered", "sp_m_maxchg", sp.makerMaxChgA.toFloat(), min = 0f, max = 500f)

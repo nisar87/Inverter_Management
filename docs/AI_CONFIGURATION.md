@@ -49,6 +49,12 @@ so the same mistake is not adopted twice. All of this is visible in Activity ›
   - unfamiliar, conflicting or abnormal situations.
 
   A routine question refused this way is recorded on the phone with that reason.
+- **A request already sent is paid for even if it is no longer used.** Authority and equipment are checked before a request is
+  sent: a phone that is no longer the controller, or whose equipment changed, sends nothing and spends nothing. But a request already
+  on its way to the provider cannot be recalled. If authority or equipment changes while it is being answered:
+  - the provider may still charge for it;
+  - the server reconciles that charge against the monthly cap exactly as for any other call;
+  - the phone records the reply and its cost as "not used" and learns nothing from it.
 - **AI unavailable or cap reached:** nothing changes. The local planner keeps its validated knowledge and its cautious defaults, and
   says so.
 

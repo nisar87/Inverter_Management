@@ -43,9 +43,11 @@ interface DriveService {
  * reordered or substituted archive is detected before anything is restored. File names are opaque (kind, sequence, digest).
  */
 data class ArchiveFileEntry(val name: String, val sha256: String, val bytes: Long, val kind: String)
-data class ArchiveManifest(val archiveId: String, val seq: Int, val createdAt: Long, val coversThroughMs: Long, val files: List<ArchiveFileEntry>, val previous: String?) {
+data class ArchiveManifest(val archiveId: String, val seq: Int, val createdAt: Long, val coversThroughMs: Long, val files: List<ArchiveFileEntry>, val previous: String?,
+                           /** The installation this archive belongs to (authenticated by the manifest MAC); null in archives made before binding. */
+                           val installation: String? = null) {
     fun body(): JSONObject = JSONObject().put("schema", 1).put("archiveId", archiveId).put("seq", seq).put("createdAt", createdAt).put("coversThroughMs", coversThroughMs)
-        .put("previous", previous ?: JSONObject.NULL)
+        .put("previous", previous ?: JSONObject.NULL).apply { installation?.let { put("installation", it) } }
         .put("files", JSONArray(files.map { JSONObject().put("name", it.name).put("sha256", it.sha256).put("bytes", it.bytes).put("kind", it.kind) }))
 }
 
@@ -110,7 +112,7 @@ object ArchiveFormat {
         val f = bodyObj.getJSONArray("files")
         ArchiveManifest(bodyObj.getString("archiveId"), bodyObj.getInt("seq"), bodyObj.getLong("createdAt"), bodyObj.getLong("coversThroughMs"),
             (0 until f.length()).map { f.getJSONObject(it) }.map { ArchiveFileEntry(it.getString("name"), it.getString("sha256"), it.getLong("bytes"), it.getString("kind")) },
-            if (bodyObj.isNull("previous")) null else bodyObj.getString("previous"))
+            if (bodyObj.isNull("previous")) null else bodyObj.getString("previous"), bodyObj.optString("installation").ifEmpty { null })
     }.getOrNull()
 
     /**

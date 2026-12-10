@@ -59,4 +59,22 @@ class EquipmentRecalibrationTest {
         val unverifiedOld = oldSrc.copy(continuity = Continuity.UNVERIFIED)
         assertEquals("unverified readings never count", listOf("live-new"), HistoryIdentity.household(listOf(unverifiedOld, newSrc), "inverter", "live-new", 2))
     }
+
+    /** Final acceptance item 4: maker-confirmed voltages make battery analysis verified; without them it is provisional and never raises the share. */
+    @Test fun withoutTheMakersConfirmedVoltagesTheAnalysisIsProvisionalAndNeverRaisesCapacity() {
+        val provisional = BatteryThresholds.of("Tubular flooded", 24.0, 0.0, 0.0, 0.0, 0.0, true)
+        assertFalse(provisional.verified); assertEquals("PROVISIONAL", provisional.label)
+        assertEquals(23.6, provisional.knee, 1e-9); assertTrue("end-of-discharge" in provisional.missing)
+        val maker = BatteryThresholds.of("Tubular flooded", 24.0, 28.8, 27.0, 31.0, 21.6, true)
+        assertTrue(maker.verified); assertEquals(21.6, maker.knee, 1e-9); assertEquals(27.0 * 0.97, maker.fullReference, 1e-9)
+        assertEquals(28.8 * 0.99, maker.absorption, 1e-9); assertEquals(31.0 * 1.01, maker.exposure, 1e-9)
+        assertFalse("entered but not confirmed by the owner", BatteryThresholds.of("Tubular flooded", 24.0, 28.8, 27.0, 31.0, 21.6, false).verified)
+        val spec = old.copy(capacityAh = 300.0)
+        val ten = List(10) { 0.95 }
+        assertEquals("measured against defaults: never raised", 0.8 to "PROVISIONAL_THRESHOLDS",
+            EquipmentRecalibration.usableFraction(JSONObject(), spec, ten, 0, false, thresholdsVerified = false))
+        assertEquals("but a lower measurement still lowers it (the cautious direction)", "MEASURED_LOWER",
+            EquipmentRecalibration.usableFraction(JSONObject(), spec, List(5) { 0.6 }, 0, false, thresholdsVerified = false).second)
+        assertEquals("MEASURED", EquipmentRecalibration.usableFraction(JSONObject(), spec, ten, 0, false, thresholdsVerified = true).second)
+    }
 }

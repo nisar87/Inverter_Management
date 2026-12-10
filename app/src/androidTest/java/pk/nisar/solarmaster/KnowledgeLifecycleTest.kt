@@ -147,6 +147,7 @@ class KnowledgeLifecycleTest {
         assertEquals(70.0, l.dischargeAh, 1e-6)
         assertEquals(1, l.measuredDays); assertEquals(1, l.fullChargeDays)
         assertEquals(20L, l.lowVoltMinutes); assertEquals(0L, l.highVoltMinutes)
+        assertEquals("no maker voltages confirmed: provisional", "PROVISIONAL", l.thresholds)
         BatteryLifetimeRepository.refreshLedgers(db, 5L)
         assertEquals(100.0, JSONObject(db.experience().profiles("battery").single().learned).getJSONObject("ledger").getDouble("chargeAh"), 1e-6)
     }

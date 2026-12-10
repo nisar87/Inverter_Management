@@ -68,13 +68,16 @@ object EquipmentRecalibration {
      * [VALIDATED_FRACTION]; a measurement lower than the provisional share lowers it at once. A contradicting night returns it to
      * the provisional value (or lower, if measured lower).
      */
-    fun usableFraction(learned: JSONObject, spec: BatterySpec, measuredFractions: List<Double>, contradictingNights: Int, chemistryChanged: Boolean): Pair<Double, String> {
+    fun usableFraction(learned: JSONObject, spec: BatterySpec, measuredFractions: List<Double>, contradictingNights: Int, chemistryChanged: Boolean,
+                       thresholdsVerified: Boolean = true): Pair<Double, String> {
         val provisional = if (chemistryChanged) NEW_CHEMISTRY_FRACTION else SAME_CHEMISTRY_FRACTION
         val m = measuredFractions.filter { it.isFinite() && it > 0 }.sorted()
         val lowerFifth = m.getOrNull(((m.size - 1) * 0.2).toInt())
         return when {
             lowerFifth != null && lowerFifth < provisional -> lowerFifth.coerceAtLeast(0.3) to "MEASURED_LOWER"
             contradictingNights > 0 -> provisional to "PROVISIONAL"
+            // Measured against chemistry defaults only: provisional, so it may lower the share (above) but never raise it.
+            !thresholdsVerified -> provisional to "PROVISIONAL_THRESHOLDS"
             spec.ownerVerified && m.size >= NIGHTS_TO_VALIDATE && lowerFifth != null -> minOf(lowerFifth, VALIDATED_FRACTION) to "MEASURED"
             else -> provisional to "PROVISIONAL"
         }

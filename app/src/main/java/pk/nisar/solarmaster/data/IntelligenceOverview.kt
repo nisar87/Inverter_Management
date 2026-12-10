@@ -39,7 +39,9 @@ object IntelligenceOverview {
             val ledger = runCatching { JSONObject(p.learned).optJSONObject("ledger") }.getOrNull()?.let { l ->
                 "measured on ${l.optInt("measuredDays")} days: ${"%.0f".format(l.optDouble("chargeAh"))} Ah charged, ${"%.0f".format(l.optDouble("dischargeAh"))} Ah delivered; " +
                 "full charge reached on ${l.optInt("fullChargeDays")} days; ${l.optLong("highVoltMinutes")} min at high voltage, ${l.optLong("lowVoltMinutes")} min at low voltage; " +
-                "${l.optInt("nights")} measured nights (${l.optInt("nightsFromFull")} from full)" +
+                "${l.optInt("nights")} measured nights (${l.optInt("nightsFromFull")} from full); " +
+                (if (l.optString("thresholds") == "MAKER_VERIFIED") "judged against the maker's confirmed voltages" else
+                    "provisional: judged against general values for this chemistry until the maker's voltages are entered and confirmed") +
                 (l.optJSONArray("maintenance")?.takeIf { it.length() > 0 }?.let { a -> "; maintenance: " + (0 until a.length()).joinToString("; ") { a.getString(it) } } ?: "") }
             BankRow(p.epochId.take(8), s.optString("chemistry"), s.optDouble("nominalWh").takeIf { it.isFinite() }?.div(1000), date(p.startedAt), p.retiredAt?.let { date(it) }, share, ledger) }
         val trend = db?.let { runCatching { BatteryLifetimeRepository.trend(it, inst) }.getOrNull() }
