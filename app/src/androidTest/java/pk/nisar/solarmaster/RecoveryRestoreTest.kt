@@ -105,4 +105,32 @@ class RecoveryRestoreTest {
         val done = RecoveryRepository.apply(file, pass, review)
         assertEquals(2000L, done.added["telemetry"]); assertFalse(RecoveryRepository.interrupted()); cut.delete()
     }
+
+    private fun knowledge(status: String, updated: Long) = KnowledgeItem(knowledgeKey = "night-plan-hypothesis", revision = 1, scope = "INSTALLATION",
+        installation = "standalone", equipmentEpoch = "b".repeat(32), topic = "night-plan", statement = "Plan 20 % more night demand.",
+        parameters = "{\"demandMarginFactor\":1.2,\"extraReservePct\":0}", applicability = "{}", status = status, origin = "AI",
+        provenance = "{}", support = 3, contradict = if (status == "CONTRADICTED") 2 else 0, current = status != "CONTRADICTED", createdAt = 100, updatedAt = updated)
+
+    /** LAI acceptance: an old backup never brings back a command, an approval or lease, or knowledge this phone has since contradicted. */
+    @Test fun anOldBackupDoesNotResurrectCommandsAuthorityOrContradictedKnowledge() {
+        source.operations().reserve(InverterOperation(generation = "g1", time = 1, source = "AUTO", setting = "grid", oldValue = "on", requested = "off",
+            dataAge = 0, state = "PREPARED", note = "pending in the old phone"))
+        source.experience().insertKnowledge(knowledge("ESTABLISHED", 500))
+        Store.quiet("control_lease_old", "lease"); Store.quiet("sp_actuation_approval", "yes"); Store.quiet("sp_profile", "kept")
+        RecoveryRepository.database = { source }
+        file.bufferedWriter().use { RecoveryRepository.create(it, pass) }
+        Store.quiet("control_lease_old", ""); Store.quiet("sp_actuation_approval", ""); Store.quiet("sp_profile", "")
+        target.experience().insertKnowledge(knowledge("CONTRADICTED", 900))      // this phone learned since the backup that it was wrong
+        RecoveryRepository.database = { target }
+        val review = RecoveryRepository.review(file, pass)
+        assertTrue(review.summary(), review.ok)
+        RecoveryRepository.apply(file, pass, review)
+        assertTrue("no command comes back", target.operations().prepared().isEmpty() && target.operations().byId(1) == null)
+        assertEquals("no lease comes back", "", Store.s("control_lease_old", ""))
+        assertEquals("no approval comes back", "", Store.s("sp_actuation_approval", ""))
+        assertEquals("ordinary evidence does", "kept", Store.s("sp_profile", ""))
+        val k = target.experience().knowledgeHistory("night-plan-hypothesis").single()
+        assertEquals("the newer contradiction stands; the older established copy is not resurrected", "CONTRADICTED", k.status)
+        assertNull(target.experience().currentKnowledge("night-plan-hypothesis"))
+    }
 }

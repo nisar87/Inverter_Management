@@ -25,8 +25,8 @@ class AiConsultantTest {
     private val plan get() = IntelligenceEngine.plan(pc)
     private val days = (0 until 40).map { ReplayDay(LocalDate.of(2026, 9, 1).plusDays(it.toLong()), 2.6 + (it % 4) * 0.2, 12.0, 80.0) }
     private var calls = 0
-    private fun respond(r: JSONObject?, status: String = "ok") { AiConsultant.transport = { calls++; status to r?.let { JSONObject().put("status", status).put("consultation", JSONObject()
-        .put("response", it).put("provider", "fake").put("model", "fake-1").put("costMicroUsd", 1200)) } } }
+    private fun respond(r: JSONObject?, status: String = "ok", provider: String = "fake", model: String = "fake-1") { AiConsultant.transport = { calls++; status to r?.let { JSONObject().put("status", status).put("consultation", JSONObject()
+        .put("response", it).put("provider", provider).put("model", model).put("costMicroUsd", 1200)) } } }
     private fun reply(f: Double, x: Double, schema: String = "consult-1") = JSONObject().put("schema", schema).put("interpretation", "Unfamiliar winter night.")
         .put("missingInformation", JSONArray()).put("proposal", JSONObject().put("strategy", JSONObject.NULL).put("demandMarginFactor", f).put("extraReservePct", x))
         .put("conditions", JSONArray()).put("benefits", JSONArray()).put("drawbacks", JSONArray()).put("assumptions", JSONArray())
@@ -80,5 +80,22 @@ class AiConsultantTest {
         assertEquals("REJECTED", consider(5_000L))
         assertEquals("The same proposal was tried before and contradicted.", db.experience().consultations(5).first().validationReason)
         assertNull("another battery bank never uses it", KnowledgeRepository.activeHypothesis(db, "c".repeat(32)))
+    }
+
+    /** LAI acceptance: changing the AI provider keeps portable knowledge and the provenance of every earlier revision. */
+    @Test fun aChangedProviderKeepsEarlierKnowledgeAndItsProvenance() {
+        respond(reply(1.2, 3.0))
+        consider(1_000L)
+        val first = db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).single()
+        respond(reply(1.3, 2.0), provider = "other", model = "other-2")
+        consider(1_000L + 2 * 86_400_000L)
+        assertEquals(2, calls)
+        assertEquals(setOf("fake-1", "other-2"), db.experience().consultations(5).map { it.model }.toSet())
+        val history = db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS)
+        assertEquals(2, history.size)
+        val kept = history.first { it.revision == first.revision }
+        assertEquals("fake-1", JSONObject(kept.provenance).getString("model"))
+        assertEquals(first.parameters, kept.parameters)
+        assertEquals("other-2", JSONObject(history.first { it.revision != first.revision }.provenance).getString("model"))
     }
 }
