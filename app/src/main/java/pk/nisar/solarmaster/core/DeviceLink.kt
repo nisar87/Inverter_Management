@@ -32,7 +32,7 @@ data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
 data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
 data class PhoneInfo(val id: String, val name: String, val revoked: Boolean, val controller: Boolean)
-data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?)
+data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?, val intensive: IntensiveStatus? = null)
 data class AiReport(val key: String, val summary: String, val findings: List<Pair<String, String>>, val generatedAt: String, val evidenceUsed: List<String>,
                     val evidence: List<Pair<String, String>> = emptyList())
 data class AiOutcome(val status: String, val report: AiReport?)
@@ -261,7 +261,7 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
 
     fun aiStatus(): LinkResult<AiStatus> = call("GET", "/api/device/ai/status", null) { j ->
         AiStatus(j.getBoolean("enabled"), j.getLong("capMicroUsd"), j.getLong("spentMicroUsd"), j.getLong("remainingMicroUsd"),
-            j.text("suspended"))
+            j.text("suspended"), if (j.has("intensive")) IntensiveStatus.parse(j.getJSONObject("intensive")) else null)
     }
 
     fun aiReports(): LinkResult<List<AiReport>> = call("GET", "/api/device/ai/reports", null) { j ->

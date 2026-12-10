@@ -18,7 +18,11 @@ object AiCodec {
     /** User-facing reason for a refusal; never shows provider errors verbatim. */
     fun reason(code: String?): String = when (code) {
         "disabled", "not_configured" -> "AI is not turned on for this installation."
-        "over_cap" -> "This month's AI budget is used up. It renews next month."
+        "over_cap" -> "The current AI allowance cannot cover this request."
+        "campaign_changed", "campaign-inactive", "campaign_stopped", "complete" -> "The intensive campaign is not accepting this request."
+        "no_qualified_observation", "awaiting_observation", "stale_observation" -> "Waiting for current, qualified measurements."
+        "routine_cooldown", "rate_limited", "in_flight", "already_attempted" -> "Another learning opportunity has already been recorded."
+        "reconciliation_required", "usage_unreconciled", "insufficient_safe_reserve" -> "Campaign spending is stopped for financial reconciliation or insufficient safe allowance."
         "deferred_for_priority" -> "Not asked: the rest of this month's AI budget is kept for equipment changes and poor outcomes."
         "suspended" -> "AI spending is paused by the owner."
         "no_evidence" -> "There is not enough qualified evidence from the controller phone yet."

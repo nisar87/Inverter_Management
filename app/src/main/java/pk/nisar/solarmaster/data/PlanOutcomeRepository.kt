@@ -74,7 +74,9 @@ object PlanOutcomeRepository {
     }
 
     fun tick(now: Long, plan: IntelligencePlan?, reserveLowPct: Double?) {
-        val night = BatteryRepository.state.value.nightPlan?.demand ?: return
+        val night = BatteryRepository.state.value.nightPlan?.demand
+        val activeCampaign=DeviceLinkRepository.currentAiStatus()?.intensive?.slot(now)!=null
+        if(night==null && !activeCampaign)return
         val current = binding() ?: return
         // LAI-FINAL-06: authority, installation and equipment as they are now; every commit below checks they still are.
         val token = AsyncAuthority.capture() ?: return
@@ -123,15 +125,22 @@ object PlanOutcomeRepository {
             if (!still()) return@run
             runCatching { enrichNextDay(db, current.installation, now) }
             // One prediction per night, made within the hour before the night begins.
-            if (plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute) {
+            if (night!=null && plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute) {
                 if (!still()) return@run
                 ExperienceRepository.recordNightPlan(db, ctx, plan, night.fromMinute, night.toMinute, current, now)
                 // LAI-03: when the situation calls for it, ask for outside help (controller with AI turned on only; once per trigger per day).
-                if (DeviceLinkRepository.member) runCatching {
+                if (DeviceLinkRepository.member && !activeCampaign) runCatching {
                     val profile = SystemProfile.current()
                     AiConsultant.consider(db, ctx, plan, current.installation, EquipmentProfiles.batteryEpoch(), now,
                         { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(reservePct = profile.reservePct), ::still)
                 }
+            }
+            // Intensive discovery uses the same worker and validation pipeline, including before night forecasts exist.
+            // The server owns actual cadence and measured observation qualification.
+            if(activeCampaign && ctx!=null && plan!=null && still() && System.currentTimeMillis()-ctx.atMs in 0..120_000L) runCatching {
+                val profile=SystemProfile.current()
+                AiConsultant.consider(db,ctx,plan,current.installation,EquipmentProfiles.batteryEpoch(),now,
+                    { runCatching { PlanReplayRepository.days(now,60) }.getOrNull() },profile.bankWh,Policy(reservePct=profile.reservePct),::still)
             }
             // LAI-FINAL-01/03: daytime consultations and drift reassessment, each at most once per period per day.
             if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
