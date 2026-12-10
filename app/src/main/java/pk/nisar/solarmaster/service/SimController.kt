@@ -212,7 +212,9 @@ object SimController {
         val key = "${mode.name}|${d.action}|${d.reasons.joinToString(",")}"
         if (key == Store.s("sim_last_key", "") && now - Store.l("sim_last_ms", 0) < 15 * 60_000L) return
         Store.quiet("sim_last_key", key); Store.quiet("sim_last_ms", now)
-        val inputs = "solar=${s.solarW?.toInt() ?: "-"}W load=${s.loadW?.toInt() ?: "-"}W reserve=${s.reservePct?.toInt() ?: "-"}% " +
+        val equipment = "inv=${pk.nisar.solarmaster.data.EquipmentIdentity.current(HistoryIdentity.INVERTER)?.take(8) ?: "-"} " +
+            "brk=${pk.nisar.solarmaster.data.EquipmentIdentity.current(HistoryIdentity.BREAKER)?.take(8) ?: "-"} "
+        val inputs = equipment + "solar=${s.solarW?.toInt() ?: "-"}W load=${s.loadW?.toInt() ?: "-"}W reserve=${s.reservePct?.toInt() ?: "-"}% " +
             "phone=$role discharge=${s.batteryDischargeW?.toInt() ?: "-"}W need=${s.reserveRequiredPct?.toInt() ?: "-"}% pump=${s.pumpEvidence} shortfall=${s.shortfall} " +
             "breaker=${s.breakerClosed ?: "unknown"} inverterAge=${s.inverterAgeSec ?: "-"}s tuyaAge=${s.tuyaAgeSec ?: "-"}s " +
             "meterLeft=${s.remainingHundredths?.let { it / 100.0 } ?: "unknown"}kWh"

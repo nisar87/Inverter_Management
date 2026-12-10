@@ -54,7 +54,7 @@ fun DataScreen(onBack: () -> Unit) {
             val d = text?.let { Backup.decode(it) }
             if (d == null) note = "That file is not a Solar Master backup."
             else {
-                Store.restorePrefs(d.prefs); Store.putDays(d.days)
+                Store.restorePrefs(d.prefs); Store.putDays(d.days) { null }   // a backup says nothing about which inverter measured a day
                 all = withContext(Dispatchers.IO) { History.all() }
                 note = "Restored ${d.prefs.size} settings and ${d.days.size} days. The API key and passcode are not part of a backup; enter them again if needed."
             }
@@ -160,38 +160,55 @@ private fun ImportSummary(r: ImportResult) {
 @Composable
 private fun UnverifiedHistoryCard(refresh: Any?) {
     val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<Pair<pk.nisar.solarmaster.data.db.HistorySourceRow, Int>>>(emptyList()) }
+    data class Pending(val minutes: Int, val sources: Int, val days: Int, val from: LocalDate?, val to: LocalDate?)
+    var pending by remember { mutableStateOf<Pending?>(null) }
     var ask by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
+    var fromText by remember { mutableStateOf("") }
+    var toText by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(refresh, tick) {
-        rows = withContext(Dispatchers.IO) {
+        pending = withContext(Dispatchers.IO) {
             runCatching {
-                val db = History.meterDatabase() ?: return@runCatching emptyList()
+                val db = History.meterDatabase() ?: return@runCatching null
                 val kind = pk.nisar.solarmaster.core.HistoryIdentity.INVERTER
-                val epoch = pk.nisar.solarmaster.data.db.HistorySources.epoch(kind)
-                val counts = db.telemetry().perSource().associate { it.sourceKey to it.rowCount }
-                pk.nisar.solarmaster.data.db.HistorySources.unverified(db, kind).filter { it.equipmentEpoch == epoch }
-                    .map { it to (counts[it.sourceKey] ?: 0) }.filter { it.second > 0 }
-            }.getOrDefault(emptyList())
+                val per = db.telemetry().perSource().associateBy { it.sourceKey }
+                val src = pk.nisar.solarmaster.data.db.HistorySources.unverified(db, kind).mapNotNull { per[it.sourceKey] }.filter { it.rowCount > 0 }
+                val zone = pk.nisar.solarmaster.core.MeterAccounting.zone
+                fun day(minute: Long) = java.time.Instant.ofEpochSecond(minute * 60).atZone(zone).toLocalDate()
+                val trusted = Store.trustedDays().map { it.date }.toSet()
+                val days = Store.daysSnapshot().map { it.date }.filter { it !in trusted }.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+                val dates = src.flatMap { listOf(day(it.firstMinute), day(it.lastMinute)) } + days
+                Pending(src.sumOf { it.rowCount }, src.size, days.size, dates.minOrNull(), dates.maxOrNull()).takeIf { it.minutes > 0 || it.days > 0 }
+            }.getOrNull()
+        }
+        pending?.let { if (fromText.isEmpty()) fromText = it.from?.toString().orEmpty(); if (toText.isEmpty()) toText = it.to?.toString().orEmpty() }
+    }
+    val p = pending ?: return
+    GCard(Modifier.fillMaxWidth().padding(top = 8.dp), glow = C.warn) {
+        Text("Older records waiting for your confirmation", color = C.text, fontSize = 14.sp)
+        Text("${p.minutes} minutes of readings from ${p.sources} source(s) and ${p.days} daily totals are shown but not used for forecasts or learning, " +
+            "because the app cannot tell whether they came from the inverter you have now.", color = C.dim, fontSize = 13.sp)
+        Text("Confirm only the dates you know the current inverter was installed. Dates you leave out stay unconfirmed.", color = C.dim, fontSize = 12.sp)
+        OutlinedTextField(fromText, { fromText = it.trim() }, label = { Text("From (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(toText, { toText = it.trim() }, label = { Text("To (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        result?.let { Text(it, color = C.dim, fontSize = 12.sp) }
+        TextButton(onClick = { ask = true }, enabled = pk.nisar.solarmaster.core.DayBinding.Range.parse("$fromText..$toText") != null) {
+            Text("These dates came from my current inverter")
         }
     }
-    if (rows.isEmpty()) return
-    GCard(Modifier.fillMaxWidth().padding(top = 8.dp), glow = C.warn) {
-        Text("Older readings waiting for your confirmation", color = C.text, fontSize = 14.sp)
-        Text("${rows.sumOf { it.second }} minutes from ${rows.size} source(s) are shown but not used for forecasts or battery learning, " +
-            "because the app cannot tell whether they came from the inverter you have now.", color = C.dim, fontSize = 13.sp)
-        rows.forEach { (r, n) -> Text("• ${r.note} · $n minutes", color = C.dim, fontSize = 12.sp) }
-        TextButton(onClick = { ask = true }) { Text("These came from my current inverter") }
-    }
-    if (ask) AlertDialog(onDismissRequest = { ask = false },
-        title = { Text("Use these readings for learning?") },
-        text = { Text("Confirm only if every one of these readings came from the inverter installed now. If the inverter was replaced, " +
-            "record the replacement in the equipment book instead and leave these unconfirmed.") },
+    val range = pk.nisar.solarmaster.core.DayBinding.Range.parse("$fromText..$toText")
+    if (ask && range != null) AlertDialog(onDismissRequest = { ask = false },
+        title = { Text("Use ${range.from} to ${range.to} for learning?") },
+        text = { Text("Confirm only if every reading and daily total in these dates came from the inverter installed now. On a linked " +
+            "installation the confirmation is recorded for every phone. If the inverter was replaced, record the replacement in the " +
+            "equipment book instead and leave these dates unconfirmed.") },
         confirmButton = { TextButton(onClick = {
             ask = false
             scope.launch(Dispatchers.IO) {
-                runCatching { History.meterDatabase()?.let { db -> pk.nisar.solarmaster.data.db.HistorySources.confirmSameEquipment(db,
-                    pk.nisar.solarmaster.core.HistoryIdentity.INVERTER, rows.map { it.first.sourceKey }) } }
+                val why = runCatching { pk.nisar.solarmaster.data.HistoryConfirmations.confirm(pk.nisar.solarmaster.core.HistoryIdentity.INVERTER, range) }
+                    .getOrElse { it.message ?: "The confirmation could not be saved." }
+                result = why ?: "Confirmed ${range.from} to ${range.to}."
                 tick++
             }
         }) { Text("Confirm") } },

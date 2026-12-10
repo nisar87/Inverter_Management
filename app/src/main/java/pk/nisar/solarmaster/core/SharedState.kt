@@ -18,7 +18,9 @@ data class SharedRequest(val requestId: String, val kind: String, val target: St
 data class SharedPage(val rev: Long, val upTo: Long, val more: Boolean, val events: List<SharedEvent>, val requests: List<SharedRequest>,
                       val openCommands: Int, val floors: Map<String, Long>, val telemetry: SharedTelemetry?,
                       /** Installation-wide equipment identity per kind (inverter, breaker): the server's current epoch id. */
-                      val equipment: Map<String, String> = emptyMap())
+                      val equipment: Map<String, String> = emptyMap(),
+                      /** When each current identity began (the controller's record time), for binding daily totals (CP1-04). */
+                      val equipmentAt: Map<String, Long> = emptyMap())
 
 object SharedParse {
     private fun JSONObject.optText(k: String): String? = if (isNull(k)) null else optString(k, "").ifEmpty { null }
@@ -51,12 +53,15 @@ object SharedParse {
         }
         val floors = HashMap<String, Long>()
         j.optJSONObject("floors")?.let { f -> f.keys().forEach { k -> floors[k] = f.optLong(k) } }
-        val equipment = HashMap<String, String>()
+        val equipment = HashMap<String, String>(); val equipmentAt = HashMap<String, Long>()
         j.optJSONObject("equipment")?.let { eq -> eq.keys().forEach { k ->
             val id = eq.optJSONObject(k)?.optString("epochId", "").orEmpty()
-            if (k in setOf("inverter", "breaker") && Regex("^[a-f0-9]{32}$").matches(id)) equipment[k] = id
+            if (k in setOf("inverter", "breaker") && Regex("^[a-f0-9]{32}$").matches(id)) {
+                equipment[k] = id
+                eq.optJSONObject(k)?.optLong("atMs", 0L)?.takeIf { it > 0 }?.let { equipmentAt[k] = it }
+            }
         } }
-        return SharedPage(j.getLong("rev"), j.getLong("upTo"), j.optBoolean("more", false), events, requests, objects(j.optJSONArray("openCommands")).size, floors, t, equipment)
+        return SharedPage(j.getLong("rev"), j.getLong("upTo"), j.optBoolean("more", false), events, requests, objects(j.optJSONArray("openCommands")).size, floors, t, equipment, equipmentAt)
     }
 }
 

@@ -46,6 +46,8 @@ object HistorySources {
         if (bound != eq) {
             if (bound.isNotEmpty()) { Store.quiet(epochKey(kind), epoch(kind) + 1); Store.quiet(currentKey(kind), "") }
             Store.quiet("history_epoch_eq_$kind", eq)
+            // Every model, forecast and audit derived from earlier equipment is rebuilt (CP1-04).
+            if (bound.isNotEmpty()) Store.newLoadGeneration()
         }
         return epoch(kind)
     }
@@ -97,6 +99,48 @@ object HistorySources {
 
     fun unverified(db: HistoryDatabase, kind: String): List<HistorySourceRow> =
         db.sources().all().filter { it.kind == kind && it.model().continuity == Continuity.UNVERIFIED }
+
+    /**
+     * CP1-04: the owner confirms that readings of [kind] between two dates came from [identity], the current equipment. Readings of
+     * unconfirmed sources in the range (not the provisional live source) move to one verified source per origin, keyed the same on
+     * every phone; a minute two unconfirmed sources disagree on stays unconfirmed. A confirmation for other equipment changes nothing.
+     * Idempotent: applying it again finds nothing left to move. Returns (moved, conflicting).
+     */
+    @Synchronized fun confirmRange(db: HistoryDatabase, kind: String, identity: String, range: pk.nisar.solarmaster.core.DayBinding.Range,
+                                   now: Long = System.currentTimeMillis()): Pair<Int, Int> {
+        if (pk.nisar.solarmaster.data.EquipmentIdentity.current(kind) != identity) return 0 to 0
+        val epochNow = syncEpoch(kind)
+        val currentKey = Store.s(currentKey(kind), "")
+        val rows = db.sources().all().filter { it.kind == kind && it.model().continuity == Continuity.UNVERIFIED && it.sourceKey != currentKey }
+        if (rows.isEmpty()) return 0 to 0
+        val originOf = rows.associate { it.sourceKey to it.origin }
+        val zone = pk.nisar.solarmaster.core.MeterAccounting.zone
+        val fromSec = range.from.atStartOfDay(zone).toEpochSecond(); val toSec = range.to.plusDays(1).atStartOfDay(zone).toEpochSecond()
+        val base = pk.nisar.solarmaster.core.RangeConfirm.sourceKey(kind, identity, range)
+        fun target(origin: String): String {
+            val key = "$base-${origin.take(6)}".take(48)
+            if (db.sources().all().none { it.sourceKey == key })
+                db.sources().add(HistorySourceRow(key, kind, origin, now, null, epochNow, "VERIFIED", "Owner confirmed ${range.from} to ${range.to}: same equipment"))
+            return key
+        }
+        return db.runInTransaction(java.util.concurrent.Callable {
+            if (kind == HistoryIdentity.BREAKER) {
+                val found = db.breaker().rangeFor(rows.map { it.sourceKey }, fromSec, toSec)
+                val plan = pk.nisar.solarmaster.core.RangeConfirm.plan(found, { it.epochSec }, { it.copy(sourceKey = "").toString() })
+                val movedAt = plan.move.map { it.epochSec }.toSet()
+                plan.move.groupBy { originOf[it.sourceKey] ?: "legacy" }.forEach { (o, list) -> val k = target(o); db.breaker().insert(list.map { it.copy(sourceKey = k) }) }
+                db.breaker().delete(found.filter { it.epochSec in movedAt })
+                plan.move.size to plan.conflictMinutes.size
+            } else {
+                val found = db.telemetry().rangeFor(rows.map { it.sourceKey }, fromSec / 60, toSec / 60)
+                val plan = pk.nisar.solarmaster.core.RangeConfirm.plan(found, { it.minute }, { History.fingerprint(it) })
+                val movedAt = plan.move.map { it.minute }.toSet()
+                plan.move.groupBy { originOf[it.sourceKey] ?: "legacy" }.forEach { (o, list) -> val k = target(o); list.chunked(1000).forEach { c -> db.telemetry().insert(c.map { it.copy(sourceKey = k) }) } }
+                found.filter { it.minute in movedAt }.chunked(1000).forEach { db.telemetry().delete(it) }
+                plan.move.size to plan.conflictMinutes.size
+            }
+        })
+    }
 
     /** The owner confirms that these sources' readings came from the current equipment. */
     fun confirmSameEquipment(db: HistoryDatabase, kind: String, keys: List<String>): Int =

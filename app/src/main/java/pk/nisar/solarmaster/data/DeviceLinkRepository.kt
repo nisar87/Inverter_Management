@@ -612,6 +612,7 @@ object DeviceLinkRepository {
 
     /** The installation's current equipment identity for [kind], as this member last read it from the server; null when unknown. */
     fun sharedEquipment(kind: String): String? = identity()?.let { RoomSyncStore.equipment(scopeOf(it), kind) }
+    fun sharedEquipmentSince(kind: String): Long? = identity()?.let { RoomSyncStore.equipmentSince(scopeOf(it), kind) }
 
     /**
      * Records the installation's equipment identity on the server (controller only). An 'initial' write that loses a race adopts
@@ -646,6 +647,19 @@ object DeviceLinkRepository {
         return r.ok
     }
 
+    /** CP1-04: records the owner's history confirmation on the server; null when recorded (or already there), else why not. */
+    fun publishConfirmation(kind: String, equipment: String, range: pk.nisar.solarmaster.core.DayBinding.Range): String? {
+        val id = identity() ?: return "This phone is not connected to its installation's server."
+        val p = HistoryConfirmations.encodePayload(kind, equipment, range)
+        val op = "hc-" + java.security.MessageDigest.getInstance("SHA-256").digest(p.toString().toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+        val r = link(id).sharedEvent("history.confirm", p, opId = op)
+        return when {
+            r.ok -> null
+            r.reason == "equipment_changed" -> "The equipment was replaced in the meantime; nothing was confirmed."
+            else -> "The server did not record the confirmation (${r.reason ?: "no answer"}); nothing was changed."
+        }
+    }
+
     fun publishEquipment(kind: String, epochId: String, reason: String): String? {
         val id = identity() ?: return null
         if (!mayDecide()) return null
@@ -657,7 +671,10 @@ object DeviceLinkRepository {
             r.reason == "equipment_exists" -> runCatching { syncShared(0) }.let { sharedEquipment(kind) }
             else -> null
         }
-        if (adopted != null && identity() == id) Store.quiet("sync_" + scopeOf(id) + "_equip_$kind", adopted)
+        if (adopted != null && identity() == id) {
+            Store.quiet("sync_" + scopeOf(id) + "_equip_$kind", adopted)
+            if (r.ok) Store.quiet("sync_" + scopeOf(id) + "_equip_${kind}_at", wallClock())
+        }
         return adopted
     }
 
@@ -776,7 +793,7 @@ object DeviceLinkRepository {
         val id = identity() ?: return "This phone is not linked to a server."
         if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not request reports."
         val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))
-        val ev = AiEvidence.forRequest(r, Store.daysSnapshot(), today, ctx ?: AiContextBuilder.current(today, wallClock(), pk.nisar.solarmaster.data.db.MeterRepository.wholeHouseDaily()))
+        val ev = AiEvidence.forRequest(r, Store.trustedDays(), today, ctx ?: AiContextBuilder.current(today, wallClock(), pk.nisar.solarmaster.data.db.MeterRepository.wholeHouseDaily()))
             ?: return "That period has not ended, or too few of its days have real measurements."
         val out = link(id).aiReport(r.kind, r.period, ev)
         refreshAi()

@@ -22,6 +22,16 @@ object EquipmentIdentity {
         if (DeviceLinkRepository.member) DeviceLinkRepository.sharedEquipment(kind)
         else Store.s(localKey(kind), "").ifEmpty { null }
 
+    /** The local date the current identity began, in the installation's zone; null when unknown. */
+    fun since(kind: String): java.time.LocalDate? {
+        val ms = if (DeviceLinkRepository.member) DeviceLinkRepository.sharedEquipmentSince(kind)
+            else Store.l(localKey(kind) + "_at", 0).takeIf { it > 0 }
+                // An identity created before start times were kept: it binds days from now on; earlier days need the owner's confirmation.
+                ?: if (current(kind) != null) System.currentTimeMillis().also { Store.quiet(localKey(kind) + "_at", it) } else null
+        return ms?.let { java.time.Instant.ofEpochMilli(it).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDate() }
+    }
+    private fun newLocal(kind: String): String = newId().also { Store.quiet(localKey(kind), it); Store.quiet(localKey(kind) + "_at", System.currentTimeMillis()) }
+
     /**
      * Makes sure an identity exists, for a phone allowed to decide. A standalone phone creates its local id; the controller of an
      * installation records the first identity on the server (or adopts the one it already has). Others get what is known, or null.
@@ -29,7 +39,7 @@ object EquipmentIdentity {
     @Synchronized fun ensure(kind: String): String? {
         current(kind)?.let { return it }
         if (!DeviceLinkRepository.mayDecide()) return null
-        return if (!DeviceLinkRepository.member) newId().also { Store.quiet(localKey(kind), it) }
+        return if (!DeviceLinkRepository.member) newLocal(kind)
         else DeviceLinkRepository.publishEquipment(kind, newId(), "initial")
     }
 
@@ -50,7 +60,7 @@ object EquipmentIdentity {
                 bound == asset -> Unit
                 bound.isEmpty() -> { ensure(kind) ?: continue; Store.quiet(boundAssetKey(kind), asset) }
                 else -> {
-                    val next = if (!DeviceLinkRepository.member) newId().also { Store.quiet(localKey(kind), it) }
+                    val next = if (!DeviceLinkRepository.member) newLocal(kind)
                         else DeviceLinkRepository.publishEquipment(kind, newId(), "replacement") ?: continue
                     if (next.isNotEmpty()) Store.quiet(boundAssetKey(kind), asset)
                 }

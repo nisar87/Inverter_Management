@@ -61,6 +61,12 @@ jobs:
           for f in app/schemas/*/*.json; do echo "=== $f"; grep -o '"createSql": "[^"]*"' "$f"; done
           # Full exported schema, one marked line per file, so the generated history can be reviewed and committed.
           for f in app/schemas/*/*.json; do echo "ROOM_SCHEMA_B64 $f $(base64 -w0 "$f")"; done
+      - name: Schema history 1..current
+        # CP1-04: every version is rebuilt from the migration steps; an edited old step or an unrecorded new one fails here.
+        run: |
+          python3 scripts/schema_history.py --check
+          # No database may ever be rebuilt empty on a failed or impossible upgrade.
+          if grep -rn "fallbackToDestructive" app/src/main; then echo "::error::destructive migration fallback"; exit 1; fi
       - name: Debug build and lint
         run: gradle assembleDebug lintDebug --no-daemon --stacktrace
       - name: Lint findings

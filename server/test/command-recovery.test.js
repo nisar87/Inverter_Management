@@ -116,3 +116,17 @@ test('CP1-04: identity and reviewed commands survive restart and compaction', ()
   assert.ok(s.shared.read(0).events.some((e) => e.type === 'command.review'));
   close(s);
 });
+
+test('CP1-04: a history confirmation is one shared fact, only for the current equipment, from any member', () => {
+  const s = boot(); s.authority.enroll(A, 'A'); s.authority.enroll(B, 'B'); s.authority.heartbeat(A, s.authority.generation);
+  const c = { kind: 'inverter', equipment: EQ1, from: '2026-11-01', to: '2026-11-30' };
+  assert.strictEqual(w(s, B, 'history.confirm', c).reason, 'equipment_changed', 'no identity yet');
+  assert.ok(w(s, A, 'equipment.epoch', { kind: 'inverter', epochId: EQ1, reason: 'initial', atMs: T }).ok);
+  assert.ok(w(s, B, 'history.confirm', c).ok, 'a viewer phone of the owner may confirm');
+  assert.ok(w(s, A, 'history.confirm', { ...c }).duplicate, 'the same confirmation from another phone is the same fact');
+  assert.strictEqual(w(s, A, 'history.confirm', { ...c, to: '2026-10-01' }).reason, 'invalid', 'an inverted range');
+  assert.ok(w(s, A, 'equipment.epoch', { kind: 'inverter', epochId: EQ2, reason: 'replacement', atMs: T + 1 }).ok);
+  assert.strictEqual(w(s, A, 'history.confirm', { ...c, from: '2026-12-01', to: '2026-12-02' }).reason, 'equipment_changed', 'aimed at replaced equipment');
+  assert.ok(s.shared.read(0).events.some((e) => e.type === 'history.confirm' && e.payload.equipment === EQ1));
+  close(s);
+});

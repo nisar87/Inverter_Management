@@ -60,6 +60,8 @@ object Engine {
             pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             // Equipment identity follows the equipment book (durable recovery of a recorded replacement, CP1-04).
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) try { pk.nisar.solarmaster.data.db.EquipmentBookRepository.reconcileIdentity() } catch (e: Exception) { }
+            // Owner confirmations that arrived before this phone knew the identity are applied once it does (CP1-04).
+            try { pk.nisar.solarmaster.data.HistoryConfirmations.applyPending() } catch (e: Exception) { }
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { }
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { }
             try { pk.nisar.solarmaster.data.ChargeRecoveryRepository.observe(localObservation.takeIf{recoveryCurrent()},loadGeneration) } catch (_:Exception) { }

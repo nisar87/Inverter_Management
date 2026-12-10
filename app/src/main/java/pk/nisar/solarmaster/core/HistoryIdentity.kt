@@ -51,8 +51,18 @@ object HistoryIdentity {
     }
 
     /** For the same instant, keep one row: the most direct origin wins; ties keep the first. */
-    fun <T> dedupe(rows: List<T>, time: (T) -> Long, origin: (T) -> SourceOrigin): List<T> =
-        rows.groupBy(time).toSortedMap().values.map { same -> same.minByOrNull { origin(it).priority }!! }
+    fun <T> dedupe(rows: List<T>, time: (T) -> Long, origin: (T) -> SourceOrigin, fingerprint: ((T) -> String)? = null): List<T> =
+        rows.groupBy(time).toSortedMap().values.mapNotNull { same ->
+            val best = same.minOf { origin(it).priority }
+            val top = same.filter { origin(it).priority == best }
+            // CP1-04: equal-priority readings for one instant are never chosen between arbitrarily. Identical ones are one reading;
+            // different ones are a conflict, and that instant is left out.
+            when {
+                top.size == 1 -> top.single()
+                fingerprint != null && top.map(fingerprint).toSet().size == 1 -> top.first()
+                else -> null
+            }
+        }
 }
 
 /**
@@ -94,5 +104,51 @@ object ImportPlan {
             }
         }
         return Plan(insert, dup, conflicts.size, conflicts)
+    }
+}
+
+/**
+ * CP1-04: daily totals are bound to the inverter they were measured by. A day is tagged with the installation's current inverter
+ * identity only when the day is not before that identity began (a vendor back-fill can return days measured by earlier equipment).
+ * Untagged days (recorded before identities existed, restored from a backup, or older than the identity) and days of other equipment
+ * are kept and shown, but only days of the current identity, or inside a range the owner confirmed for it, feed models.
+ */
+object DayBinding {
+    data class Range(val from: java.time.LocalDate, val to: java.time.LocalDate) {
+        operator fun contains(d: java.time.LocalDate) = !d.isBefore(from) && !d.isAfter(to)
+        fun encode() = "$from..$to"
+        companion object {
+            fun parse(s: String): Range? = runCatching {
+                val (a, b) = s.split(".."); Range(java.time.LocalDate.parse(a), java.time.LocalDate.parse(b)).takeIf { !it.to.isBefore(it.from) }
+            }.getOrNull()
+        }
+    }
+
+    fun tagFor(date: java.time.LocalDate, identity: String?, identitySince: java.time.LocalDate?): String? =
+        if (identity == null || identitySince == null || date.isBefore(identitySince)) null else identity
+
+    fun trusted(date: java.time.LocalDate, tag: String?, identity: String?, confirmed: List<Range>): Boolean =
+        identity != null && (tag == identity || (tag == null && confirmed.any { date in it }))
+}
+
+/**
+ * CP1-04: confirming a date range of earlier readings as the current equipment's. Pure plan: readings of the unconfirmed sources
+ * inside the range move to one verified source; a minute held by two unconfirmed sources with different values is left unconfirmed.
+ */
+object RangeConfirm {
+    data class Plan<T>(val move: List<T>, val conflictMinutes: List<Long>)
+
+    fun <T> plan(rows: List<T>, minute: (T) -> Long, fingerprint: (T) -> String): Plan<T> {
+        val move = ArrayList<T>(); val conflicts = ArrayList<Long>()
+        for ((m, same) in rows.groupBy(minute).toSortedMap()) {
+            if (same.map(fingerprint).toSet().size == 1) move += same.first() else conflicts += m
+        }
+        return Plan(move, conflicts)
+    }
+
+    /** A stable verified-source key for one confirmation, the same on every phone. */
+    fun sourceKey(kind: String, identity: String, range: DayBinding.Range): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256").digest("$kind|$identity|${range.encode()}".toByteArray())
+        return "conf-" + md.take(10).joinToString("") { "%02x".format(it) }
     }
 }

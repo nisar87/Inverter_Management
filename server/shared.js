@@ -101,6 +101,12 @@ const TYPES = {
     check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
       ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
 
+  // The owner's confirmation that readings and daily totals in a date range came from the installation's current equipment (CP1-04).
+  // One fact, the same on every phone; each phone applies it to its own records. Confirming never changes the equipment identity.
+  'history.confirm': { col: 'history', natural: (p) => `${p.kind}|${p.equipment}|${p.from}|${p.to}`,
+    check: (p) => only(p, ['kind', 'equipment', 'from', 'to']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.equipment) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(p.from) && /^\d{4}-\d{2}-\d{2}$/.test(p.to) && p.from <= p.to },
+
   // A provider cooldown (HTTP 429/403 or an exhausted budget) belongs to the installation, not to the phone that met it (CP1-06).
   // Recorded at once by the controller, journaled so a server restart keeps it, and enforced on the monotonic clock.
   // Order-free: cooldowns combine by maximum, so no expected revision is needed.
@@ -136,7 +142,9 @@ const TYPES = {
   },
   'day.row': {
     col: 'day', upsert: (p) => p.date, who: () => 'controller',   // first-hand measurements: only the master may record them
-    check: (p) => only(p, ['date', 'pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad']) && /^\d{4}-\d{2}-\d{2}$/.test(p.date) &&
+    // `equipment`: the inverter identity that measured the day (CP1-04); optional for old clients and unknown days.
+    check: (p) => only(p, ['date', 'pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad', 'equipment']) && /^\d{4}-\d{2}-\d{2}$/.test(p.date) &&
+      (p.equipment === undefined || /^[a-f0-9]{32}$/.test(p.equipment)) &&
       ['pv', 'pvBatt', 'gridBatt', 'battLoad', 'gridLoad', 'outLoad', 'peakPv', 'peakLoad'].every((k) => typeof p[k] === 'number' && Number.isFinite(p[k]) && p[k] >= 0 && p[k] < 1_000_000),
   },
   'pref.set': { col: 'pref', lww: true, upsert: (p) => p.key, check: (p) => only(p, ['key', 'value']) && Object.prototype.hasOwnProperty.call(PREFS, p.key) && typeof p.value === 'string' && PREFS[p.key](p.value) },
@@ -341,6 +349,10 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
+    if (type === 'history.confirm') {
+      const cur = this.equipment.get(payload.kind);
+      if (!cur || cur.epochId !== payload.equipment) return { ok: false, reason: 'equipment_changed' };
+    }
     if (type === 'equipment.epoch') {
       // 'initial' only when the kind has no identity yet; a replacement must follow the identity the phone last saw.
       const cur = this.equipment.get(payload.kind);

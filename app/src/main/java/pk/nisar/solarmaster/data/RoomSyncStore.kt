@@ -13,9 +13,14 @@ import pk.nisar.solarmaster.data.db.*
  * progress. A run that started for one scope keeps writing only to that scope.
  */
 class RoomSyncStore(private val deviceId: String, private val scope: String = "x") : SyncStore {
-    override fun applyEquipment(current: Map<String, String>) {
-        for ((kind, id) in current) if (kind in setOf("inverter", "breaker")) Store.quiet(ns + "equip_$kind", id)
+    override fun applyEquipment(current: Map<String, String>, since: Map<String, Long>) {
+        for ((kind, id) in current) if (kind in setOf("inverter", "breaker")) {
+            Store.quiet(ns + "equip_$kind", id)
+            since[kind]?.let { Store.quiet(ns + "equip_${kind}_at", it) }
+        }
     }
+    override fun applyConfirmation(kind: String, equipment: String, range: pk.nisar.solarmaster.core.DayBinding.Range) =
+        HistoryConfirmations.record(kind, equipment, range)
     private fun db() = History.meterDatabase() ?: error("History is not ready")
     private val ns = "sync_${scope}_"
     init { migrateLegacy() }
@@ -207,27 +212,29 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     }
 
     // Daily totals: sent again whenever they change (the current day keeps growing), received only by phones with no inverter key.
-    private fun dayHash(d: DayUsage) = listOf(d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }.hashCode().toString(16)
+    private fun dayHash(d: DayUsage, tag: String?) = (tag ?: "") + listOf(d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }.hashCode().toString(16)
     private fun sentDays(): Map<String, String> = Store.s(ns + "day_sent", "").split(';').mapNotNull { it.split('=').takeIf { p -> p.size == 2 }?.let { p -> p[0] to p[1] } }.toMap()
     override fun pendingDays(limit: Int): List<PortableDay> {
         val sent = sentDays()
-        return Store.days.values.filter { sent[it.date] != dayHash(it) }.take(limit).map { PortableDay(it.date, it.pv, it.pvBatt, it.gridBatt, it.battLoad, it.gridLoad, it.outLoad, it.peakPv, it.peakLoad) }
+        return Store.days.values.filter { sent[it.date] != dayHash(it, Store.dayTag(it.date)) }.take(limit)
+            .map { PortableDay(it.date, it.pv, it.pvBatt, it.gridBatt, it.battLoad, it.gridLoad, it.outLoad, it.peakPv, it.peakLoad, Store.dayTag(it.date)) }
     }
     override fun markDayPushed(d: PortableDay) {
-        val h = dayHash(DayUsage(d.date, d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad))
+        val h = dayHash(DayUsage(d.date, d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad), d.equipment)
         val m = sentDays().toMutableMap(); m[d.date] = h
         Store.quiet(ns + "day_sent", m.entries.sortedBy { it.key }.takeLast(420).joinToString(";") { "${it.key}=${it.value}" })
     }
     override fun applyDay(d: PortableDay): Applied {
         if (Store.apiKey.isNotEmpty()) return Applied.EXISTS                 // a phone with its own inverter data keeps it
         val n = DayUsage(d.date, d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad)
-        if (Store.days[d.date] == n) return Applied.EXISTS
-        Store.putDays(listOf(n)); return Applied.INSERTED
+        if (Store.days[d.date] == n && Store.dayTag(d.date) == d.equipment) return Applied.EXISTS
+        Store.putDays(listOf(n)) { d.equipment }; return Applied.INSERTED
     }
 
     companion object {
         /** The installation's current equipment identity for [kind], as last read from the server under [scope]; null when unknown. */
         fun equipment(scope: String, kind: String): String? = Store.s("sync_${scope}_equip_$kind", "").ifEmpty { null }
+        fun equipmentSince(scope: String, kind: String): Long? = Store.l("sync_${scope}_equip_${kind}_at", 0).takeIf { it > 0 }
         fun detailsOf(d: BillDetails): Map<String, Any?> = linkedMapOf("readingDate" to d.readingDate, "units" to d.units, "amount" to d.amount, "previous" to d.previous, "current" to d.current,
             "classification" to d.classification, "fpa" to d.fpa, "taxes" to d.taxes, "fees" to d.fees, "subsidy" to d.subsidy)
         private fun num(v: Any?): Long? = (v as? Number)?.toLong()

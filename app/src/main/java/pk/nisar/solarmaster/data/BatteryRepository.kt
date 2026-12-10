@@ -25,7 +25,7 @@ object BatteryRepository {
     private var lastVerifiedHistory = emptyList<BatteryMinute>()
 
     fun profileKey(p: SystemProfile = SystemProfile.current()): String =
-        "${p.signature()}|${p.bankV}|${SystemProfile.healthSince()}"
+        "${p.signature()}|${p.bankV}|${SystemProfile.healthSince()}|${EquipmentIdentity.current(EquipmentIdentity.INVERTER) ?: "-"}"
 
     private fun anchor(p: SystemProfile): BatteryAnchor? {
         val value = Store.s(ANCHOR,"").split(";",limit=2)

@@ -28,10 +28,17 @@ object Store {
         val app = ctx.applicationContext
         p = app.getSharedPreferences("solar", Context.MODE_PRIVATE)
         openSecureStorage(app)
-        loadDays()
+        loadDays(); loadDayTags()
         pk.nisar.solarmaster.data.db.History.init(app)
         pk.nisar.solarmaster.data.db.SharedMinuteStorage.init(app)
         pk.nisar.solarmaster.data.db.History.save(days.values.toList())
+    }
+
+    /** CP1-04: a new configuration generation, so every derived cache keyed on it is rebuilt (an equipment identity changed). */
+    @Synchronized fun newLoadGeneration() {
+        val sec = sec ?: return
+        check(sec.edit().putString("load_generation", java.util.UUID.randomUUID().toString()).commit())
+        bump()
     }
 
     /** Keep existing encrypted records intact on failure. The legacy plaintext file is read only for migration. */
@@ -324,10 +331,45 @@ object Store {
                 a.getDouble(4), a.getDouble(5), a.getDouble(6), a.getDouble(7))
         }
     }
+    /** CP1-04: date → inverter identity the day was measured by; absent = unknown (legacy, backup, or older than the identity). */
+    private val dayTags = java.util.TreeMap<String, String>()
+    private fun loadDayTags() {
+        dayTags.clear()
+        runCatching { val o = JSONObject(s("days_eq", "{}")); for (k in o.keys()) dayTags[k] = o.getString(k) }
+    }
+    fun dayTag(date: String): String? = synchronized(this) { dayTags[date] }
+
+    /** The tag a day measured now by this installation's inverter receives; null when it may predate the current identity. */
+    fun currentDayTag(date: String): String? = pk.nisar.solarmaster.core.DayBinding.tagFor(LocalDate.parse(date),
+        pk.nisar.solarmaster.data.EquipmentIdentity.current(pk.nisar.solarmaster.data.EquipmentIdentity.INVERTER),
+        pk.nisar.solarmaster.data.EquipmentIdentity.since(pk.nisar.solarmaster.data.EquipmentIdentity.INVERTER))
+
+    /** Owner-confirmed date ranges for [identity] (CP1-04), shared from the server or entered on this phone. */
+    fun dayConfirmations(identity: String): List<pk.nisar.solarmaster.core.DayBinding.Range> =
+        s("days_confirmed_$identity", "").split(";").mapNotNull { pk.nisar.solarmaster.core.DayBinding.Range.parse(it) }
+    @Synchronized fun addDayConfirmation(identity: String, r: pk.nisar.solarmaster.core.DayBinding.Range) {
+        val all = (dayConfirmations(identity) + r).distinct().sortedBy { it.from }
+        quiet("days_confirmed_$identity", all.joinToString(";") { it.encode() })
+    }
+
+    /** Days that may feed models and forecasts: measured by the current inverter, or in a range the owner confirmed for it. */
+    fun trustedDays(): List<DayUsage> {
+        val id = pk.nisar.solarmaster.data.EquipmentIdentity.current(pk.nisar.solarmaster.data.EquipmentIdentity.INVERTER) ?: return emptyList()
+        val ranges = dayConfirmations(id)
+        return daysSnapshot().filter { d -> runCatching { pk.nisar.solarmaster.core.DayBinding.trusted(LocalDate.parse(d.date), dayTag(d.date), id, ranges) }.getOrDefault(false) }
+    }
+    fun trustedDayMap(): Map<String, DayUsage> = trustedDays().associateBy { it.date }
+
+    /**
+     * [tag] gives each day's equipment identity; the default tags a day measured now by this installation's inverter. A null tag keeps
+     * a tag the day already had (a re-read of the same day), never replaces it with "unknown".
+     */
     @Synchronized
-    fun putDays(list: List<DayUsage>) {
+    fun putDays(list: List<DayUsage>, tag: (String) -> String? = { currentDayTag(it) }) {
         if (list.isEmpty()) return
-        for (d in list) days[d.date] = d
+        for (d in list) { days[d.date] = d; tag(d.date)?.let { dayTags[d.date] = it } }
+        val tags = JSONObject(); for ((k, v) in dayTags) if (days.containsKey(k) || k >= LocalDate.now().minusDays(400).toString()) tags.put(k, v)
+        p.edit().putString("days_eq", tags.toString()).apply()
         pk.nisar.solarmaster.data.db.History.save(list)
         // keep roughly 400 days
         val cutoff = LocalDate.now().minusDays(400).toString()

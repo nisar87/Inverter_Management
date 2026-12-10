@@ -8,7 +8,9 @@ data class PortableMeterRow(val meter: Int, val kind: String, val atMs: Long, va
 data class PortableBill(val meter: Int, val revision: Int, val readingDate: String, val savedAt: Long, val provenance: String, val details: Map<String, Any?>)
 data class PortableMaint(val task: String, val atMs: Long, val kind: String, val dueDate: String, val intervalDays: Int, val lastChecked: String, val outcome: String, val reason: String, val note: String, val profile: String)
 
-data class PortableDay(val date: String, val pv: Double, val pvBatt: Double, val gridBatt: Double, val battLoad: Double, val gridLoad: Double, val outLoad: Double, val peakPv: Double, val peakLoad: Double)
+data class PortableDay(val date: String, val pv: Double, val pvBatt: Double, val gridBatt: Double, val battLoad: Double, val gridLoad: Double, val outLoad: Double, val peakPv: Double, val peakLoad: Double,
+                       /** The inverter identity the day was measured by (CP1-04); null = unknown. */
+                       val equipment: String? = null)
 
 enum class Applied { INSERTED, EXISTS, DEFERRED, CONFLICT }
 
@@ -47,7 +49,9 @@ interface SyncStore {
     fun markDayPushed(d: PortableDay) {}
     fun applyDay(d: PortableDay): Applied = Applied.EXISTS
     /** The server's current installation-wide equipment identity per kind, as of the page just read. */
-    fun applyEquipment(current: Map<String, String>) {}
+    fun applyEquipment(current: Map<String, String>, since: Map<String, Long> = emptyMap()) {}
+    /** CP1-04: the owner's shared history confirmation. */
+    fun applyConfirmation(kind: String, equipment: String, range: DayBinding.Range) {}
 }
 
 data class SyncReport(val pushed: Int = 0, val applied: Int = 0, val deferred: Int = 0, val skipped: Int = 0, val conflicts: List<String> = emptyList(), val error: String? = null,
@@ -148,6 +152,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
             val ok = listOf(d.pv, d.pvBatt, d.gridBatt, d.battLoad, d.gridLoad, d.outLoad, d.peakPv, d.peakLoad).all { it.isFinite() && it >= 0 && it < 1_000_000 }
             if (!ok) { store.markDayPushed(d); skipped++; continue }
             val p = JSONObject().put("date", d.date).put("pv", d.pv).put("pvBatt", d.pvBatt).put("gridBatt", d.gridBatt).put("battLoad", d.battLoad).put("gridLoad", d.gridLoad).put("outLoad", d.outLoad).put("peakPv", d.peakPv).put("peakLoad", d.peakLoad)
+            d.equipment?.takeIf { Regex("^[a-f0-9]{32}$").matches(it) }?.let { p.put("equipment", it) }
             when (send("day.row", p, "d-${store.installNonce.take(8)}-${d.date}-${(d.hashCode().toLong() and 0xffffffffL).toString(16)}") { }) {
                 Sent.OK, Sent.REFUSED -> { store.markDayPushed(d); pushed++ }
                 Sent.LATER -> later++
@@ -180,7 +185,10 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                         "meter.row" -> store.applyMeter(parseMeter(e.payload))
                         "bill.record" -> store.applyBill(parseBill(e.payload))
                         "maint.row" -> store.applyMaint(parseMaint(e.payload))
-                        "day.row" -> { val q = e.payload; store.applyDay(PortableDay(q.getString("date"), q.getDouble("pv"), q.getDouble("pvBatt"), q.getDouble("gridBatt"), q.getDouble("battLoad"), q.getDouble("gridLoad"), q.getDouble("outLoad"), q.getDouble("peakPv"), q.getDouble("peakLoad"))) }
+                        "day.row" -> { val q = e.payload; store.applyDay(PortableDay(q.getString("date"), q.getDouble("pv"), q.getDouble("pvBatt"), q.getDouble("gridBatt"), q.getDouble("battLoad"), q.getDouble("gridLoad"), q.getDouble("outLoad"), q.getDouble("peakPv"), q.getDouble("peakLoad"), q.optString("equipment", "").ifEmpty { null })) }
+                        "history.confirm" -> { val q = e.payload
+                            DayBinding.Range.parse(q.optString("from") + ".." + q.optString("to"))?.let { store.applyConfirmation(q.optString("kind"), q.optString("equipment"), it) }
+                            Applied.EXISTS }
                         "pref.set" -> { if (e.payload.getString("key") in SHARED_PREFS) pagePrefs[e.payload.getString("key")] = e.payload.getString("value"); Applied.EXISTS }
                         else -> Applied.EXISTS
                     }
@@ -200,7 +208,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
             val next = if (firstHeld != null) minOf(page.upTo, firstHeld - 1) else page.upTo
             if (!valid()) return SyncReport(pushed, applied, deferredCount, skipped, conflicts, null, partial = true)
             store.commitPage(pagePrefs, maxOf(store.cursor, next))
-            if (page.equipment.isNotEmpty()) store.applyEquipment(page.equipment)
+            if (page.equipment.isNotEmpty()) store.applyEquipment(page.equipment, page.equipmentAt)
             since = maxOf(since, next)
             if (firstHeld != null || !page.more) break
             if (clock() >= deadline) return SyncReport(pushed, applied, deferredCount, skipped, conflicts, null, partial = true)

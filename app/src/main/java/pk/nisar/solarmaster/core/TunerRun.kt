@@ -44,8 +44,10 @@ object TunerRun {
         if (Store.s("tuner_daily_for", "") == y) return
         val stats = DayStats.all()
         val day = stats.firstOrNull { it.date == y }
-        val use = Store.days[y]
-        val before = (2..16).mapNotNull { Store.days[today.minusDays(it.toLong()).toString()] }
+        // CP1-04: learning uses only days measured by the current inverter (or confirmed by the owner).
+        val trusted = Store.trustedDayMap()
+        val use = trusted[y]
+        val before = (2..16).mapNotNull { trusted[today.minusDays(it.toLong()).toString()] }
         if (day == null && use == null) return
         val line = Tuner.dailyLine(y, day, use?.pv, use?.gridUnits, before.takeIf { it.isNotEmpty() }?.map { it.pv }?.average(), before.takeIf { it.isNotEmpty() }?.map { it.gridUnits }?.average())
         Store.set("tuner_daily", (listOf(line) + dailyLines()).take(40).joinToString("\n"))
@@ -89,7 +91,8 @@ object TunerRun {
         val faults = FaultLog.all()
         val fromMs = today.minusDays(15).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         val out = Insights.outageStats(Insights.decodeOutages(Store.s("outages", "")), fromMs)
-        val solar = (1..15).sumOf { Store.days[today.minusDays(it.toLong()).toString()]?.pv ?: 0.0 }
+        val trustedSolar = Store.trustedDayMap()
+        val solar = (1..15).sumOf { trustedSolar[today.minusDays(it.toLong()).toString()]?.pv ?: 0.0 }
         val meters = pk.nisar.solarmaster.data.db.MeterRepository.state.value
         val over = meters.active?.let { meters.current(it)?.let { left -> left == 0L } }
         val applyMode = false

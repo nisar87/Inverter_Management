@@ -83,6 +83,8 @@ interface TelemetryDao {
     @Query("SELECT * FROM telemetry WHERE sourceKey IN (:keys) AND minute >= :from AND minute < :to ORDER BY minute")
     fun rangeFor(keys: List<String>, from: Long, to: Long): List<TelemetryRow>
 
+    @Delete fun delete(rows: List<TelemetryRow>): Int
+
     @Query("SELECT MAX(minute) FROM telemetry WHERE sourceKey IN (:keys)")
     fun lastFor(keys: List<String>): Long?
 
@@ -102,6 +104,11 @@ interface BreakerDao {
 
     @Query("SELECT * FROM breaker WHERE epochSec >= :from ORDER BY epochSec")
     fun since(from: Long): List<BreakerRow>
+
+    @Query("SELECT * FROM breaker WHERE sourceKey IN (:keys) AND epochSec >= :from AND epochSec < :to ORDER BY epochSec")
+    fun rangeFor(keys: List<String>, from: Long, to: Long): List<BreakerRow>
+    @Insert(onConflict = OnConflictStrategy.IGNORE) fun insert(rows: List<BreakerRow>): List<Long>
+    @Delete fun delete(rows: List<BreakerRow>): Int
 }
 
 @Dao
@@ -287,7 +294,7 @@ object History {
         if (keys.isEmpty()) return emptyList()
         val origin = database.sources().all().associate { it.sourceKey to it.model().origin }
         return pk.nisar.solarmaster.core.HistoryIdentity.dedupe(database.telemetry().rangeFor(keys, from, to), { it.minute },
-            { origin[it.sourceKey] ?: pk.nisar.solarmaster.core.SourceOrigin.LEGACY })
+            { origin[it.sourceKey] ?: pk.nisar.solarmaster.core.SourceOrigin.LEGACY }, { fingerprint(it) })
     }
 
     /** Last trusted minute, or null. */

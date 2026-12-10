@@ -151,8 +151,10 @@ object MeterEngine {
 
     fun forecast(m: Int): Forecast {
         val today = LocalDate.now()
-        val recent = (1..7).mapNotNull { Store.days[today.minusDays(it.toLong()).toString()]?.gridUnits }
-        val avg = (if (recent.isNotEmpty()) recent.average() else (Store.days[today.toString()]?.gridUnits ?: 0.0)) + pumpPerDay
+        // CP1-04: the forward estimate is a model, so it learns only from days of the current inverter (or confirmed ones).
+        val trusted = Store.trustedDayMap()
+        val recent = (1..7).mapNotNull { trusted[today.minusDays(it.toLong()).toString()]?.gridUnits }
+        val avg = (if (recent.isNotEmpty()) recent.average() else (trusted[today.toString()]?.gridUnits ?: 0.0)) + pumpPerDay
         val limit = Store.limit.toDouble()
         var u = units(m)
         var cross: LocalDate? = if (u >= limit) today else null
