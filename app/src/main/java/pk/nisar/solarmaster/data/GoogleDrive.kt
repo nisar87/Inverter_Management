@@ -109,6 +109,8 @@ class GoogleDriveRest(private val token: () -> String?, private val http: OkHttp
         call(Request.Builder().url(session).header("Content-Range", "bytes */$total").put(ByteArray(0).toRequestBody(null))).use { interpret(it) }
 
     override fun download(fileId: String, out: OutputStream) {
-        call(Request.Builder().url("$api/$fileId?alt=media")).use { r -> if (!r.isSuccessful) throw DriveTransient("download ${r.code}"); r.body!!.byteStream().copyTo(out) }
+        // Streamed straight into [out] (a file or a hash), never held whole; a broken connection mid-transfer is transient.
+        call(Request.Builder().url("$api/$fileId?alt=media")).use { r -> if (!r.isSuccessful) throw DriveTransient("download ${r.code}")
+            try { r.body!!.byteStream().copyTo(out, 64 * 1024) } catch (e: BoundedBuffer.TooLarge) { throw e } catch (e: java.io.IOException) { throw DriveTransient("download interrupted") } }
     }
 }

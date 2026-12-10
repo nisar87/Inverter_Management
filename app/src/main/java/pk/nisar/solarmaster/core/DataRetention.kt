@@ -41,4 +41,29 @@ object DataRetention {
             "battMinV" to minutes.mapNotNull { it.battV }.minOrNull(), "battMaxV" to minutes.mapNotNull { it.battV }.maxOrNull(),
             "socMin" to minutes.mapNotNull { it.soc }.minOrNull(), "socMax" to minutes.mapNotNull { it.soc }.maxOrNull())
     }
+
+    /** LAI-FINAL-05: one stored reading with where it came from. */
+    data class RawMinute(val source: String, val minute: Long, val origin: SourceOrigin, val fingerprint: String, val m: Minute)
+    data class Qualified(val trusted: List<Minute>, val conflictMinutes: Int, val unverified: List<Minute>, val trustedSources: Set<String>)
+
+    /**
+     * Separates what may be summarised as measurement from what may not. Only [trustedSources] (verified sources of this
+     * installation, any inverter epoch) count; one reading per minute, the most direct origin first; equally direct readings that
+     * disagree are a conflict and that minute is left out (counted, never averaged). Minutes known only from unconfirmed sources are
+     * kept apart and never mixed into the trusted figures.
+     */
+    fun qualify(rows: List<RawMinute>, trustedSources: Set<String>): Qualified {
+        val (t, u) = rows.partition { it.source in trustedSources }
+        val tMinutes = t.mapTo(HashSet()) { it.minute }
+        val td = HistoryIdentity.dedupe(t, { it.minute }, { it.origin }, { it.fingerprint })
+        val ud = HistoryIdentity.dedupe(u.filter { it.minute !in tMinutes }, { it.minute }, { it.origin }, { it.fingerprint })
+        return Qualified(td.map { it.m }, tMinutes.size - td.size, ud.map { it.m }, td.mapTo(HashSet()) { it.source })
+    }
+
+    fun quality(q: Qualified): String = when {
+        q.trusted.size >= 1440 * 0.9 -> "VERIFIED"
+        q.trusted.isNotEmpty() -> "PARTIAL"
+        q.unverified.isNotEmpty() -> "UNVERIFIED_ONLY"
+        else -> "EMPTY"
+    }
 }

@@ -3,101 +3,182 @@ package pk.nisar.solarmaster.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.data.db.ChangeCapture
 import java.io.File
 
 /**
- * LAI-08 / LAI-09 / LAI-10: the automatic encrypted archive. Optional; nothing happens until the owner authorises Google Drive and
- * sets the archive up (which shows a recovery key once). Then, once a day on the deciding phone:
- *  - a full snapshot weekly and a delta of what changed since the last verified archive otherwise, exported as one consistent
- *    database snapshot and sealed with the archive key;
- *  - each file uploaded resumably with durable progress, never twice;
- *  - completion only after the service lists the file with matching size and checksum, then an authenticated manifest is written
- *    and read back; only then does "verified through" move (and only then may retention prune).
- * A revoked authorisation or an offline phone leaves local operation untouched; work waits and the status says why.
- * The archive never holds keys, tokens, leases, approvals or pending commands (see [RecoveryRepository]).
+ * LAI-08 / LAI-09 / LAI-10, revised for LAI-FINAL-04: the automatic encrypted archive.
+ *
+ * Optional; nothing happens until the owner authorises Google Drive and sets the archive up (which shows a recovery key once).
+ * Then once a day, on the phone that holds the archive key and currently has authority:
+ *
+ *  1. The archive's own state is read from Drive, not assumed: the newest manifest decides the next sequence number and the chain.
+ *     A round whose manifest reached Drive before this phone could record it is recognised and committed, never repeated.
+ *  2. One export is prepared at a time: a weekly full snapshot, otherwise exactly the rows inserted or corrected since the last
+ *     verified archive (change capture, so late imports and corrections are included whatever their timestamps). It is written to a
+ *     temporary file, hashed while streamed, recorded, and only then renamed into place: an interrupted export is never mistaken
+ *     for a finished one.
+ *  3. The file is uploaded resumably in 1 MiB slices read from disk, with durable progress; done only when Drive lists it with the
+ *     same size and MD5 (or, without an MD5, when it reads back with the same SHA-256).
+ *  4. An authenticated manifest naming the file and chained to the previous manifest is uploaded only if no manifest with that
+ *     number exists, then read back and verified. Authority is checked again before it is written and before it is recorded.
+ *  5. Only then do "verified through" and the change watermark move — and only then may retention prune.
+ *
+ * Every archive file is new and never modified, so no two phones ever change the same file. Drive is storage only: it plays no part
+ * in electrical authority. A revoked authorisation or an offline phone leaves local operation untouched; work waits and says why.
  */
 object ArchiveRepository {
     data class Status(val configured: Boolean, val lastVerifiedAt: Long?, val verifiedThroughMs: Long?, val pendingSince: Long?, val problem: String?)
     val status = MutableStateFlow(Status(false, null, null, null, null))
     @Volatile var service: () -> DriveService? = { null }
     @Volatile internal var cacheDir: () -> File? = { null }
+    /** LAI-FINAL-06: authority at each commit point; tests substitute. */
+    @Volatile internal var mayWrite: () -> Boolean = { !DeviceLinkRepository.member || DeviceLinkRepository.mayDecide() }
+    private const val META_LIMIT = 1 shl 20
 
-    private fun k(name: String) = "archive_${name}_" + DeviceLinkRepository.installationScope()
-    val configured: Boolean get() = Store.s(k("id"), "").isNotEmpty() && Store.secureGet(k("key")).isNotEmpty()
+    private val STRINGS = listOf("id", "problem", "ran_day", "progress", "pending", "keyring")
+    private val LONGS = listOf("seq", "through", "verified_at", "pending_since", "snapshot_at", "change_mark")
+    /** The installation scope the archive state is kept under; tests substitute. */
+    @Volatile internal var scopeOf: () -> String = { DeviceLinkRepository.installationScope() }
+    private fun scope() = scopeOf()
+    private fun k(name: String, scope: String = scope()) = "archive_${name}_$scope"
+    val configured: Boolean get() { adoptScope(); return Store.s(k("id"), "").isNotEmpty() && Store.secureGet(k("key")).isNotEmpty() }
     private fun archiveKey(): ByteArray? = Store.secureGet(k("key")).takeIf { it.isNotEmpty() }?.let { java.util.Base64.getDecoder().decode(it) }
+    /** The change-capture position the archive has verifiably stored; null when no archive is configured (used by retention). */
+    fun changeMark(): Long? = if (configured) Store.l(k("change_mark"), 0) else null
+
+    /**
+     * LAI-FINAL-04 / LAI-10: a replacement phone usually recovers before it is paired; pairing then changes its installation scope.
+     * The archive moves with it — but only from an unpaired scope ("standalone" or an origin-only scope), never from a different
+     * installation, so one installation's archive can never be continued by another.
+     */
+    fun adoptScope() {
+        val now = scope()
+        if (Store.s(k("id", now), "").isNotEmpty()) { if (Store.s("archive_owner_scope", "") != now) Store.quiet("archive_owner_scope", now); return }
+        val from = Store.s("archive_owner_scope", "")
+        if (from.isEmpty() || from == now || !(from == "standalone" || from.startsWith("origin-"))) return
+        if (Store.s(k("id", from), "").isEmpty()) return
+        STRINGS.forEach { Store.quiet(k(it, now), Store.s(k(it, from), "")); Store.quiet(k(it, from), "") }
+        LONGS.forEach { Store.quiet(k(it, now), Store.l(k(it, from), 0)); Store.quiet(k(it, from), 0L) }
+        Store.secureSet(k("key", now), Store.secureGet(k("key", from))); Store.secureSet(k("key", from), "")
+        Store.quiet("archive_owner_scope", now)
+    }
 
     fun refreshStatus(problem: String? = null) {
-        status.value = Status(configured, Store.l(k("verified_at"), 0).takeIf { it > 0 }, Store.l(k("through"), 0).takeIf { it > 0 },
+        val c = configured
+        status.value = Status(c, Store.l(k("verified_at"), 0).takeIf { it > 0 }, Store.l(k("through"), 0).takeIf { it > 0 },
             Store.l(k("pending_since"), 0).takeIf { it > 0 }, problem ?: Store.s(k("problem"), "").ifEmpty { null })
         RetentionRepository.archive = { configured to Store.l(k("through"), 0).takeIf { it > 0 }?.let { MeterAccounting.date(it) } }
+        RetentionRepository.archivedChanges = { changeMark() }
     }
 
     /**
      * Sets the archive up: a new archive key, its keyring wrapped under a fresh recovery key, and an opaque archive id. Returns the
-     * recovery key, to be shown to the owner ONCE; it is not stored anywhere by the app.
+     * recovery key, to be shown to the owner ONCE; it is not stored anywhere by the app (only the wrapped keyring is).
      */
     fun setUp(svc: DriveService, now: Long): String {
         val key = ArchiveKeys.newArchiveKey(); val recovery = ArchiveKeys.newRecoveryKey()
-        val ring = ArchiveKeys.wrap(key, recovery)
+        val ring = ArchiveKeys.wrap(key, recovery).json().toString()
         val id = java.util.UUID.randomUUID().toString().replace("-", "")
         val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
-        ResumableUpload.upload(svc, folder, "keyring.json", ring.json().toString().toByteArray(), null, { })
+        ResumableUpload.upload(svc, folder, "keyring.json", ring.toByteArray(), null, { })
         Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
-        Store.quiet(k("id"), id); Store.quiet(k("seq"), 0L); Store.quiet(k("through"), 0L); Store.quiet(k("problem"), "")
+        STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
+        Store.quiet(k("id"), id); Store.quiet(k("keyring"), ring); Store.quiet("archive_owner_scope", scope())
         refreshStatus()
         return ArchiveKeys.format(recovery)
     }
 
     /** Once a day; safe to call every tick (runs on the experience worker). */
     fun maybeRun(now: Long) {
-        if (!configured) return
-        if (DeviceLinkRepository.member && !DeviceLinkRepository.mayDecide()) return
+        if (!configured || !mayWrite()) return
         val day = MeterAccounting.date(now).toString()
         if (Store.s(k("ran_day"), "") == day) return
         Store.quiet(k("ran_day"), day)
         ExperienceRepository.run { runCatching { runOnce(now) } }
     }
 
+    /** One export waiting to be archived; recorded before its file is renamed into place. */
+    internal data class Pending(val file: String, val name: String, val kind: String, val exportAt: Long, val sha: String, val md5: String, val size: Long, val changeTo: Long) {
+        fun json() = JSONObject().put("file", file).put("name", name).put("kind", kind).put("exportAt", exportAt).put("sha", sha).put("md5", md5)
+            .put("size", size).put("changeTo", changeTo).toString()
+        companion object { fun of(s: String) = runCatching { JSONObject(s).let { Pending(it.getString("file"), it.getString("name"), it.getString("kind"),
+            it.getLong("exportAt"), it.getString("sha"), it.getString("md5"), it.getLong("size"), it.getLong("changeTo")) } }.getOrNull() }
+    }
+
+    /** The newest manifest number on Drive and its verified content (null content when it does not verify). */
+    internal data class Head(val seq: Int, val manifest: ArchiveManifest?, val text: String?, val ambiguous: Boolean)
+
+    /** A manifest or keyring: small by design. A transfer failure propagates (the round waits); an oversized file is treated as damaged. */
+    private fun readSmall(svc: DriveService, f: DriveFile): ByteArray? = try { BoundedBuffer(META_LIMIT).also { svc.download(f.id, it) }.bytes() }
+        catch (e: BoundedBuffer.TooLarge) { null }
+
+    private fun head(svc: DriveService, listing: List<DriveFile>, key: ByteArray): Head? {
+        val named = listing.mapNotNull { f -> ArchiveFormat.manifestSeq(f.name)?.let { it to f } }
+        val top = named.maxOfOrNull { it.first } ?: return null
+        val opened = named.filter { it.first == top }.mapNotNull { (_, f) -> readSmall(svc, f)?.let { String(it) }?.let { t -> ArchiveFormat.open(t, key)?.let { it to t } } }
+            .distinctBy { it.second }
+        return when (opened.size) { 1 -> Head(top, opened[0].first, opened[0].second, false); 0 -> Head(top, null, null, false); else -> Head(top, null, null, true) }
+    }
+
     /** One archive round. Returns a short result for logs and tests. */
     fun runOnce(now: Long): String {
+        adoptScope()
         val svc = try { service() } catch (e: DriveException) { return "offline".also { problem("Backup waiting: ${e.message}. Changes are kept and will be uploaded later.") } }
             ?: return "no-service".also { problem("Google Drive is not connected on this phone.") }
         val key = archiveKey() ?: return "not-configured"
+        val db = RecoveryRepository.database() ?: return "no-database"
+        val dir = cacheDir() ?: return "no-cache"
         val id = Store.s(k("id"), "")
         if (Store.l(k("pending_since"), 0) == 0L) Store.quiet(k("pending_since"), now)
         return try {
             val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
-            val seq = Store.l(k("seq"), 0).toInt() + 1
-            val since = Store.l(k("through"), 0)
-            val snapshot = since == 0L || now - Store.l(k("snapshot_at"), 0) > 7 * 86_400_000L
-            val dir = cacheDir() ?: return "no-cache"
-            // An export left by an interrupted round is uploaded as it is, so its saved upload session can resume.
-            val f = File(dir, "archive-$seq-${if (snapshot) "snapshot" else "delta"}.sma")
-            if (!f.exists() || f.length() == 0L) { f.bufferedWriter().use { w -> RecoveryRepository.createArchive(w, key, now, if (snapshot) null else delta(since)) }; Store.quiet(k("export_at"), now) }
-            // What this part covers is what existed when it was exported, not when it finally arrived.
-            val coveredThrough = Store.l(k("export_at"), now).takeIf { it > 0 } ?: now
-            val bytes = f.readBytes()
-            val sha = ArchiveFormat.sha256(bytes)
-            val name = ArchiveFormat.dataName(if (snapshot) "snapshot" else "delta", seq, sha)
+            val listing = svc.list(folder)
+            // A keyring lost from Drive is put back from the wrapped copy kept on the phone (it holds no usable secret by itself).
+            if (listing.none { it.name == "keyring.json" }) Store.s(k("keyring"), "").takeIf { it.isNotEmpty() }?.let {
+                ResumableUpload.upload(svc, folder, "keyring.json", it.toByteArray(), null, { }) }
+            val head = head(svc, listing, key)
+            val recorded = Pending.of(Store.s(k("pending"), ""))
+            // The previous round's manifest reached Drive but the phone stopped before recording it: record it now.
+            val headManifest = head?.manifest
+            if (recorded != null && head != null && headManifest != null && headManifest.files.any { it.sha256 == recorded.sha }) {
+                if (!mayWrite()) return "not-controller"
+                commit(db, dir, head.seq, recorded, now); return "committed-earlier-round"
+            }
+            val brokenHead = head != null && headManifest == null
+            if (head != null && brokenHead) problem(if (head.ambiguous) "Two different archive records share one number; a fresh full archive is being made." else
+                "The newest archive record could not be verified; a fresh full archive is being made.")
+            val sql = db.openHelper.writableDatabase
+            val fresh = ChangeCapture.install(sql)
+            // A delta only continues a verified chain; otherwise (first round, broken or missing head, capture just installed, weekly)
+            // the export is a full snapshot.
+            val needSnapshot = head == null || brokenHead || fresh || Store.l(k("through"), 0) == 0L || now - Store.l(k("snapshot_at"), 0) > 7 * 86_400_000L
+            val usable = recorded?.takeIf { r -> val f = File(dir, r.file)
+                f.exists() && f.length() == r.size && ArchiveFormat.digests(f).first == r.sha && !(needSnapshot && r.kind != "snapshot") }
+            if (recorded != null && usable == null) { File(dir, recorded.file).delete(); Store.quiet(k("pending"), ""); Store.quiet(k("progress"), "") }
+            val pending = usable
+            val p = pending ?: export(db, key, dir, needSnapshot, now)
+            if (!mayWrite()) return "not-controller"
             val saved = Store.s(k("progress"), "").takeIf { it.isNotEmpty() }?.let { runCatching { JSONObject(it).let { j ->
                 ResumableUpload.Progress(j.getString("name"), j.optString("session").ifEmpty { null }, j.getLong("offset"), j.getLong("total")) } }.getOrNull() }
-            ResumableUpload.upload(svc, folder, name, bytes, saved, { p -> Store.quiet(k("progress"), p?.let { JSONObject().put("name", it.name)
+            ResumableUpload.upload(svc, folder, p.name, FileSource(File(dir, p.file)), p.md5, p.sha, saved, { pr -> Store.quiet(k("progress"), pr?.let { JSONObject().put("name", it.name)
                 .put("session", it.session ?: "").put("offset", it.offset).put("total", it.total).toString() } ?: "") })
-            val previous = if (seq > 1) svc.list(folder).firstOrNull { it.name == ArchiveFormat.manifestName(seq - 1) }?.let { m ->
-                java.io.ByteArrayOutputStream().also { svc.download(m.id, it) }.toByteArray() } else null
-            val manifest = ArchiveManifest(id, seq, now, coveredThrough, listOf(ArchiveFileEntry(name, sha, bytes.size.toLong(), if (snapshot) "snapshot" else "delta")),
-                previous?.let { ArchiveFormat.sha256(it) })
-            val sealed = ArchiveFormat.seal(manifest, key).toByteArray()
-            ResumableUpload.upload(svc, folder, ArchiveFormat.manifestName(seq), sealed, null, { })
-            // Read back: the manifest must open with the archive key and name the file just verified.
-            val back = svc.list(folder).firstOrNull { it.name == ArchiveFormat.manifestName(seq) }?.let { m -> java.io.ByteArrayOutputStream().also { svc.download(m.id, it) }.toString() }
-            val ok = back != null && ArchiveFormat.open(back, key)?.files?.singleOrNull()?.sha256 == sha
+            // The chain continues from the verified head; a snapshot after a broken head starts a new chain.
+            val seq = (head?.seq ?: 0) + 1
+            val previous = head?.text?.takeIf { !brokenHead }?.let { ArchiveFormat.sha256(it.toByteArray()) }
+            val manifest = ArchiveManifest(id, seq, now, p.exportAt, listOf(ArchiveFileEntry(p.name, p.sha, p.size, p.kind)), previous)
+            val mName = ArchiveFormat.manifestName(seq)
+            if (!mayWrite()) return "not-controller"
+            // Never a second manifest with the same number: someone else wrote it since this round listed. Try again next round.
+            if (svc.list(folder).any { it.name == mName }) return "conflict".also { problem("Another phone archived at the same time; this phone will continue next time.") }
+            ResumableUpload.upload(svc, folder, mName, ArchiveFormat.seal(manifest, key).toByteArray(), null, { })
+            // Read back: exactly one manifest with this number, opening with the archive key, naming the verified file, chained.
+            val back = svc.list(folder).filter { it.name == mName }.mapNotNull { readSmall(svc, it)?.let { b -> String(b) } }.distinct()
+            val ok = back.size == 1 && ArchiveFormat.open(back[0], key)?.let { m -> m.files.singleOrNull()?.sha256 == p.sha && m.previous == previous } == true
             if (!ok) return "manifest-not-verified".also { problem("The archive could not be verified after upload; it will be tried again.") }
-            f.delete()
-            Store.quiet(k("seq"), seq.toLong()); Store.quiet(k("through"), coveredThrough); Store.quiet(k("verified_at"), now); Store.quiet(k("pending_since"), 0L)
-            if (snapshot) Store.quiet(k("snapshot_at"), now)
-            Store.quiet(k("problem"), ""); refreshStatus()
-            if (snapshot) "snapshot" else "delta"
+            if (!mayWrite()) return "not-controller"
+            commit(db, dir, seq, p, now)
+            p.kind
         } catch (e: DriveAuthRevoked) {
             "revoked".also { problem("Google Drive access was withdrawn. Backups are paused; everything else keeps working. Authorise Drive again to resume.") }
         } catch (e: DriveException) {
@@ -105,16 +186,37 @@ object ArchiveRepository {
         }
     }
 
+    /** Writes one export to a temporary file, hashes it while streaming, records it, and only then renames it into place. */
+    private fun export(db: pk.nisar.solarmaster.data.db.HistoryDatabase, key: ByteArray, dir: File, snapshot: Boolean, now: Long): Pending {
+        dir.listFiles()?.filter { it.name.startsWith("archive-") }?.forEach { it.delete() }     // leftovers of interrupted exports
+        val sql = db.openHelper.writableDatabase
+        val from = Store.l(k("change_mark"), 0)
+        val to = ChangeCapture.maxSeq(sql)
+        val kind = if (snapshot) "snapshot" else "delta"
+        val tmp = File(dir, "archive-$now.tmp")
+        val hashing = HashingOutputStream(tmp.outputStream().buffered(64 * 1024))
+        hashing.bufferedWriter().use { w -> RecoveryRepository.createArchive(w, key, now, if (snapshot) null else ChangeCapture.delta(from, to)) }
+        val sha = hashing.sha256(); val md5 = hashing.md5()
+        val final = File(dir, "archive-$now-$kind.sma")
+        val p = Pending(final.name, ArchiveFormat.dataName(kind, (Store.l(k("seq"), 0) + 1).toInt(), sha), kind, now, sha, md5, tmp.length(), to)
+        Store.quiet(k("pending"), p.json()); Store.quiet(k("progress"), "")
+        if (!tmp.renameTo(final)) throw DriveTransient("could not finish the local export")
+        return p
+    }
+
+    private fun commit(db: pk.nisar.solarmaster.data.db.HistoryDatabase, dir: File, seq: Int, p: Pending, now: Long) {
+        val mark = maxOf(Store.l(k("change_mark"), 0), p.changeTo)
+        Store.quiet(k("seq"), seq.toLong()); Store.quiet(k("through"), p.exportAt); Store.quiet(k("verified_at"), now); Store.quiet(k("pending_since"), 0L)
+        if (p.kind == "snapshot") Store.quiet(k("snapshot_at"), now)
+        Store.quiet(k("change_mark"), mark); Store.quiet(k("pending"), ""); Store.quiet(k("progress"), ""); Store.quiet(k("problem"), "")
+        File(dir, p.file).delete()
+        runCatching { ChangeCapture.trim(db.openHelper.writableDatabase, mark) }
+        refreshStatus()
+    }
+
     private fun problem(text: String) { Store.quiet(k("problem"), text); refreshStatus(text) }
 
-    /** Rows changed since [sinceMs], per table, by each table's own time column. Tables without one are carried whole. */
-    fun delta(sinceMs: Long): Map<String, String> = mapOf(
-        "telemetry" to "minute >= ${sinceMs / 60_000 - 1440}", "breaker" to "epochSec >= ${sinceMs / 1000 - 86_400}",
-        "load_sample" to "atMs >= ${sinceMs - 86_400_000}", "decision" to "time >= ${sinceMs - 86_400_000}",
-        "experience_episode" to "updatedAt >= ${sinceMs - 86_400_000}", "knowledge_item" to "updatedAt >= ${sinceMs - 86_400_000}",
-        "ai_consultation" to "createdAt >= ${sinceMs - 86_400_000}", "equipment_profile" to "updatedAt >= ${sinceMs - 86_400_000}")
-
-    /** LAI-10: archives this Google account holds (opaque ids), with their newest verified manifest time. */
+    /** LAI-10: archives this Google account holds (opaque ids). */
     fun discover(svc: DriveService): List<Pair<String, Long?>> {
         val root = svc.folder(ArchiveFormat.ROOT, null)
         return svc.list(root).map { it.name to null }
@@ -122,34 +224,52 @@ object ArchiveRepository {
 
     /**
      * LAI-10: recovers archive [archiveId] onto this phone with the owner's recovery key. Every manifest is authenticated and the chain
-     * checked; every file's SHA-256 is checked; then the newest snapshot and later deltas are reviewed and applied in order through the
-     * normal restore (installation check, duplicate prevention, journal). Nothing changes if any step fails. Authority and credentials
-     * are never part of it: the phone pairs afresh.
+     * checked up to the newest manifest present; every part is streamed to a file while its SHA-256 is computed (a damaged copy is
+     * skipped if an intact copy with the same name exists); then the newest snapshot and later deltas are reviewed and applied in
+     * order through the normal restore (installation check, duplicate prevention, journal). Nothing changes if any step fails.
+     * Authority and credentials are never part of it: the phone pairs afresh, and the archive moves with it when it does.
      */
     fun recover(svc: DriveService, archiveId: String, recoveryKey: String, dir: File, confirmInstallation: (RecoveryRepository.Review) -> Boolean): String {
         val folder = svc.folder(archiveId, svc.folder(ArchiveFormat.ROOT, null))
         val files = svc.list(folder)
-        fun read(f: DriveFile) = java.io.ByteArrayOutputStream().also { svc.download(f.id, it) }.toByteArray()
-        val ring = files.firstOrNull { it.name == "keyring.json" }?.let { ArchiveKeys.Keyring.of(JSONObject(String(read(it)))) } ?: return "No keyring in this archive."
+        val ringText = files.filter { it.name == "keyring.json" }.firstNotNullOfOrNull { readSmall(svc, it)?.let { b -> String(b) } } ?: return "No keyring in this archive."
+        val ring = runCatching { ArchiveKeys.Keyring.of(JSONObject(ringText)) }.getOrNull() ?: return "The keyring of this archive is damaged."
         val key = ArchiveKeys.unwrap(ring, recoveryKey) ?: return "That recovery key does not open this archive."
-        val manifests = files.filter { it.name.startsWith("manifest-") }.map { String(read(it)) }.mapNotNull { t -> ArchiveFormat.open(t, key)?.let { it to t } }
-        if (manifests.size != files.count { it.name.startsWith("manifest-") }) return "A manifest in this archive is damaged or was changed. Nothing was restored."
-        val plan = ArchiveFormat.restorePlan(manifests) ?: return "The archive is incomplete (no snapshot, or a gap between parts). Nothing was restored."
-        val staged = plan.map { e ->
-            val f = files.firstOrNull { it.name == e.name } ?: return "A part of the archive is missing. Nothing was restored."
-            val b = read(f); if (ArchiveFormat.sha256(b) != e.sha256) return "A part of the archive is corrupted. Nothing was restored."
-            File(dir, e.name).also { it.writeBytes(b) }
-        }
-        val lookup: (String) -> ByteArray? = { if (it == ring.keyId) key else null }
-        val reviews = staged.map { RecoveryRepository.review(it, null, lookup) }
-        reviews.firstOrNull { !it.ok }?.let { return it.summary() }
-        if (!confirmInstallation(reviews.first())) return "Restore cancelled."
-        var added = 0L
-        staged.zip(reviews).forEach { (f, r) -> added += RecoveryRepository.apply(f, null, r, lookup).added.values.sum(); f.delete() }
-        // The archive continues on this phone with the same key.
-        Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key)); Store.quiet(k("id"), archiveId)
-        Store.quiet(k("seq"), manifests.maxOf { it.first.seq }.toLong()); Store.quiet(k("through"), manifests.maxOf { it.first.coversThroughMs })
-        refreshStatus()
-        return "Recovered ${plan.size} archive parts ($added rows). Pair this phone again to get authority; keys are not part of a backup."
+        val manifestFiles = files.filter { ArchiveFormat.manifestSeq(it.name) != null }
+        val manifests = manifestFiles.mapNotNull { f -> readSmall(svc, f)?.let { String(it) } }.mapNotNull { t -> ArchiveFormat.open(t, key)?.let { it to t } }
+        val highest = manifestFiles.maxOfOrNull { ArchiveFormat.manifestSeq(it.name)!! } ?: 0
+        val plan = ArchiveFormat.restorePlan(manifests, highest)
+            ?: return "The archive is incomplete or its newest record is damaged (no snapshot, a gap, or two different records). Nothing was restored."
+        dir.mkdirs()
+        val staged = ArrayList<File>()
+        try {
+            for (e in plan) {
+                val target = File(dir, "recover-" + e.name)
+                val good = files.filter { it.name == e.name }.any { f ->
+                    val h = HashingOutputStream(target.outputStream().buffered(64 * 1024))
+                    runCatching { h.use { svc.download(f.id, it) } }.getOrElse { if (it is DriveAuthRevoked) throw it }
+                    h.sha256() == e.sha256 && h.count == e.bytes
+                }
+                if (!good) return if (files.none { it.name == e.name }) "A part of the archive is missing. Nothing was restored." else "A part of the archive is corrupted. Nothing was restored."
+                staged += target
+            }
+            val lookup: (String) -> ByteArray? = { if (it == ring.keyId) key else null }
+            val reviews = staged.map { RecoveryRepository.review(it, null, lookup) }
+            reviews.firstOrNull { !it.ok }?.let { return it.summary() }
+            if (!confirmInstallation(reviews.first())) return "Restore cancelled."
+            var added = 0L
+            staged.zip(reviews).forEach { (f, r) -> added += RecoveryRepository.apply(f, null, r, lookup).added.values.sum() }
+            // The archive continues on this phone with the same key; what was just restored is already in it.
+            val db = RecoveryRepository.database()
+            val mark = db?.let { ChangeCapture.install(it.openHelper.writableDatabase); ChangeCapture.maxSeq(it.openHelper.writableDatabase) } ?: 0L
+            Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
+            STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
+            Store.quiet(k("id"), archiveId); Store.quiet(k("keyring"), ringText); Store.quiet("archive_owner_scope", scope())
+            Store.quiet(k("seq"), highest.toLong()); Store.quiet(k("through"), manifests.filter { it.first.seq <= highest }.maxOf { it.first.coversThroughMs })
+            Store.quiet(k("change_mark"), mark)
+            db?.let { runCatching { ChangeCapture.trim(it.openHelper.writableDatabase, mark) } }
+            refreshStatus()
+            return "Recovered ${plan.size} archive parts ($added rows). Pair this phone again to get authority; keys are not part of a backup."
+        } finally { staged.forEach { it.delete() }; dir.listFiles()?.filter { it.name.startsWith("recover-") }?.forEach { it.delete() } }
     }
 }

@@ -23,6 +23,7 @@ class RetentionDeviceTest {
 
     @Before fun setUp() {
         Store.init(ctx); pk.nisar.solarmaster.data.DeviceLinkRepository.stopLoop(); Store.set("install_member", ""); Store.set("server_url", "")
+        Store.quiet("retention_pruned_before", "")
         db = Room.inMemoryDatabaseBuilder(ctx, HistoryDatabase::class.java).allowMainThreadQueries().build()
         RetentionRepository.database = { db }
         db.sources().add(HistorySourceRow("live-inverter", "inverter", "live", 1, null, 1, "VERIFIED", "live"))
@@ -37,7 +38,61 @@ class RetentionDeviceTest {
             equipment = "{}", engineVersion = "e", policyVersion = "p", situation = "{}", features = "{}", strategies = "[]", chosen = null, confidence = "LOW", consultationKey = null,
             knowledgeUsed = "[]", decisionStatus = "SIMULATED", authority = "standalone", outcome = "{}", outcomeStatus = "OBSERVED", objectiveMet = null, permanent = true, createdAt = oldMs, updatedAt = oldMs))
     }
-    @After fun tearDown() { db.close(); RetentionRepository.database = { History.meterDatabase() }; RetentionRepository.archive = { false to null } }
+    @After fun tearDown() { db.close(); RetentionRepository.database = { History.meterDatabase() }; RetentionRepository.archive = { false to null }; RetentionRepository.archivedChanges = { null } }
+
+    private fun rows(source: String, d: java.time.LocalDate, n: Int, pv: Double, from: Int = 0) =
+        (from until from + n).map { TelemetryRow(source, minute(d) + it, "x", null, null, null, null, 500.0, null, 25.0, 2.0, 0.0, 70.0, null, pv, "", "L", "0") }
+    private fun maxSeq() = ChangeCapture.maxSeq(db.openHelper.writableDatabase)
+
+    /** LAI-FINAL-05: readings imported late, whatever their age, are summarised and stay until the archive has them. */
+    @Test fun aLateImportOfOldReadingsIsSummarisedAndKeptUntilArchived() {
+        ChangeCapture.install(db.openHelper.writableDatabase)
+        val before = maxSeq()
+        db.sources().add(HistorySourceRow("import-x", "inverter", "import", 1, null, 1, "VERIFIED", "import"))
+        db.telemetry().insert(rows("import-x", old.minusDays(1), 60, 900.0))
+        RetentionRepository.archive = { true to MeterAccounting.date(now) }
+        RetentionRepository.archivedChanges = { before }
+        val r = RetentionRepository.run(now)!!
+        assertEquals(DataRetention.Hold.NONE, r.hold)
+        assertEquals("only the already-archived day goes", 1440, r.telemetry)
+        assertEquals("the late import stays until archived", 60, db.telemetry().rangeFor(listOf("import-x"), 0, Long.MAX_VALUE).size)
+        assertEquals("PARTIAL", db.retention().summary(old.minusDays(1).toString())!!.quality)
+        RetentionRepository.archivedChanges = { maxSeq() }
+        assertEquals(60, RetentionRepository.run(now)!!.telemetry)
+        assertEquals(60, db.retention().summary(old.minusDays(1).toString())!!.minutes)
+    }
+
+    /** Readings that arrive for a day already summarised and pruned are counted on its summary, never merged into its figures. */
+    @Test fun readingsArrivingAfterADayWasPrunedAreCountedNotMerged() {
+        RetentionRepository.archive = { false to null }
+        RetentionRepository.run(now)
+        val first = db.retention().summary(old.toString())!!
+        db.telemetry().insert(rows("live-inverter", old, 30, 3000.0))
+        val r = RetentionRepository.run(now)!!
+        assertEquals(30, r.telemetry)
+        val after = db.retention().summary(old.toString())!!
+        assertEquals(30, after.lateRows)
+        assertEquals(first.pvKwh!!, after.pvKwh!!, 1e-9)
+        assertEquals(first.minutes, after.minutes)
+    }
+
+    /** Unconfirmed sources never enter the trusted figures; disagreeing equally direct readings are left out and counted. */
+    @Test fun unverifiedAndConflictingSourcesNeverEnterTrustedFigures() {
+        db.sources().add(HistorySourceRow("live-2", "inverter", "live", 1, null, 1, "VERIFIED", "live"))
+        db.telemetry().insert(rows("live-2", old, 10, 100.0))
+        db.sources().add(HistorySourceRow("rotated", "inverter", "live", 1, null, 1, "UNVERIFIED", "rotated"))
+        db.telemetry().insert(rows("rotated", old.minusDays(3), 1440, 5000.0))
+        RetentionRepository.archive = { false to null }
+        RetentionRepository.run(now)
+        val s = db.retention().summary(old.toString())!!
+        assertEquals(10, s.conflictMinutes); assertEquals(1430, s.minutes)
+        assertEquals(900.0 * 1430 / 60_000, s.pvKwh!!, 1e-6)
+        assertEquals("VERIFIED", s.quality)
+        val u = db.retention().summary(old.minusDays(3).toString())!!
+        assertEquals("UNVERIFIED_ONLY", u.quality); assertNull(u.pvKwh); assertEquals(1440, u.unverifiedMinutes)
+        assertTrue(u.unverified!!.contains("pvKwh"))
+    }
+
 
     @Test fun theThreeYearBoundaryPrunesRawDataButNeverPermanentKnowledge() {
         RetentionRepository.archive = { true to null }

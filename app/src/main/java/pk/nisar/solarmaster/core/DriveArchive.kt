@@ -49,12 +49,51 @@ data class ArchiveManifest(val archiveId: String, val seq: Int, val createdAt: L
         .put("files", JSONArray(files.map { JSONObject().put("name", it.name).put("sha256", it.sha256).put("bytes", it.bytes).put("kind", it.kind) }))
 }
 
+/** LAI-FINAL-04: what is uploaded, read in bounded slices (a file of years of history is never held in memory whole). */
+interface ArchiveSource {
+    val size: Long
+    fun read(offset: Long, length: Int): ByteArray
+}
+class BytesSource(private val b: ByteArray) : ArchiveSource {
+    override val size get() = b.size.toLong()
+    override fun read(offset: Long, length: Int) = b.copyOfRange(offset.toInt(), (offset + length).toInt())
+}
+class FileSource(private val f: java.io.File) : ArchiveSource {
+    override val size get() = f.length()
+    override fun read(offset: Long, length: Int): ByteArray = java.io.RandomAccessFile(f, "r").use { r ->
+        r.seek(offset); ByteArray(length).also { r.readFully(it) } }
+}
+
+/** Refuses to hold more than [limit] bytes (manifests and keyrings are small; a huge one is not trusted). */
+class BoundedBuffer(private val limit: Int) : OutputStream() {
+    class TooLarge : java.io.IOException("unexpectedly large archive metadata")
+    private val out = java.io.ByteArrayOutputStream()
+    override fun write(b: Int) { if (out.size() >= limit) throw TooLarge(); out.write(b) }
+    override fun write(b: ByteArray, off: Int, len: Int) { if (out.size() + len > limit) throw TooLarge(); out.write(b, off, len) }
+    fun bytes(): ByteArray = out.toByteArray()
+}
+
+/** Hashes what passes through: SHA-256 and MD5 at once, in bounded memory. */
+class HashingOutputStream(private val inner: OutputStream?) : OutputStream() {
+    private val sha = MessageDigest.getInstance("SHA-256"); private val md5 = MessageDigest.getInstance("MD5")
+    var count = 0L; private set
+    override fun write(b: Int) { sha.update(b.toByte()); md5.update(b.toByte()); inner?.write(b); count++ }
+    override fun write(b: ByteArray, off: Int, len: Int) { sha.update(b, off, len); md5.update(b, off, len); inner?.write(b, off, len); count += len }
+    override fun flush() { inner?.flush() }
+    override fun close() { inner?.close() }
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    fun sha256() = hex(sha.digest()); fun md5() = hex(md5.digest())
+}
+
 object ArchiveFormat {
     const val ROOT = "SolarMaster"
     const val CHUNK = 4 * 256 * 1024
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     fun sha256(b: ByteArray) = hex(MessageDigest.getInstance("SHA-256").digest(b))
     fun md5(b: ByteArray) = hex(MessageDigest.getInstance("MD5").digest(b))
+    /** Both digests of a file, streamed. */
+    fun digests(f: java.io.File): Pair<String, String> = HashingOutputStream(null).also { h -> f.inputStream().use { it.copyTo(h, 64 * 1024) } }.let { it.sha256() to it.md5() }
+    fun manifestSeq(name: String): Int? = Regex("manifest-(\\d{6})\\.json").matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
     private fun macKey(archiveKey: ByteArray) = MessageDigest.getInstance("SHA-256").digest("solar-master-manifest|".toByteArray() + archiveKey)
     fun mac(body: String, archiveKey: ByteArray): String = Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(macKey(archiveKey), "HmacSHA256")); hex(doFinal(body.toByteArray())) }
 
@@ -75,15 +114,26 @@ object ArchiveFormat {
     }.getOrNull()
 
     /**
-     * The restore plan from verified manifests: the newest snapshot and every delta after it, in order. Fails (null) when the chain is
-     * broken — a missing or substituted manifest between them — so a partial archive is never presented as complete.
+     * The restore plan from verified manifests: the newest snapshot and every delta after it, in order, as one unbroken chain.
+     * [highestNamedSeq] is the highest sequence number among ALL manifest files present, including ones that failed verification,
+     * so a damaged or missing newest manifest makes the plan fail (null) instead of silently restoring an older state as complete.
+     * Two different verified manifests with the same number (two writers) are resolved by the chain where possible: the one the
+     * next manifest points to. Unresolvable ambiguity fails. A damaged manifest before the newest snapshot does not matter.
      */
-    fun restorePlan(manifests: List<Pair<ArchiveManifest, String>>): List<ArchiveFileEntry>? {
-        val sorted = manifests.sortedBy { it.first.seq }
-        val snapIdx = sorted.indexOfLast { (m, _) -> m.files.any { it.kind == "snapshot" } }
-        if (snapIdx < 0) return null
-        for (i in snapIdx + 1 until sorted.size) if (sorted[i].first.previous != sha256(sorted[i - 1].second.toByteArray()) || sorted[i].first.seq != sorted[i - 1].first.seq + 1) return null
-        return sorted.drop(snapIdx).flatMap { (m, _) -> m.files }.let { files -> files.dropWhile { it.kind != "snapshot" } }
+    fun restorePlan(manifests: List<Pair<ArchiveManifest, String>>, highestNamedSeq: Int = manifests.maxOfOrNull { it.first.seq } ?: 0): List<ArchiveFileEntry>? {
+        val bySeq = manifests.groupBy { it.first.seq }.mapValues { (_, v) -> v.distinctBy { it.second } }
+        val snapSeq = bySeq.keys.filter { q -> bySeq.getValue(q).any { (m, _) -> m.files.any { it.kind == "snapshot" } } }.maxOrNull() ?: return null
+        if (highestNamedSeq < snapSeq) return null
+        // Choose backwards from the newest: each manifest must be the one its successor names.
+        val chosen = HashMap<Int, Pair<ArchiveManifest, String>>()
+        val last = bySeq[highestNamedSeq]?.takeIf { it.size == 1 }?.single() ?: return null
+        chosen[highestNamedSeq] = last
+        for (q in highestNamedSeq - 1 downTo snapSeq) {
+            val want = chosen.getValue(q + 1).first.previous ?: return null
+            chosen[q] = bySeq[q]?.firstOrNull { sha256(it.second.toByteArray()) == want } ?: return null
+        }
+        if (chosen.getValue(snapSeq).first.files.none { it.kind == "snapshot" }) return null
+        return (snapSeq..highestNamedSeq).flatMap { chosen.getValue(it).first.files }.dropWhile { it.kind != "snapshot" }
     }
 }
 
@@ -96,16 +146,27 @@ object ArchiveFormat {
 object ResumableUpload {
     data class Progress(val name: String, val session: String?, val offset: Long, val total: Long)
 
-    fun upload(svc: DriveService, folder: String, name: String, data: ByteArray, saved: Progress?, save: (Progress?) -> Unit, sleep: (Long) -> Unit = { Thread.sleep(it) }): DriveFile {
-        val md5 = ArchiveFormat.md5(data)
-        fun present() = svc.list(folder).firstOrNull { it.name == name && it.size == data.size.toLong() && (it.md5 == null || it.md5 == md5) }
+    fun upload(svc: DriveService, folder: String, name: String, data: ByteArray, saved: Progress?, save: (Progress?) -> Unit, sleep: (Long) -> Unit = { Thread.sleep(it) }): DriveFile =
+        upload(svc, folder, name, BytesSource(data), ArchiveFormat.md5(data), ArchiveFormat.sha256(data), saved, save, sleep)
+
+    /**
+     * Completion means the service lists a file with this name, size and MD5. When the service gives no MD5, the file is read back
+     * and its SHA-256 compared ([sha]) — a listed name and size alone never count. A same-named file that does not match (an earlier
+     * broken upload) is ignored, never trusted and never overwritten.
+     */
+    fun upload(svc: DriveService, folder: String, name: String, src: ArchiveSource, md5: String, sha: String, saved: Progress?, save: (Progress?) -> Unit,
+               sleep: (Long) -> Unit = { Thread.sleep(it) }): DriveFile {
+        fun matches(f: DriveFile): Boolean = f.name == name && f.size == src.size && when (f.md5) {
+            null -> HashingOutputStream(null).also { svc.download(f.id, it) }.sha256() == sha
+            else -> f.md5 == md5 }
+        fun present() = svc.list(folder).filter { it.name == name && it.size == src.size }.firstOrNull { matches(it) }
         present()?.let { save(null); return it }
-        var p = saved?.takeIf { it.name == name && it.total == data.size.toLong() } ?: Progress(name, null, 0, data.size.toLong())
+        var p = saved?.takeIf { it.name == name && it.total == src.size } ?: Progress(name, null, 0, src.size)
         var attempts = 0
         var resuming = p.session != null
         while (true) {
             try {
-                if (p.session == null) { p = p.copy(session = svc.startUpload(name, folder, data.size.toLong()), offset = 0); save(p) }
+                if (p.session == null) { p = p.copy(session = svc.startUpload(name, folder, src.size), offset = 0); save(p) }
                 else if (resuming) {
                     resuming = false
                     when (val st = svc.status(p.session!!, p.total)) {
@@ -115,8 +176,8 @@ object ResumableUpload {
                     }
                 }
                 while (true) {
-                    val end = minOf(p.offset + ArchiveFormat.CHUNK, p.total)
-                    when (val st = svc.putChunk(p.session!!, data.copyOfRange(p.offset.toInt(), end.toInt()), p.offset, p.total)) {
+                    val len = minOf(ArchiveFormat.CHUNK.toLong(), p.total - p.offset).toInt()
+                    when (val st = svc.putChunk(p.session!!, src.read(p.offset, len), p.offset, p.total)) {
                         is UploadStatus.Partial -> { p = p.copy(offset = st.nextOffset); save(p) }
                         is UploadStatus.Done -> { save(null); return present() ?: throw DriveTransient("Uploaded file not listed with a matching size and checksum") }
                         UploadStatus.Expired -> { p = p.copy(session = null, offset = 0); save(p); break }

@@ -161,11 +161,42 @@ data class DailySummary(
     val socMax: Double?,
     val sources: String,
     val createdAt: Long,
+    /**
+     * LAI-FINAL-05: how far the figures above can be trusted. VERIFIED: one qualified reading per minute from verified sources of this
+     * installation, at least 90 % of the day; PARTIAL: verified but too few minutes for energy totals; UNVERIFIED_ONLY: only
+     * unconfirmed sources (kept apart in [unverified], never in the trusted columns); LEGACY: written before this distinction.
+     */
+    @ColumnInfo(defaultValue = "LEGACY") val quality: String = "LEGACY",
+    val installation: String? = null,
+    /** The battery bank and inverter epochs the day's readings belong to (battery figures are only meaningful per bank). */
+    val batteryEpoch: String? = null,
+    val inverterEpochs: String? = null,
+    @ColumnInfo(defaultValue = "0") val unverifiedMinutes: Int = 0,
+    /** Minutes where equally direct sources disagreed: left out, never averaged. */
+    @ColumnInfo(defaultValue = "0") val conflictMinutes: Int = 0,
+    /** Rows that arrived for this day after its raw data had already been pruned: counted, archived, never merged into the figures. */
+    @ColumnInfo(defaultValue = "0") val lateRows: Int = 0,
+    /** Aggregates of unverified-only minutes, JSON, for the owner's information; null when none. */
+    val unverified: String? = null,
+    @ColumnInfo(defaultValue = "1") val version: Int = 1,
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0,
+    /** Set once the day's raw readings have been pruned: from then on the summary is final and later arrivals are only counted. */
+    @ColumnInfo(defaultValue = "0") val rawPruned: Boolean = false,
 )
+
+/**
+ * LAI-FINAL-04: change capture for the archive. Triggers on every archived table add (table, rowid) here on INSERT and UPDATE, so an
+ * incremental archive carries exactly what changed since the last verified one — including old readings imported late and rows
+ * corrected in place — whatever their own timestamps say. Trimmed once both the archive and retention have used the entries.
+ */
+@Entity(tableName = "archive_change", indices = [Index(value = ["tbl", "seq"])])
+data class ArchiveChange(@PrimaryKey(autoGenerate = true) val seq: Long = 0, val tbl: String, val rid: Long)
 
 @Dao
 interface RetentionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) fun insertSummary(s: DailySummary): Long
+    /** LAI-FINAL-05: a re-made summary replaces the earlier one (its version says how often). */
+    @Insert(onConflict = OnConflictStrategy.REPLACE) fun putSummary(s: DailySummary): Long
     @Query("SELECT * FROM daily_summary WHERE date = :date") fun summary(date: String): DailySummary?
     @Query("SELECT COUNT(*) FROM daily_summary") fun summaries(): Int
     @Query("SELECT MIN(minute) FROM telemetry") fun firstMinute(): Long?

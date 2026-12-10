@@ -216,6 +216,25 @@ object HistoryMigrations {
         "CREATE INDEX IF NOT EXISTS `index_equipment_profile_kind_retiredAt` ON `equipment_profile` (`kind`, `retiredAt`)",
         "CREATE TABLE IF NOT EXISTS `daily_summary` (`date` TEXT NOT NULL, `minutes` INTEGER NOT NULL, `pvKwh` REAL, `loadKwh` REAL, `chargeAh` REAL, `dischargeAh` REAL, `battMinV` REAL, `battMaxV` REAL, `socMin` REAL, `socMax` REAL, `sources` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`date`))",
     )
+    /** LAI-FINAL-04/05: archive change capture, and the quality, installation and equipment of each permanent daily summary. */
+    val V16_V17 = listOf(
+        "CREATE TABLE IF NOT EXISTS `archive_change` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `tbl` TEXT NOT NULL, `rid` INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS `index_archive_change_tbl_seq` ON `archive_change` (`tbl`, `seq`)",
+        "ALTER TABLE `daily_summary` ADD COLUMN `quality` TEXT NOT NULL DEFAULT 'LEGACY'",
+        "ALTER TABLE `daily_summary` ADD COLUMN `installation` TEXT",
+        "ALTER TABLE `daily_summary` ADD COLUMN `batteryEpoch` TEXT",
+        "ALTER TABLE `daily_summary` ADD COLUMN `inverterEpochs` TEXT",
+        "ALTER TABLE `daily_summary` ADD COLUMN `unverifiedMinutes` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `daily_summary` ADD COLUMN `conflictMinutes` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `daily_summary` ADD COLUMN `lateRows` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `daily_summary` ADD COLUMN `unverified` TEXT",
+        "ALTER TABLE `daily_summary` ADD COLUMN `version` INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE `daily_summary` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE `daily_summary` ADD COLUMN `rawPruned` INTEGER NOT NULL DEFAULT 0",
+    )
+    val MIGRATION_16_17 = object : Migration(16,17) {
+        override fun migrate(db: SupportSQLiteDatabase) { V16_V17.forEach { db.execSQL(it) } }
+    }
     val MIGRATION_15_16 = object : Migration(15,16) {
         override fun migrate(db: SupportSQLiteDatabase) { V15_V16.forEach { db.execSQL(it) } }
     }
@@ -263,7 +282,7 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class, ExperienceEpisode::class, KnowledgeItem::class, AiConsultation::class, EquipmentProfile::class, DailySummary::class], version = 16, exportSchema = true)
+@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class, ExperienceEpisode::class, KnowledgeItem::class, AiConsultation::class, EquipmentProfile::class, DailySummary::class, ArchiveChange::class], version = 17, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
     abstract fun billAuthority(): BillAuthorityDao
@@ -290,7 +309,8 @@ object History {
 
     @Synchronized
     fun init(ctx: Context) {
-        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16).build()
+        if (db == null) db = Room.databaseBuilder(ctx.applicationContext, HistoryDatabase::class.java, "history.db").addMigrations(HistoryMigrations.MIGRATION_1_2, HistoryMigrations.MIGRATION_2_3, HistoryMigrations.MIGRATION_3_4, HistoryMigrations.MIGRATION_4_5, HistoryMigrations.MIGRATION_5_6, HistoryMigrations.MIGRATION_6_7, HistoryMigrations.MIGRATION_7_8, HistoryMigrations.MIGRATION_8_9, HistoryMigrations.MIGRATION_9_10, HistoryMigrations.MIGRATION_10_11, HistoryMigrations.MIGRATION_11_12, HistoryMigrations.MIGRATION_12_13, HistoryMigrations.MIGRATION_13_14, HistoryMigrations.MIGRATION_14_15, HistoryMigrations.MIGRATION_15_16, HistoryMigrations.MIGRATION_16_17)
+            .addCallback(object : RoomDatabase.Callback() { override fun onOpen(db: SupportSQLiteDatabase) { ChangeCapture.install(db) } }).build()
     }
 
     internal fun meterDatabase(): HistoryDatabase? = db

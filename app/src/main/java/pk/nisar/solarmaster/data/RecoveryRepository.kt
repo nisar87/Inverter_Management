@@ -32,7 +32,9 @@ object RecoveryRepository {
     val TABLES = listOf("history_source", "telemetry", "breaker", "meter_journal", "maintenance_event", "load_sample", "pump_training",
         "pump_episode", "demand_event", "decision", "equipment_asset", "equipment_record",
         // LAI-01: permanent experience, knowledge, AI consultations and equipment profiles travel with the installation.
-        "experience_episode", "knowledge_item", "ai_consultation", "equipment_profile")
+        "experience_episode", "knowledge_item", "ai_consultation", "equipment_profile",
+        // LAI-FINAL-05: permanent daily summaries (re-made when late or corrected readings arrive).
+        "daily_summary")
     /** On a linked phone these come from the installation's server, so a package never overrides them there. */
     val SERVER_OWNED = setOf("maintenance_event", "equipment_asset", "equipment_record")
 
@@ -271,7 +273,29 @@ object RecoveryRepository {
      * a profile its learned values): the newer copy by its update time wins and the row is never duplicated. Older copies are kept out.
      */
     private val NATURAL = mapOf("experience_episode" to (listOf("episodeKey") to "updatedAt"), "knowledge_item" to (listOf("knowledgeKey", "revision") to "updatedAt"),
-        "ai_consultation" to (listOf("requestKey") to "answeredAt|createdAt"), "equipment_profile" to (listOf("epochId") to "updatedAt"))
+        "ai_consultation" to (listOf("requestKey") to "answeredAt|createdAt"), "equipment_profile" to (listOf("epochId") to "updatedAt"),
+        "daily_summary" to (listOf("date") to "updatedAt|createdAt"))
+
+    /**
+     * LAI-FINAL-06: states that never go backwards, whatever the timestamps say. A contradicted, rejected or retired knowledge revision
+     * stays so; an observed or verified episode never returns to pending; an answered consultation never returns to pending; a retired
+     * equipment epoch never becomes active again. A stale copy from an old backup, a previous controller or a phone with a wrong clock
+     * therefore cannot resurrect what was later found wrong.
+     */
+    private val TERMINAL = mapOf("knowledge_item" to ("status" to setOf("CONTRADICTED", "REJECTED", "RETIRED")),
+        "experience_episode" to ("outcomeStatus" to setOf("OBSERVED", "VERIFIED", "NOT_COMPARABLE", "EXPIRED")),
+        "ai_consultation" to ("validation" to setOf("ACCEPTED_AS_HYPOTHESIS", "REJECTED", "UNAVAILABLE")))
+    private fun regresses(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, where: String, keyValues: List<Any?>): Boolean {
+        if (t == "equipment_profile") {
+            val ri = cols.indexOf("retiredAt"); if (ri < 0 || values[ri] != null) return false
+            return sql.query("SELECT retiredAt FROM `$t` WHERE $where LIMIT 1", bind(keyValues)).use { c -> c.moveToFirst() && !c.isNull(0) }
+        }
+        val (col, terminal) = TERMINAL[t] ?: return false
+        val i = cols.indexOf(col); if (i < 0) return false
+        val incoming = values[i] as? String
+        if (incoming in terminal) return false
+        return sql.query("SELECT `$col` FROM `$t` WHERE $where LIMIT 1", bind(keyValues)).use { c -> c.moveToFirst() && c.getString(0) in terminal }
+    }
 
     /** Inserts, or replaces the existing row with the same natural key when this copy is newer. Returns true when anything changed. */
     /** A row's time: the first non-null of the listed columns ("answeredAt|createdAt": a consultation changes when it is answered). */
@@ -283,6 +307,7 @@ object RecoveryRepository {
         val existing = sql.query("SELECT ${timeSql(updated)} FROM `$t` WHERE $where LIMIT 1", bind(ki.map { values[it] })).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
         val incoming = ui.firstNotNullOfOrNull { (values[it] as? Number)?.toLong() } ?: return false
         if (existing != null && existing >= incoming) return false
+        if (existing != null && regresses(sql, t, cols, values, where, ki.map { values[it] })) return false
         val data = cols.indices.filter { cols[it] != "id" }
         if (existing == null) {
             val st = stmts.getOrPut("n|$t|$cols") { sql.compileStatement("INSERT INTO `$t` (${data.joinToString { "`${cols[it]}`" }}) VALUES (${data.joinToString { "?" }})") }
