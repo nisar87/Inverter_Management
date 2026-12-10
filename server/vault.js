@@ -1,6 +1,6 @@
 'use strict';
 // M06 / audit item 3: the encrypted credential recovery vault. The SERVER is its only author: it holds every server credential
-// (including the OpenAI key), so the vault restores the complete server configuration. Phones never open it.
+// (including the OpenAI and Claude keys), so the vault restores the complete server configuration. Phones never open it.
 //
 // Format (v2):
 //   { "v":2, "kind":"solar-master-vault", "installation":"inst-…|origin-…", "seq":N, "created":ms, "kdf":"PBKDF2-SHA256", "iter":N,
@@ -31,7 +31,8 @@ const AAD_KEY = Buffer.from('solar-master-vault|key|v2');
 const aadData = (installation, seq) => Buffer.from(`solar-master-vault|data|v2|${installation}|${seq}`);
 // What a vault may carry (all of it server configuration). Anything else in a vault is ignored on restore.
 const SERVER_FIELDS = ['SOLAR_API_KEY', 'TUYA_DEVICE_ID', 'TUYA_LOCAL_KEY', 'PASSCODE_HASH', 'OPENAI_API_KEY', 'AI_ENABLED', 'AI_MODEL',
-  'AI_INPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK', 'AI_CAP_MICRO_USD', 'TLS_MODE', 'HOST_NAMES', 'PUBLIC_URL'];
+  'AI_INPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK', 'AI_CAP_MICRO_USD', 'ANTHROPIC_API_KEY', 'CLAUDE_MODEL',
+  'CLAUDE_INPUT_USD_PER_MTOK', 'CLAUDE_OUTPUT_USD_PER_MTOK', 'TLS_MODE', 'HOST_NAMES', 'PUBLIC_URL'];
 const NEVER = ['authority', 'deviceToken', 'device_token', 'pendingCommands', 'commands', 'commissioning', 'controller', 'AUTHORITY_FILE'];
 const INSTALLATION = /^(inst-[a-f0-9]{32}|origin-[a-f0-9]{16})$/;
 // Audit item 2: ONE location for the vault state, used by the CLI, the server and the systemd unit alike.

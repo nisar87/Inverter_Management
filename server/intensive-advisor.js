@@ -37,7 +37,7 @@ class IntensiveAdvisor {
   /** equipmentEpoch is a trusted opaque server-side identity used only in the local deduplication hash.
    * No installation or equipment identifiers are sent to Claude. The controller generation is NOT in the hash:
    * transfer alone must not create a new paid question. */
-  async consult(req, { current, equipmentEpoch, signal } = {}) {
+  async consult(req, { current, equipmentEpoch, signal, eventQualified: reqEventQualified = false } = {}) {
     if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
     if (typeof equipmentEpoch !== 'string' || !equipmentEpoch || equipmentEpoch.length > 160) return deny('unknown_equipment');
     const clean = sanitizeConsultation(req);
@@ -52,13 +52,17 @@ class IntensiveAdvisor {
       ' Significant anomalies take precedence regardless of phase. Distinguish measured observations from hypotheses and unresolved uncertainty. ' +
       'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts.';
     const user = JSON.stringify(clean);
-    const kind = ESSENTIAL_TRIGGERS.has(clean.trigger) ? 'event' : 'routine';
+    // Essential describes priority, not proof of a newly observed event. A caller may supply a trusted
+    // event qualification in a later production integration; absent that, use the regular opportunity cadence.
+    const kind = ESSENTIAL_TRIGGERS.has(clean.trigger) && reqEventQualified === true ? 'event' : 'routine';
     let reserve, r;
     try {
       reserve = this.pricing.reserve(this.maxOutputTokens);
       // Synchronous authority check and durable reservation before any network operation.
       if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
       r = this.campaign.reserve(key, reserve, { kind });
+      if (!r.ok && r.reason === 'over_cap' && this.campaign.completeIfUnfundable(reserve))
+        return deny('insufficient_safe_reserve');
     } catch (_) { return deny('ledger_error'); }
     if (!r.ok) {
       if (r.reason === 'cached' && r.report && !r.report.validationHold && isCurrent(current) && !signal?.aborted)

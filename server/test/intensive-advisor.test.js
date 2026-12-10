@@ -102,3 +102,10 @@ test('credit rejection stops rather than falling back or spending other credits'
   assert.equal(f.campaign.status().reservedMicroUsd,pricing.reserve(1800));
   f.advance(SLOT);f.observe();assert.equal((await f.consult()).status,'complete');assert.equal(f.calls,1);
 });
+
+test('an essential trigger is not automatically a newly qualified event',async t=>{
+  const f=fixture(t); f.observe(); assert.equal((await f.consult()).status,'ok');
+  f.advance(60000); f.observe();
+  assert.equal((await f.consult({...request,evidence:{...request.evidence,nightHighKwh:4}})).status,'routine_cooldown');
+  assert.equal(f.calls,1);
+});

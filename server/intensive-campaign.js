@@ -7,7 +7,7 @@ const { randomUUID } = require('crypto');
 const DAY = 86400000, SLOT = 30 * 60000, FRESH = 120000, DURATION = 25 * DAY;
 const PHASES = ['household_discovery', 'battery_and_charging', 'energy_and_finance', 'advanced_decisions', 'knowledge_consolidation'];
 const KINDS = new Set(['routine', 'event', 'daily']);
-const REASONS = new Set(['duration_complete', 'credit_expired', 'allowance_exhausted', 'owner_stopped', 'provider_credit_unavailable', 'usage_exceeded_reservation', 'usage_unreconciled']);
+const REASONS = new Set(['duration_complete', 'credit_expired', 'allowance_exhausted', 'owner_stopped', 'provider_credit_unavailable', 'usage_exceeded_reservation', 'usage_unreconciled', 'insufficient_safe_reserve']);
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 const timestamp = n => integer(n) && n <= 8640000000000000 - DURATION;
 const installationId = s => typeof s === 'string' && s.length > 0 && s.length <= 160 && /^[a-zA-Z0-9._:-]+$/.test(s);
@@ -24,6 +24,7 @@ class IntensiveCampaign extends AiBudget {
     // Base constructor replays via the overrides; their state is initialized by authorization, not overwritten here.
     super({ file, now });
     this.installation = installation;
+    this.liveQualifiedAt = null; // journal replay is evidence history, never proof of current live observation
     if (this.authorization && this.authorization.installation !== installation) this.corrupt = 'installation mismatch';
     // In-memory open reservations become unknown in AiBudget._load. Make that transition durable before accepting any
     // more work, including after repeated restarts. Never forgive a charge just because the process disappeared.
@@ -161,12 +162,13 @@ class IntensiveCampaign extends AiBudget {
     if (this.stopReason || real !== true || qualified !== true || authoritative !== true || !timestamp(atMs) ||
         atMs > n || n - atMs > FRESH) return false;
     if (this.startedAt === undefined) {
-      this._append({ t: 'start', at: n, observedAt: atMs }); return true;
+      this._append({ t: 'start', at: n, observedAt: atMs }); this.liveQualifiedAt = atMs; return true;
     }
     if (atMs < this.startedAt) return false;
     const slot = Math.floor((atMs - this.startedAt) / SLOT);
     if (!this.slots.has(slot)) this._append({ t: 'observe', at: n, observedAt: atMs, slot });
     else this.lastQualifiedAt = Math.max(this.lastQualifiedAt ?? 0, atMs);
+    this.liveQualifiedAt = Math.max(this.liveQualifiedAt ?? 0, atMs);
     return true;
   }
 
@@ -205,7 +207,7 @@ class IntensiveCampaign extends AiBudget {
     if (this.stopReason || this.suspended) return no('campaign_stopped');
     if (this.startedAt === undefined) return no('awaiting_observation');
     const n = this.now();
-    if (n - this.lastQualifiedAt > FRESH) return no('stale_observation');
+    if (this.liveQualifiedAt === null || n < this.liveQualifiedAt || n - this.liveQualifiedAt > FRESH) return no('stale_observation');
     if (this._open()) return no('in_flight');
     if (n - (this.lastAttemptAt ?? -Infinity) < 60000) return no('rate_limited');
     if (kind === 'routine' && n - (this.lastRoutineAt ?? -Infinity) < SLOT) return no('routine_cooldown');
@@ -216,6 +218,16 @@ class IntensiveCampaign extends AiBudget {
     const id = 'r' + (this.seq + 1);
     this._append({ t: 'reserve', n: this.seq + 1, id, key, month: monthOf(n), microUsd, at: n, kind });
     return { ok: true, id };
+  }
+
+  /** The production advisor has a fixed reviewed reservation bound. No smaller unreviewed request may be tried.
+   * An in-flight request may free its unused reservation; do not terminate while it is open. */
+  completeIfUnfundable(minimumMicroUsd) {
+    if (!this._healthy() || !integer(minimumMicroUsd) || minimumMicroUsd <= 0) return false;
+    this.refresh();
+    if (!this.authorization || this.startedAt === undefined || this.stopReason || this._open() || this.remaining() >= minimumMicroUsd) return false;
+    this.stop('insufficient_safe_reserve');
+    return true;
   }
 
   /** Call only with reconciled provider pricing and actual raw counters. Missing counters conservatively stop the campaign
@@ -237,7 +249,7 @@ class IntensiveCampaign extends AiBudget {
   status() {
     this.refresh();
     const n = this.now(), a = this.authorization;
-    const elapsed = this.startedAt === undefined ? 0 : Math.max(0, Math.min(DURATION, (this.stopReasonAt ?? n) - this.startedAt));
+    const elapsed = this.startedAt === undefined ? 0 : Math.max(0, Math.min(DURATION, Math.min(this.deadline(), this.stopReasonAt ?? n) - this.startedAt));
     const day = this.startedAt === undefined ? 0 : Math.min(25, Math.floor(elapsed / DAY) + 1);
     const entries = [...this.entries.values()];
     const observedSlots = this.slots?.size ?? 0;
@@ -255,7 +267,8 @@ class IntensiveCampaign extends AiBudget {
       consumedMicroUsd: entries.filter(v => v.status === 'settled').reduce((s, v) => s + v.actual, 0),
       reservedMicroUsd: entries.filter(v => ['open', 'unknown'].includes(v.status)).reduce((s, v) => s + v.reserved, 0),
       remainingMicroUsd: this.remaining(), attempts: entries.length, settled: entries.filter(v => v.status === 'settled').length,
-      responses: this.reports.size, uncertain: entries.filter(v => v.status === 'unknown' || (v.status === 'settled' && (v.usage === null || v.anomaly))).length
+      responses: this.reports.size, usableResponses: [...this.reports.values()].filter(v => !v.validationHold).length,
+      heldResponses: [...this.reports.values()].filter(v => !!v.validationHold).length, uncertain: entries.filter(v => v.status === 'unknown' || (v.status === 'settled' && (v.usage === null || v.anomaly))).length
     };
   }
 }

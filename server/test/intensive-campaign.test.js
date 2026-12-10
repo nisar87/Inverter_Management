@@ -206,3 +206,27 @@ test('deleted ledger cannot automatically restart the campaign', t => {
   assert.throws(()=>f.authorize({firstCampaignConfirmed:false}));
   assert.ok(id);
 });
+
+test('restart requires a newly qualified observation even within the original freshness window', t => {
+  const f=fixture(t); f.authorize(); f.observe();
+  f.advance(1000); f.restart();
+  assert.equal(f.c.reserve('fresh-after-restart',100).reason,'stale_observation');
+  f.observe(); assert.equal(f.c.reserve('fresh-after-restart',100).ok,true);
+});
+
+test('a fixed minimum safe reservation can end a campaign with unusable remaining funds, but not while settling', t => {
+  const f=fixture(t,{allowanceMicroUsd:1000,marginMicroUsd:100}); f.authorize(); f.observe();
+  const a=f.c.reserve('first',800); assert.equal(a.ok,true);
+  assert.equal(f.c.completeIfUnfundable(500),false);
+  f.settle(a.id,600);
+  assert.equal(f.c.completeIfUnfundable(300),false);
+  assert.equal(f.c.completeIfUnfundable(301),true);
+  const s=f.c.status(); assert.equal(s.completionReason,'insufficient_safe_reserve'); assert.equal(s.remainingMicroUsd,300);
+  f.restart(); assert.equal(f.c.status().state,'complete');
+});
+
+test('late observation after offline credit expiry never inflates elapsed days', t => {
+  const f=fixture(t,{creditExpiresAt:base+3*DAY}); f.authorize(); f.observe();
+  f.advance(12*DAY); f.restart();
+  const s=f.c.status(); assert.equal(s.completionReason,'credit_expired'); assert.equal(s.daysCompleted,3);
+});

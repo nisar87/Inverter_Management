@@ -38,3 +38,7 @@ The new ledger is not a new knowledge database: it specializes the existing AiBu
 - `intensive-advisor.js`: phase-specific instructions, sanitized existing consult-2 evidence and strict response parser, stable evidence fingerprint including opaque equipment epoch locally (never sent), one reserved dispatch, stale-authority quarantine, credit rejection stop. No direct equipment commands. These are candidate principles only. Offline fixtures cover dedup, authority change, accounting, invalid responses and concurrent work.
 - Account credit expiration is tied to the subscription billing cycle, not calendar month. External apps are eligible in principle; actual amount, plan, expiration, model access and purchased-credit/auto-reload isolation still require explicit owner verification. No account or live API accessed.
 - IL-01/03/04/05/06/08 are partially implemented; IL-10 remains subject to full production validation. Production server routes, vault/configuration, Android scheduling and durable knowledge/replay integration remain outstanding. No live dispatch can reach this new advisor yet.
+
+## Independent re-audit
+
+See [INTENSIVE_LEARNING_AUDIT.md](INTENSIVE_LEARNING_AUDIT.md) for all IL-01 through IL-12 acceptance gates, concrete production gaps, evidence and next implementation sequence. This revision adds server-only config/vault support, fresh post-restart observation checks, bounded elapsed progress, end-on-unfundable-reserve, and conservative event qualification. No live provider routing enabled; full verification pending.
