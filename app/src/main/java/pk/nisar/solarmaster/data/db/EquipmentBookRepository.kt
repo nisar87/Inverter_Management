@@ -61,6 +61,47 @@ object EquipmentBookRepository {
     }
 
     fun read():EquipmentBookSnapshot=transaction{EquipmentBookSnapshot(it.assets(),it.records())}
+
+    /** GAP-18: on a linked installation the master alone edits the book; every other phone receives it. */
+    private fun requireWriter() = require(!pk.nisar.solarmaster.data.DeviceLinkRepository.member || pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) {
+        "The master phone keeps the equipment book for this installation. Make the change there."
+    }
+
+    /** The whole book as shared payloads: assets oldest first, then records. */
+    fun portable():List<Pair<String,org.json.JSONObject>> {
+        val b=read()
+        fun n(v:Any?)=v ?: org.json.JSONObject.NULL
+        val assets=b.assets.sortedBy{it.createdAt}.map{a->"equipment.asset" to org.json.JSONObject().put("assetId",a.assetId).put("kind",a.kind)
+            .put("revision",a.revision).put("label",a.details.label).put("purchasedOn",n(a.details.purchasedOn)).put("installedOn",n(a.details.installedOn))
+            .put("warrantyUntil",n(a.details.warrantyUntil)).put("purchaseCost",n(a.details.purchaseCost)).put("createdAt",a.createdAt)
+            .put("retiredOn",n(a.retiredOn)).put("replacedById",n(a.replacedById))}
+        val records=b.records.sortedBy{it.recordedAt}.map{r->"equipment.record" to org.json.JSONObject().put("id",r.id).put("assetId",r.assetId)
+            .put("type",r.type).put("date",r.date).put("note",r.note).put("cost",n(r.cost)).put("relatedIssueId",n(r.relatedIssueId)).put("recordedAt",r.recordedAt)}
+        return assets+records
+    }
+
+    /** Applies one shared entry: a newer asset revision replaces an older one; a record is added once. Never on the master. */
+    fun applyRemote(type:String,p:org.json.JSONObject) {
+        if(pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide())return
+        fun s(k:String)=if(p.isNull(k))null else p.getString(k)
+        transaction{dao->
+            if(type=="equipment.asset"){
+                val retired=s("retiredOn")
+                val row=EquipmentAssetRow(p.getString("assetId"),p.getString("kind"),if(retired==null)p.getString("kind") else null,
+                    EquipmentDetails(p.getString("label"),s("purchasedOn"),s("installedOn"),s("warrantyUntil"),if(p.isNull("purchaseCost"))null else p.getLong("purchaseCost")),
+                    p.getLong("createdAt"),p.getLong("revision"),retired,s("replacedById"))
+                val old=dao.asset(row.assetId)
+                if(old!=null && old.revision>=row.revision)return@transaction
+                // The master's book says this asset is the active one: an older local active asset of that kind steps aside.
+                if(row.activeKind!=null) dao.active(row.activeKind)?.takeIf{it.assetId!=row.assetId}?.let{dao.updateAsset(it.copy(activeKind=null))}
+                if(old==null)dao.insertAsset(row) else dao.updateAsset(row)
+            } else if(type=="equipment.record" && dao.recordsFor(p.getString("assetId")).none{it.id==p.getString("id")} && dao.asset(p.getString("assetId"))!=null){
+                dao.insertRecord(EquipmentRecordRow(p.getString("id"),p.getString("assetId"),p.getString("type"),p.getString("date"),p.getString("note"),
+                    if(p.isNull("cost"))null else p.getLong("cost"),s("relatedIssueId"),p.getLong("recordedAt")))
+            }
+        }
+        pk.nisar.solarmaster.data.Store.bump()
+    }
     private fun newAsset(kind:EquipmentKind,details:EquipmentDetails,now:Long)=EquipmentAssetRow(
         UUID.randomUUID().toString(),kind.name,kind.name,details,now,1,null,null)
     private fun current(dao:EquipmentBookDao,id:String,expected:Long):EquipmentAssetRow {
@@ -69,6 +110,7 @@ object EquipmentBookRepository {
         return row
     }
     fun register(kind:EquipmentKind,details:EquipmentDetails,now:Long=System.currentTimeMillis()) {
+        requireWriter()
         details.validate(MeterAccounting.date(now))
         transaction{dao->
             require(dao.active(kind.name)==null){"An active equipment record already exists."}
@@ -76,6 +118,7 @@ object EquipmentBookRepository {
         }
     }
     fun amend(id:String,expected:Long,details:EquipmentDetails,now:Long=System.currentTimeMillis()) {
+        requireWriter()
         val today=MeterAccounting.date(now);details.validate(today)
         transaction{dao->
             val old=current(dao,id,expected)
@@ -86,6 +129,7 @@ object EquipmentBookRepository {
     }
     fun record(assetId:String,expected:Long,kind:EquipmentRecordKind,date:LocalDate,note:String,cost:Long?,
                relatedIssueId:String?=null,now:Long=System.currentTimeMillis()) {
+        requireWriter()
         transaction{dao->
             val asset=current(dao,assetId,expected)
             val r=EquipmentRecord(UUID.randomUUID().toString(),assetId,kind,date.toString(),note.trim(),cost,relatedIssueId)
@@ -95,6 +139,7 @@ object EquipmentBookRepository {
         }
     }
     fun replace(id:String,expected:Long,newDetails:EquipmentDetails,now:Long=System.currentTimeMillis()) {
+        requireWriter()
         val today=MeterAccounting.date(now)
         newDetails.validate(today)
         var replacedKind:String?=null

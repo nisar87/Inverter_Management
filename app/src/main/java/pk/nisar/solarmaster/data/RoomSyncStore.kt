@@ -21,6 +21,18 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
             since[kind]?.let { Store.quiet(ns + "equip_${kind}_at", it) }
         }
     }
+    // GAP-18: the equipment book travels with the shared data; this phone remembers what it has sent per installation scope.
+    private fun sentBook(): Set<String> = Store.s(ns + "equipbook_sent", "").split(",").filter { it.isNotEmpty() }.toSet()
+    override fun equipmentBook(): List<Triple<String, org.json.JSONObject, String>> {
+        val sent = sentBook()
+        return pk.nisar.solarmaster.data.db.EquipmentBookRepository.portable().map { (t, p) ->
+            Triple(t, p, java.security.MessageDigest.getInstance("SHA-256").digest((t + p.toString()).toByteArray()).joinToString("") { "%02x".format(it) })
+        }.filter { it.third !in sent }
+    }
+    override fun markEquipmentSent(hash: String) { Store.quiet(ns + "equipbook_sent", (sentBook() + hash).toList().takeLast(400).joinToString(",")) }
+    override fun applyEquipmentBook(type: String, payload: org.json.JSONObject) {
+        runCatching { pk.nisar.solarmaster.data.db.EquipmentBookRepository.applyRemote(type, payload) }
+    }
     override fun applyBudget(type: String, payload: org.json.JSONObject) {
         runCatching {
             if (type == "budget.exception.close") BudgetExceptionRepository.recordClose(payload.getString("exceptionId"))

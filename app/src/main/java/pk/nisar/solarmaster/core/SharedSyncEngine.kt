@@ -50,6 +50,10 @@ interface SyncStore {
     fun applyDay(d: PortableDay): Applied = Applied.EXISTS
     /** The server's current installation-wide equipment identity per kind, as of the page just read. */
     fun applyEquipment(current: Map<String, String>, since: Map<String, Long> = emptyMap()) {}
+    /** GAP-18: equipment-book entries this master has not sent yet: (type, payload, content hash). */
+    fun equipmentBook(): List<Triple<String, JSONObject, String>> = emptyList()
+    fun markEquipmentSent(hash: String) {}
+    fun applyEquipmentBook(type: String, payload: JSONObject) {}
     /** GAP-07: the owner's budget exception opened or closed. */
     fun applyBudget(type: String, payload: JSONObject) {}
     /** GAP-04: an alert the master raised or cleared. */
@@ -163,6 +167,17 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                 Sent.STOP -> return stopped("The server did not take the daily totals.")
             }
         }
+        // GAP-18: the equipment book, assets before their records; the server drops what it already holds.
+        if (isMaster()) for ((type, p, hash) in store.equipmentBook()) {
+            if (!more()) return partial()
+            var why = ""
+            when (send(type, p, "eb-" + hash.take(40)) { why = it }) {
+                Sent.OK -> { store.markEquipmentSent(hash); pushed++ }
+                Sent.REFUSED -> { store.markEquipmentSent(hash); conflicts += "equipment ${p.optString("assetId", p.optString("id"))}: $why"; skipped++ }
+                Sent.LATER -> later++
+                Sent.STOP -> return stopped("The server did not take the equipment book.")
+            }
+        }
         // Preferences: a value changed on this phone since it last saw the server's value is sent; the server keeps the latest write.
         val seen = store.lastSeenPrefs(); val sent = LinkedHashMap<String, String>()
         for ((k, v) in store.prefs()) if (k in SHARED_PREFS && seen[k] != v && v.length <= 200) {
@@ -191,6 +206,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                         "maint.row" -> store.applyMaint(parseMaint(e.payload))
                         "day.row" -> { val q = e.payload; store.applyDay(PortableDay(q.getString("date"), q.getDouble("pv"), q.getDouble("pvBatt"), q.getDouble("gridBatt"), q.getDouble("battLoad"), q.getDouble("gridLoad"), q.getDouble("outLoad"), q.getDouble("peakPv"), q.getDouble("peakLoad"), q.optString("equipment", "").ifEmpty { null })) }
                         "alert.event" -> { store.applyAlert(e.payload); Applied.EXISTS }
+                        "equipment.asset", "equipment.record" -> { store.applyEquipmentBook(e.type, e.payload); Applied.EXISTS }
                         "budget.exception", "budget.exception.close" -> { store.applyBudget(e.type, e.payload); Applied.EXISTS }
                         "history.confirm" -> { val q = e.payload
                             DayBinding.Range.parse(q.optString("from") + ".." + q.optString("to"))?.let { store.applyConfirmation(q.optString("kind"), q.optString("equipment"), it) }

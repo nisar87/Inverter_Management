@@ -126,3 +126,19 @@ test('GAP-07: a budget exception is an audited owner fact: one meter, at most 20
   assert.deepStrictEqual(ev.map((x) => [x.type, x.by]), [['budget.exception', B], ['budget.exception.close', A]], 'the audit trail names who did what');
   close(s);
 });
+
+test('GAP-18: the equipment book is written by the controller, replicated, and an asset revision never goes back', () => {
+  const s = installation();
+  const id = '11111111-2222-4333-8444-555555555555';
+  const asset = (revision, label = 'Inverex Yukon') => ({ assetId: id, kind: 'INVERTER', revision, label, purchasedOn: '2025-01-10', installedOn: null,
+    warrantyUntil: null, purchaseCost: null, createdAt: T, retiredOn: null, replacedById: null });
+  const w2 = (who, type, payload) => s.shared.write({ deviceId: who, generation: s.authority.generation, opId: op(), type, payload });
+  assert.strictEqual(w2(B, 'equipment.asset', asset(1)).reason, 'not_controller');
+  assert.ok(w2(A, 'equipment.asset', asset(1)).ok);
+  assert.ok(w2(A, 'equipment.asset', asset(2, 'Inverex Yukon 3.2')).ok);
+  assert.strictEqual(w2(A, 'equipment.asset', asset(1)).reason, 'stale_revision');
+  const rec = { id: '99999999-2222-4333-8444-555555555555', assetId: id, type: 'SERVICE', date: '2026-12-01', note: '', cost: null, relatedIssueId: null, recordedAt: T };
+  assert.ok(w2(A, 'equipment.record', rec).ok); assert.ok(w2(A, 'equipment.record', { ...rec }).duplicate);
+  assert.strictEqual(w2(A, 'equipment.record', { ...rec, note: 'changed' }).reason, 'fact_conflict');
+  close(s);
+});

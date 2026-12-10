@@ -11,6 +11,8 @@ const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
 const {ledgerStamp}=require('./finance-projection');
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const KEY = /^[A-Za-z][A-Za-z0-9_.]{0,39}$/;
 const MAX_EVENTS = 200_000;                     // retained events; compaction keeps the log far below this
 const COMPACT_AT = 100_000;
@@ -100,6 +102,18 @@ const TYPES = {
   'equipment.epoch': { col: 'equipment', who: () => 'controller', natural: (p) => `${p.kind}|${p.epochId}`,
     check: (p) => only(p, ['kind', 'epochId', 'reason', 'atMs']) && ['inverter', 'breaker'].includes(p.kind) && /^[a-f0-9]{32}$/.test(p.epochId) &&
       ['initial', 'replacement'].includes(p.reason) && ms(p.atMs) },
+
+  // The equipment book (GAP-18): written by the controller only, replicated to every phone. An asset is upserted by id and its
+  // revision never goes back; a service record is one fact.
+  'equipment.asset': { col: 'equipBook', who: () => 'controller', upsert: (p) => p.assetId,
+    check: (p) => only(p, ['assetId', 'kind', 'revision', 'label', 'purchasedOn', 'installedOn', 'warrantyUntil', 'purchaseCost', 'createdAt', 'retiredOn', 'replacedById']) &&
+      UUID.test(p.assetId) && /^[A-Z_]{2,24}$/.test(p.kind) && Number.isSafeInteger(p.revision) && p.revision >= 1 && str(p.label, 80) &&
+      ['purchasedOn', 'installedOn', 'warrantyUntil', 'retiredOn'].every((k) => p[k] === null || DATE.test(p[k])) &&
+      (p.purchaseCost === null || nat(p.purchaseCost, 10_000_000_000)) && ms(p.createdAt) && (p.replacedById === null || UUID.test(p.replacedById)) },
+  'equipment.record': { col: 'equipBook', who: () => 'controller', natural: (p) => p.id,
+    check: (p) => only(p, ['id', 'assetId', 'type', 'date', 'note', 'cost', 'relatedIssueId', 'recordedAt']) && UUID.test(p.id) && UUID.test(p.assetId) &&
+      /^[A-Z_]{2,32}$/.test(p.type) && DATE.test(p.date) && typeof p.note === 'string' && p.note.length <= 300 &&
+      (p.cost === null || nat(p.cost, 10_000_000_000)) && (p.relatedIssueId === null || (typeof p.relatedIssueId === 'string' && p.relatedIssueId.length <= 64)) && ms(p.recordedAt) },
 
   // The owner's explicit, audited budget exception (GAP-07, AUD-10): one meter, a short time, a ceiling no higher than 200 kWh.
   // Any of the owner's phones may open or close it; it changes only the budget check of the owner's own manual ON.
@@ -364,6 +378,11 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
+    if (type === 'equipment.asset' && u && this.upserts.has(u)) {
+      // An older revision of an asset never replaces a newer one (a delayed retry after an edit).
+      const prev = JSON.parse(this.upserts.get(u).c);
+      if (prev.revision > payload.revision) return { ok: false, reason: 'stale_revision' };
+    }
     if (type === 'history.confirm') {
       const cur = this.equipment.get(payload.kind);
       if (!cur || cur.epochId !== payload.equipment) return { ok: false, reason: 'equipment_changed' };
