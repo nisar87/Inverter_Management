@@ -62,26 +62,28 @@ or release was used or activated.
 | M07 | `scripts/secret_scan.py` in CI over tree, history, APK and maintenance diffs; `SECURITY_AUDIT.md` | CI `SECRET_SCAN_SUMMARY` |
 | M08 | All of the above; `MAINTENANCE_SETUP.md` | CI table below |
 
-## CI evidence — run 48630190166, code commit `9926f06` (build, android-device and sign all green)
+## CI evidence — run 48655320149, commit `3925375` (build, android-device, sign and release-verify green; publish correctly skipped off `main`)
 
 | Check | Result |
 |---|---|
 | Credential scan | tree 0, complete history 0 (allowlist by fingerprint: synthetic fixtures, retired key), unsigned APK 0 |
-| Maintenance tools (Python) | 24/24 (intake 4, ledger 6, Git concurrency 1, reconcile 2, gate 4, rollback schema 2, release decision 3, workflow policy 2) |
-| Diagnostic format cross-check | batch signed and sealed by the Kotlin code verified and opened by the Python intake; a forged signature refused |
-| JVM | 828/828 (117 suites) |
-| Server (Node) | 201/201 |
-| Emulator | 125/125 + Room/Node 10/10; app crashes 0 |
-| Update and rollback over a used installation | base `487735a`; update: started, 0 crashes, no rows, schema versions or settings lost (23 + 3 tables, 16 settings); rollback: the same (18 settings) — `UPGRADE_CHECK … result=PASSED` twice |
-| Room schema history | 1..17 ok (no schema change) |
+| Maintenance tools (Python) | 26/26 |
+| Diagnostic format cross-check | Kotlin-signed batch verified and opened by the Python intake; forged signature refused |
+| JVM | 830/830 (118 suites; new `TlsAnchorPolicyTest`) |
+| Server (Node) | 202/202 (new `deployment.test.js`: the documented deployment with the real server process, host loss and recovery) |
+| Emulator (debug builds) | 125/125 + Room/Node 10/10; app crashes 0 |
+| First-release data path (debug builds, test key) | base **v1.0.37** (history.db version 1, built from its own tag): used installation → this build: started, 0 crashes, schema 1 → current, no rows or settings lost — `UPGRADE_CHECK update result=PASSED`; rollback to v1.0.37 `NOT-APPLICABLE` (a database downgrade; `rollback_check` refuses it) |
+| **Signed release APK** (`release-verify`) | `SolarMaster-1.0.317.apk` installed fresh and as an update over the published **v1.0.37** (its checksum matches its release notes): same package, version 37 → 317, the **same certificate** `109b8931…1261`; both started, 0 crashes — `RELEASE_VERIFY result=PASSED` |
+| Release needed | yes: `build-inputs 526b61b6…6cab` differs from v1.0.37 (which has none) |
+| Room schema history | 1..17 ok |
 | Lint | Information 1, Warning 28, all in the triaged baseline |
-| Unsigned tested release | versionCode 313, SHA-256 `c4d31b3e7858b9d30f4aeb2ac83c033b82e4c5ee7a5acc7535fd68f9ce0148f2` |
-| Signed APK (sign job, the same file) | `SolarMaster-1.0.313.apk`, SHA-256 `aa969a77687f4bb6fba64b8f37f6e7c641dcd4918534a5e86cc01646032d3760`, 54,104,944 bytes; v2, signer `CN=Solar Master, O=Nisar Ahmad, C=PK`, certificate SHA-256 `109b8931…1261`, SHA-1 `faac6aaf…17f3`; artifact `SolarMaster-apk` id 16448624776 (until 2027-03-10) |
-| `main` protection | `MAIN_PROTECTED false` — owner step `scripts/protect-github.sh` |
-| Intake pin for review | `INTAKE_TOOLS_TREE 347692c54c6fbc976035d89660498c9746721fa2` at commit `9926f06` |
+| Unsigned tested release | SHA-256 `84f22486887aff035579b68f83e406cf14a04d417403d9506fee8ca3befa758d` |
+| Signed APK | `SolarMaster-1.0.317.apk`, versionCode 317, SHA-256 `ac718b8f8387c4af3ae29e7e76bb1fc8205534e8e65b31af7642dc730e9b65b9`, 54,104,944 bytes, v2, `CN=Solar Master, O=Nisar Ahmad, C=PK`; artifact `SolarMaster-apk` id 16462543816 (until 2027-03-10) |
+| Protection (reported, not changed) | `MAIN_PROTECTED false`; `RELEASE_ENVIRONMENT branch_policy={} reviewers=0` — owner step `scripts/protect-github.sh` |
+| Intake pin for review | `INTAKE_TOOLS_TREE 8795f71cf7289eeeebb7a59755da169b766e5917` at commit `3925375` |
 
-This build carries no diagnostics key (`DIAG_PUBLIC_KEY` not set), so it keeps diagnostics on the phone until the owner completes
-`MAINTENANCE_SETUP.md` §5 and a new build is made.
+Emulator tests and the data checks use DEBUG builds (they need `run-as` to place and inspect data). The release itself is checked
+by `release-verify`: the signed file, on a device, fresh and as an update over the last published release.
 
 ## Remaining limitations
 - Settings this session could not change (its GitHub access may not write repository settings): branch protection, the `release`
@@ -89,5 +91,8 @@ This build carries no diagnostics key (`DIAG_PUBLIC_KEY` not set), so it keeps d
   secrets remain readable by any workflow on any branch.
 - Drive, the service account, the private repository, the diagnostics key and the scheduled task are not set up (owner steps).
 - The update/rollback check uses generated data in every table and the app's own settings, not a real household's history.
-- Rollback is supported to releases built by this pipeline; older tags cannot be built without the old signing step and fail safely.
+- Rollback is supported to releases built by this pipeline with the same database versions; v1.0.37 (schema 1) cannot be a rollback
+  target for v2.0 (a downgrade), and older tags fail safely in CI.
+- `main` and this branch had unrelated histories; commit `559edb7` records `main` as an ancestor without changing any file. The
+  owner's pull request to `main` and its squash-merge are owner actions.
 - Server fixes are merged like app fixes but deployed by the owner; no automatic server deployment exists.
