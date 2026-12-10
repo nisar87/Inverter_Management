@@ -58,6 +58,10 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-22 | Physical facts unverified (breaker duty, fault bits, restore, pump restart, battery limits) | 16 | OWNER/PHYSICAL GATE | |
 | AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | IMPLEMENTED | AI fallback: `LocalReport` summarises each completed period on the phone from the same sanitized evidence (trusted days only), shown whenever AI is off, paused, unreachable or there is no server; no network, no cost (`LocalReportTest`). History fallback: owner file import of the vendor's own exports (`TelemetryImport`, idempotent per CP1-05); no cloud history API is called. Optional paid AI stays off until the owner configures and approves it |
 
+## Final audit corrections (FINAL-01 … FINAL-10)
+
+See `docs/FINAL_AUDIT_REPORT.md` for each item's code, tests, CI evidence (run 48468020714 at `f82548b`) and limits. All ten are IMPLEMENTED and await independent review.
+
 ## Checkpoint-1 findings (review of `41c5a5d`)
 
 | Item | Summary | Status | Evidence |
