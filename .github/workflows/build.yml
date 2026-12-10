@@ -337,12 +337,17 @@ jobs:
             [ -n "$pid" ] && [ "$crashes" = "0" ] || FAIL=1
           }
           if [ -f previous.apk ]; then
-            adb install previous.apk >/dev/null && start previous-release
-            adb install -r new.apk >/dev/null && echo "RELEASE_VERIFY update-installed $(adb shell dumpsys package $PKG | grep -m1 versionCode | tr -s ' ')" || { echo "RELEASE_VERIFY update refused"; FAIL=1; }
-            start updated-release
+            # Every install and every launch counts: a failed one fails the job (none is skipped silently).
+            if adb install previous.apk >/dev/null; then start previous-release; else echo "RELEASE_VERIFY previous-release install=FAILED"; FAIL=1; fi
+            if adb install -r new.apk >/dev/null; then
+              echo "RELEASE_VERIFY update-installed $(adb shell dumpsys package $PKG | grep -m1 versionCode | tr -s ' ')"
+              start updated-release
+            else echo "RELEASE_VERIFY update install=FAILED"; FAIL=1; fi
             adb uninstall $PKG >/dev/null
           fi
-          adb install new.apk >/dev/null && start fresh-install
+          if adb install new.apk >/dev/null; then start fresh-install; else echo "RELEASE_VERIFY fresh-install install=FAILED"; FAIL=1; fi
+          v=$(adb shell dumpsys package $PKG | grep -m1 -o "versionCode=[0-9]*" | cut -d= -f2)
+          [ "$v" = "${{ github.run_number }}" ] || { echo "RELEASE_VERIFY installed versionCode=$v expected=${{ github.run_number }}"; FAIL=1; }
           echo "RELEASE_VERIFY result=$([ $FAIL = 0 ] && echo PASSED || echo FAILED)"
           exit $FAIL
           SH

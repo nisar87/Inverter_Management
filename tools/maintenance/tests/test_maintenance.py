@@ -412,6 +412,10 @@ class WorkflowPolicyTest(unittest.TestCase):
         self.assertIn("sign", verify["needs"]); self.assertNotIn("secrets.", json.dumps(verify))
         vtext = json.dumps(verify)
         self.assertIn("another certificate", vtext); self.assertIn("version code not higher", vtext); self.assertIn("application-debuggable", vtext)
+        check = [st for st in verify["steps"] if st.get("name") == "Write the emulator check"][0]["run"]
+        self.assertNotIn("&& start", check, "a failed install must never just skip its launch check")
+        for phase in ("previous-release", "update", "fresh-install"):
+            self.assertIn(f"RELEASE_VERIFY {phase} install=FAILED\"; FAIL=1", check)
         pub = jobs["publish"]
         self.assertEqual(sorted(pub["needs"]), ["build", "release-verify", "sign"])
         self.assertIn("refs/heads/main", pub["if"]); self.assertIn("release_needed == 'true'", pub["if"])
