@@ -129,6 +129,9 @@ object Diag {
         } catch (_: Throwable) { /* diagnostics never break the app */ }
     }
 
+    /** Writes queued lines to the spool now (before a batch is sealed). */
+    fun flush() { (sink as? AsyncDiagSink)?.flush() }
+
     fun info(cat: DiagCat, code: String, msg: String = "", ctx: Map<String, Any?> = emptyMap()) = event(DiagLevel.INFO, cat, code, msg, ctx)
     fun warn(cat: DiagCat, code: String, msg: String = "", ctx: Map<String, Any?> = emptyMap(), error: Throwable? = null) = event(DiagLevel.WARN, cat, code, msg, ctx, error)
     fun error(cat: DiagCat, code: String, msg: String = "", ctx: Map<String, Any?> = emptyMap(), error: Throwable? = null) = event(DiagLevel.ERROR, cat, code, msg, ctx, error)
@@ -140,11 +143,10 @@ object Diag {
         event(DiagLevel.WARN, cat, site, "", ctx, e)
     }
 
-    /** Times [block]; a run slower than [slowMs] is logged as PERF, a failure as an exception, and the failure is rethrown. */
+    /** Times [block]; a run slower than [slowMs] is logged as PERF. A failure is rethrown unchanged (the caller reports it once). */
     fun <T> timed(cat: DiagCat, name: String, slowMs: Long, block: () -> T): T {
         val t0 = System.nanoTime()
         try { return block() }
-        catch (e: Throwable) { caught(cat, "$name.failed", e); throw e }
         finally { val ms = (System.nanoTime() - t0) / 1_000_000; if (ms >= slowMs) event(DiagLevel.WARN, DiagCat.PERF, "$name.slow", "", mapOf("ms" to ms, "limitMs" to slowMs, "area" to cat.name)) }
     }
 
@@ -160,41 +162,115 @@ object Diag {
 }
 
 /**
- * The local spool: JSONL segments in [dir], each at most [segmentBytes]; the whole spool at most [maxBytes] — when full the oldest
- * segment is dropped (and the loss recorded), so diagnostics can never fill the phone. Writes are appended and flushed per line.
+ * Audit item 4: diagnostics must not slow the app. Lines are queued and written by one background thread; the caller only builds
+ * the event. A full queue drops the line and counts it (reported as one "diag.overflow" line). CRITICAL lines bypass the queue
+ * and are written synchronously (a crash must reach the disk before the process dies), after anything still queued.
  */
-class DiagSpool(private val dir: File, private val segmentBytes: Long = 256 * 1024, private val maxBytes: Long = 4L * 1024 * 1024) : DiagSink {
-    init { dir.mkdirs() }
-    private val lock = Any()
-    private fun segments() = (dir.listFiles { f -> f.name.matches(Regex("seg-\\d{13}-\\d{6}\\.jsonl")) } ?: emptyArray()).sortedBy { it.name }
-    private var counter = 0
-    /** Segments dropped because the spool was full (reported in the next batch). */
-    @Volatile var dropped = 0L; private set
+class AsyncDiagSink(private val inner: DiagSink, capacity: Int = 2000) : DiagSink {
+    private val queue = java.util.concurrent.LinkedBlockingQueue<DiagEvent>(capacity)
+    private val writeLock = Any()
+    private val overflow = java.util.concurrent.atomic.AtomicLong()
+    val dropped: Long get() = overflow.get()
+    private val worker = Thread({
+        while (true) {
+            val e = try { queue.take() } catch (_: InterruptedException) { return@Thread }
+            synchronized(writeLock) { runCatching { inner.write(e) } }
+        }
+    }, "diag-writer").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
 
-    override fun write(e: DiagEvent) { append(e.json().toString(), e.ts) }
-
-    fun append(line: String, now: Long) = synchronized(lock) {
-        var cur = segments().lastOrNull()
-        if (cur == null || cur.length() + line.length + 1 > segmentBytes) cur = File(dir, "seg-%013d-%06d.jsonl".format(now, (counter++ % 1_000_000)))
-        java.io.FileOutputStream(cur, true).use { it.write((line + "\n").toByteArray()); it.fd.sync() }
-        var all = segments(); var total = all.sumOf { it.length() }
-        while (total > maxBytes && all.size > 1) { total -= all[0].length(); dropped++; all[0].delete(); all = all.drop(1) }
+    override fun write(e: DiagEvent) {
+        if (e.level == DiagLevel.CRITICAL) { flush(); synchronized(writeLock) { runCatching { inner.write(e) } }; return }
+        if (!queue.offer(e)) overflow.incrementAndGet()
     }
 
-    fun size(): Long = synchronized(lock) { segments().sumOf { it.length() } }
+    /** Everything queued so far is written before this returns. */
+    fun flush() = synchronized(writeLock) {
+        while (true) { val e = queue.poll() ?: break; runCatching { inner.write(e) } }
+        val lost = overflow.getAndSet(0)
+        if (lost > 0) runCatching { inner.write(DiagEvent(Diag.clock(), 0, DiagLevel.WARN, DiagCat.APP, "diag.overflow", "", null, Diag.session, Diag.version, Diag.build, mapOf("count" to lost))) }
+        Unit
+    }
+}
 
-    /**
-     * Takes every spooled line out of the spool atomically (appends wait), oldest first, at most [maxBytes] of them; the caller
-     * seals them into a batch that is itself persisted before anything is uploaded, so nothing is lost if the upload fails.
-     */
-    fun drain(maxBytes: Long = Long.MAX_VALUE): Pair<List<String>, Long> = synchronized(lock) {
-        val out = ArrayList<String>(); var bytes = 0L
-        for (f in segments()) {
-            if (bytes > 0 && bytes + f.length() > maxBytes) break
-            runCatching { f.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList()).let { out += it }
-            bytes += f.length(); f.delete()
+/**
+ * The local spool, in two parts so routine volume can never push out a crash report (audit item 4):
+ *  - routine/: INFO, WARN and ERROR lines, at most [maxBytes]; when full the oldest segment is dropped;
+ *  - critical/: CRITICAL lines (crashes, crash loops), at most [criticalBytes], evicted only by newer critical lines.
+ * Losses are counted in state.json (they survive a restart) and reported in the next batch.
+ *
+ * Sealing is two-phase: [snapshot] closes the current segments (new lines go to new files) and returns the closed files; they are
+ * deleted only by [commit], which the uploader calls after the sealed batch is durably on disk. An interruption in between keeps
+ * the lines (at worst they are sealed twice; the intake removes duplicates by session and sequence).
+ * ERROR and CRITICAL lines are synced to storage as they are written; routine lines are not (that would cost a disk flush each).
+ */
+class DiagSpool(private val dir: File, private val segmentBytes: Long = 256 * 1024, private val maxBytes: Long = 4L * 1024 * 1024,
+                private val criticalBytes: Long = 512 * 1024) : DiagSink {
+    private val routine = File(dir, "routine").apply { mkdirs() }
+    private val critical = File(dir, "critical").apply { mkdirs() }
+    private val stateFile = File(dir, "state.json")
+    private val lock = Any()
+    private var counter = 0
+    private val closed = HashSet<String>()             // segments handed out by snapshot: never appended to again
+    private val name = Regex("seg-\\d{13}-\\d{6}\\.jsonl")
+
+    init { dir.mkdirs(); File(dir, "routine").mkdirs(); File(dir, "critical").mkdirs() }
+    private fun segments(d: File) = (d.listFiles { f -> name.matches(f.name) } ?: emptyArray()).sortedBy { it.name }
+
+    private fun state(): JSONObject = runCatching { JSONObject(stateFile.readText()) }.getOrDefault(JSONObject())
+    private fun addDropped(key: String, n: Long) { val s = state(); s.put(key, s.optLong(key) + n); durableWrite(stateFile, s.toString().toByteArray()) }
+
+    /** Segments dropped because the spool was full: routine, critical. */
+    fun dropped(): Pair<Long, Long> = synchronized(lock) { state().let { it.optLong("routine") to it.optLong("critical") } }
+
+    override fun write(e: DiagEvent) {
+        val critical = e.level == DiagLevel.CRITICAL
+        append(e.json().toString(), e.ts, critical, sync = critical || e.level == DiagLevel.ERROR)
+    }
+
+    fun append(line: String, now: Long, critical: Boolean = false, sync: Boolean = false) = synchronized(lock) {
+        val d = if (critical) this.critical else routine
+        var cur = segments(d).lastOrNull()?.takeIf { it.name !in closed }
+        if (cur == null || cur.length() + line.length + 1 > segmentBytes) cur = File(d, "seg-%013d-%06d.jsonl".format(now, (counter++ % 1_000_000)))
+        java.io.FileOutputStream(cur, true).use { it.write((line + "\n").toByteArray()); if (sync) it.fd.sync() }
+        val limit = if (critical) criticalBytes else maxBytes
+        var all = segments(d); var total = all.sumOf { it.length() }; var lost = 0L
+        while (total > limit && all.size > 1) { total -= all[0].length(); closed.remove(all[0].name); all[0].delete(); all = all.drop(1); lost++ }
+        if (lost > 0) addDropped(if (critical) "critical" else "routine", lost)
+        Unit
+    }
+
+    fun size(): Long = synchronized(lock) { segments(routine).sumOf { it.length() } + segments(critical).sumOf { it.length() } }
+
+    data class Snapshot(val lines: List<String>, val files: List<File>, val droppedRoutine: Long, val droppedCritical: Long, val critical: Boolean)
+
+    /** Closes the current segments and returns them, critical first, oldest first, up to about [maxBytes] of routine lines. */
+    fun snapshot(maxBytes: Long = Long.MAX_VALUE): Snapshot = synchronized(lock) {
+        val crit = segments(critical); val rout = segments(routine)
+        val take = ArrayList<File>(crit); var bytes = 0L
+        for (f in rout) { if (bytes > 0 && bytes + f.length() > maxBytes) break; take += f; bytes += f.length() }
+        take.forEach { closed += it.name }
+        val lines = take.flatMap { f -> runCatching { f.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList()) }
+        val (dr, dc) = state().let { it.optLong("routine") to it.optLong("critical") }
+        Snapshot(lines, take, dr, dc, crit.isNotEmpty())
+    }
+
+    /** Deletes the snapshot's segments and forgets the losses it reported. Called only after its batch is durably stored. */
+    fun commit(s: Snapshot) = synchronized(lock) {
+        s.files.forEach { closed.remove(it.name); it.delete() }
+        if (s.droppedRoutine > 0 || s.droppedCritical > 0) {
+            val st = state(); st.put("routine", (st.optLong("routine") - s.droppedRoutine).coerceAtLeast(0)); st.put("critical", (st.optLong("critical") - s.droppedCritical).coerceAtLeast(0))
+            durableWrite(stateFile, st.toString().toByteArray())
         }
-        val d = dropped; dropped = 0
-        out to d
+        Unit
+    }
+
+    companion object {
+        /** Write to a temporary file, sync it, rename over the target, sync the directory: the file is either old or new, never partial. */
+        fun durableWrite(target: File, bytes: ByteArray) {
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            java.io.FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
+            check(tmp.renameTo(target)) { "rename failed" }
+            runCatching { java.nio.channels.FileChannel.open(target.parentFile!!.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) } }
+        }
     }
 }

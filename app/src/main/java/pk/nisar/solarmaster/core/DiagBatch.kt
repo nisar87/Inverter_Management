@@ -20,16 +20,26 @@ import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
+/** Audit item 5: the phone's own signing key (Android Keystore, never exported). The intake pins it per phone on first sight. */
+interface DiagSigner {
+    /** X.509 SubjectPublicKeyInfo of an EC P-256 key. */
+    val publicKey: ByteArray
+    /** ECDSA with SHA-256 over [data], DER encoded. */
+    fun sign(data: ByteArray): ByteArray
+}
+
 /**
- * M02: a diagnostic batch, compressed and sealed for the maintenance intake only.
+ * M02 / audit item 5: a diagnostic batch, compressed, sealed for the maintenance intake only, and signed by the phone.
  *
  * The phone holds only the intake's PUBLIC key (an RSA key, published as the build setting DIAG_PUBLIC_KEY), so a batch on Drive
- * can be read by nobody but the holder of the private key — not by someone who obtains the Drive folder, the phone or the APK.
- * Layout: "SMD1" | u16 header length | header JSON (authenticated) | u16 wrapped-key length | RSA-OAEP(SHA-256) wrapped AES key |
- * 12-byte nonce | AES-256-GCM(gzip(JSONL)). Diagnostics never use the archive key, the recovery key or the vault key.
+ * can be read by nobody but the holder of the private key. Because that key is public, a signature by the phone's own key proves
+ * which phone made a batch: the intake pins each phone's key the first time it appears and refuses later batches signed otherwise.
+ * Layout ("SMD2"): magic | u16 header length | header JSON (authenticated; carries the phone's public key) | u16 wrapped-key length |
+ * RSA-OAEP(SHA-256) wrapped AES key | 12-byte nonce | u32 body length | AES-256-GCM(gzip(JSONL)) | u16 signature length |
+ * ECDSA-P256-SHA256 signature over everything before it. Diagnostics never use the archive key, the recovery key or the vault key.
  */
 object DiagSeal {
-    const val MAGIC = "SMD1"
+    const val MAGIC = "SMD2"
     private val random = SecureRandom()
     private val oaep = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)
 
@@ -38,6 +48,7 @@ object DiagSeal {
         KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der)).takeIf { (it as java.security.interfaces.RSAPublicKey).modulus.bitLength() >= 3072 }
     }.getOrNull()
     fun keyId(k: PublicKey) = Diag.sha12(Base64.getEncoder().encodeToString(k.encoded))
+    fun deviceKeyId(pub: ByteArray) = Diag.sha12(Base64.getEncoder().encodeToString(pub))
 
     fun gzip(b: ByteArray): ByteArray = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(b) } }.toByteArray()
     fun gunzip(b: ByteArray, limit: Int = 64 * 1024 * 1024): ByteArray = GZIPInputStream(b.inputStream()).use { i ->
@@ -46,29 +57,45 @@ object DiagSeal {
         o.toByteArray()
     }
 
-    fun seal(plain: ByteArray, header: JSONObject, key: PublicKey): ByteArray {
-        val h = JSONObject(header.toString()).put("kid", keyId(key)).put("alg", "RSA-OAEP-256+A256GCM").toString().toByteArray()
+    fun seal(plain: ByteArray, header: JSONObject, key: PublicKey, signer: DiagSigner): ByteArray {
+        val h = JSONObject(header.toString()).put("kid", keyId(key)).put("alg", "RSA-OAEP-256+A256GCM+ES256")
+            .put("devicePub", Base64.getEncoder().encodeToString(signer.publicKey)).put("dkid", deviceKeyId(signer.publicKey)).toString().toByteArray()
         val aes = ByteArray(32).also(random::nextBytes); val nonce = ByteArray(12).also(random::nextBytes)
         val wrapped = Cipher.getInstance("RSA/ECB/OAEPPadding").run { init(Cipher.ENCRYPT_MODE, key, oaep); doFinal(aes) }
         val body = Cipher.getInstance("AES/GCM/NoPadding").run { init(Cipher.ENCRYPT_MODE, SecretKeySpec(aes, "AES"), GCMParameterSpec(128, nonce)); updateAAD(h); doFinal(gzip(plain)) }
         aes.fill(0)
-        return ByteArrayOutputStream().also { o -> DataOutputStream(o).run {
-            write(MAGIC.toByteArray()); writeShort(h.size); write(h); writeShort(wrapped.size); write(wrapped); write(nonce); write(body) } }.toByteArray()
+        val unsigned = ByteArrayOutputStream().also { o -> DataOutputStream(o).run {
+            write(MAGIC.toByteArray()); writeShort(h.size); write(h); writeShort(wrapped.size); write(wrapped); write(nonce); writeInt(body.size); write(body) } }.toByteArray()
+        val sig = signer.sign(unsigned)
+        return ByteArrayOutputStream().also { o -> DataOutputStream(o).run { write(unsigned); writeShort(sig.size); write(sig) } }.toByteArray()
     }
 
-    /** The header and the JSONL text, or null when the batch is damaged, altered or sealed for another key. (Intake and tests.) */
-    fun open(sealed: ByteArray, key: PrivateKey): Pair<JSONObject, String>? = runCatching {
+    data class Opened(val header: JSONObject, val text: String, val deviceKeyId: String)
+
+    /** Verifies the phone's signature, then decrypts. Null for anything damaged, altered, unsigned or sealed for another key. */
+    fun open(sealed: ByteArray, key: PrivateKey): Opened? = runCatching {
         DataInputStream(sealed.inputStream()).run {
             val m = ByteArray(4).also { readFully(it) }; require(String(m) == MAGIC)
             val h = ByteArray(readUnsignedShort()).also { readFully(it) }
             val w = ByteArray(readUnsignedShort()).also { readFully(it) }
             val nonce = ByteArray(12).also { readFully(it) }
-            val body = readBytes()
+            val blen = readInt(); require(blen in 16..MAX_BATCH)
+            val body = ByteArray(blen).also { readFully(it) }
+            val signedLength = 4 + 2 + h.size + 2 + w.size + 12 + 4 + blen
+            val sig = ByteArray(readUnsignedShort()).also { readFully(it) }
+            require(read() == -1)
+            val header = JSONObject(String(h))
+            val pub = Base64.getDecoder().decode(header.getString("devicePub"))
+            val ok = java.security.Signature.getInstance("SHA256withECDSA").run {
+                initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pub))); update(sealed, 0, signedLength); verify(sig) }
+            require(ok)
             val aes = Cipher.getInstance("RSA/ECB/OAEPPadding").run { init(Cipher.DECRYPT_MODE, key, oaep); doFinal(w) }
             val gz = Cipher.getInstance("AES/GCM/NoPadding").run { init(Cipher.DECRYPT_MODE, SecretKeySpec(aes, "AES"), GCMParameterSpec(128, nonce)); updateAAD(h); doFinal(body) }
-            JSONObject(String(h)) to String(gunzip(gz))
+            Opened(header, String(gunzip(gz)), deviceKeyId(pub))
         }
     }.getOrNull()
+
+    const val MAX_BATCH = 16 * 1024 * 1024
 }
 
 /**
@@ -84,6 +111,7 @@ object DiagSeal {
  * - [retention] deletes this phone's batches on Drive older than [keepDays] or beyond [keepFiles], once a day.
  */
 class DiagUploader(private val dir: File, private val spool: DiagSpool, private val publicKey: () -> PublicKey?, private val diagId: () -> String,
+                   private val signer: () -> DiagSigner?,
                    private val maxOutboxFiles: Int = 96, private val maxOutboxBytes: Long = 8L * 1024 * 1024,
                    private val keepDays: Int = 30, private val keepFiles: Int = 1500) {
     companion object {
@@ -94,27 +122,38 @@ class DiagUploader(private val dir: File, private val spool: DiagSpool, private 
     }
     private val outbox = File(dir, "outbox").apply { mkdirs() }
     private val progressFile = File(dir, "upload-progress.json")
-    private var droppedBatches = 0
+    /** Outbox losses survive a restart and are reported in the next batch. */
+    private val lossFile = File(dir, "outbox-lost.txt")
+    private var droppedBatches: Int
+        get() = runCatching { lossFile.readText().trim().toInt() }.getOrDefault(0)
+        set(v) { DiagSpool.durableWrite(lossFile, v.toString().toByteArray()) }
     @Volatile var lastError: String? = null; private set
 
     data class Report(val sealed: Boolean = false, val uploaded: Int = 0, val skippedExisting: Int = 0, val pending: Int = 0, val deleted: Int = 0, val error: String? = null)
 
     fun pending(): List<File> = (outbox.listFiles { f -> NAME.matches(f.name) } ?: emptyArray()).sortedBy { it.name }
 
-    /** Seals what is spooled. Without a configured key nothing is sealed (lines stay in the bounded spool). */
+    /**
+     * Seals what is spooled into one batch. Order matters (audit item 4): the batch is written to a temporary file, synced and renamed
+     * into the outbox BEFORE the spool segments it came from are deleted; an interruption anywhere leaves the lines in the spool.
+     * Without a configured intake key or device key nothing is sealed (lines stay in the bounded spool).
+     */
     fun seal(now: Long, critical: Boolean, app: String, build: Int): File? {
         val key = publicKey() ?: return null
-        val (lines, droppedSegments) = spool.drain(maxBytes = 2L * 1024 * 1024)
-        if (lines.isEmpty() && droppedSegments == 0L && droppedBatches == 0) return null
+        val sig = signer() ?: return null
+        val snap = spool.snapshot(maxBytes = 2L * 1024 * 1024)
+        val lostBatches = droppedBatches
+        if (snap.lines.isEmpty() && snap.droppedRoutine == 0L && snap.droppedCritical == 0L && lostBatches == 0) return null
+        val isCritical = critical || snap.critical
         val stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss").withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(now))
-        val head = JSONObject().put("v", 1).put("diag", diagId()).put("created", now).put("app", app).put("build", build).put("lines", lines.size)
-            .put("droppedSegments", droppedSegments).put("droppedBatches", droppedBatches).put("critical", critical)
-        val plain = (listOf(JSONObject().put("batch", head).toString()) + lines).joinToString("\n", postfix = "\n").toByteArray()
-        val name = "diag-$stamp-${ArchiveFormat.sha256(plain).take(12)}${if (critical) "-c" else ""}.smd"
-        val tmp = File(outbox, "$name.tmp")
-        tmp.writeBytes(DiagSeal.seal(plain, head.put("name", name), key))
-        val f = File(outbox, name); check(tmp.renameTo(f)) { "outbox rename failed" }
-        droppedBatches = 0
+        val head = JSONObject().put("v", 2).put("diag", diagId()).put("created", now).put("app", app).put("build", build).put("lines", snap.lines.size)
+            .put("droppedSegments", snap.droppedRoutine).put("droppedCritical", snap.droppedCritical).put("droppedBatches", lostBatches).put("critical", isCritical)
+        val plain = (listOf(JSONObject().put("batch", head).toString()) + snap.lines).joinToString("\n", postfix = "\n").toByteArray()
+        val name = "diag-$stamp-${ArchiveFormat.sha256(plain).take(12)}${if (isCritical) "-c" else ""}.smd"
+        val f = File(outbox, name)
+        DiagSpool.durableWrite(f, DiagSeal.seal(plain, head.put("name", name), key, sig))
+        spool.commit(snap)
+        if (lostBatches > 0) droppedBatches = (droppedBatches - lostBatches).coerceAtLeast(0)
         bound()
         return f
     }
@@ -124,7 +163,7 @@ class DiagUploader(private val dir: File, private val spool: DiagSpool, private 
         while (files.size > maxOutboxFiles || files.sumOf { it.length() } > maxOutboxBytes) {
             val victim = files.firstOrNull { !it.name.endsWith("-c.smd") } ?: files.first()
             if (files.size == 1) break
-            victim.delete(); droppedBatches++; files = files - victim
+            victim.delete(); droppedBatches = droppedBatches + 1; files = files - victim
         }
     }
 

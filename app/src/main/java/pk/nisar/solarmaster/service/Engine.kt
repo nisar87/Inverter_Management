@@ -62,10 +62,10 @@ object Engine {
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) try { pk.nisar.solarmaster.data.db.EquipmentBookRepository.reconcileIdentity() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "equipment.reconcile", e) }
             // Owner confirmations that arrived before this phone knew the identity are applied once it does (CP1-04).
             try { pk.nisar.solarmaster.data.HistoryConfirmations.applyPending() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.confirmations", e) }
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.BatteryRepository.refresh() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "battery.refresh", e) }
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "load.refresh", e) }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DB, "battery.refresh", 2000) { pk.nisar.solarmaster.data.BatteryRepository.refresh() } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "battery.refresh", e) }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DB, "load.refresh", 2000) { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "load.refresh", e) }
             try { pk.nisar.solarmaster.data.ChargeRecoveryRepository.observe(localObservation.takeIf{recoveryCurrent()},loadGeneration) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "recovery.observe", e) }
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { SimController.evaluate() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "decision.evaluate", e) }
+            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DECISION, "decision.evaluate", 2000) { SimController.evaluate() } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "decision.evaluate", e) }
             s
         }
     }
@@ -95,8 +95,8 @@ object Engine {
             error.value = null
             AlertEngine.evaluate(ctx, s)
             StatusWidget.refresh(ctx, s)
-            try { pk.nisar.solarmaster.core.Automation.run(ctx, s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "automation.run", e) }
-            try { pk.nisar.solarmaster.data.db.History.saveLive(s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.saveLive", e) }
+            try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DECISION, "automation.run", 2000) { pk.nisar.solarmaster.core.Automation.run(ctx, s) } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "automation.run", e) }
+            try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DB, "history.saveLive", 2000) { pk.nisar.solarmaster.data.db.History.saveLive(s) } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.saveLive", e) }
             s
         } catch (e: Exception) {
             pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.INVERTER, "vendor.status", error = e)

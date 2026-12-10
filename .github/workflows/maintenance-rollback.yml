@@ -1,7 +1,8 @@
-# M04 recovery from a defective update. Android never installs an older build, so a rollback is a NEW build (higher version code)
-# whose code is exactly that of an earlier published release. It is built and fully tested by "Build APK" before it is published,
-# and the phones' updater offers it (hourly while the app is crash-looping). Started by the owner, or by the maintenance agent once
-# the owner has enabled unattended publication.
+# M04 / audit item 2: recovery from a defective update. Never restores code onto main directly. It prepares a branch
+# claude/rollback-<tag>-<run> whose PRODUCT code (app/, server/, build files) is exactly that of an earlier published release while CI
+# and tooling stay current, refuses when the release cannot open the databases in use, and starts the complete CI on that branch —
+# including the emulator check that installs the rollback over a used installation of the current code. The result is a pull request;
+# it is published only through the normal gate (and MAINTENANCE_AUTOPUBLISH) or by the owner, as a NEW, higher build.
 name: Maintenance rollback
 on:
   workflow_dispatch:
@@ -11,6 +12,7 @@ on:
         required: true
 permissions:
   contents: write
+  pull-requests: write
   actions: write
 concurrency: maintenance-release
 jobs:
@@ -28,13 +30,23 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Restore the release's code as a new commit on main
+      - name: Check the release and its database compatibility
         run: |
           set -e
           [[ "$TAG" =~ ^v1\.0\.[0-9]+$ ]] || { echo "::error::not a release tag"; exit 1; }
           gh release view "$TAG" >/dev/null || { echo "::error::$TAG is not a published release"; exit 1; }
-          git read-tree --reset -u "$TAG"
-          git -c user.name="maintenance-rollback" -c user.email="maintenance@users.noreply.github.com" commit -q -m "Roll back to the code of $TAG" || { echo "main already matches $TAG"; exit 0; }
-          test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "$TAG^{tree}")"
-          git push -q origin HEAD:main
-          gh workflow run build.yml --ref main
+          cd tools/maintenance && python3 -m maint.rollback_check origin/main "$TAG"
+      - name: Prepare the rollback branch and start its complete CI
+        run: |
+          set -e
+          B="claude/rollback-${TAG}-${{ github.run_number }}"
+          git checkout -q -b "$B" origin/main
+          git rm -r -q --ignore-unmatch -- app server build.gradle.kts settings.gradle.kts gradle.properties gradle
+          for p in app server build.gradle.kts settings.gradle.kts gradle.properties gradle; do
+            if git cat-file -e "$TAG:$p" 2>/dev/null; then git checkout -q "$TAG" -- "$p"; fi
+          done
+          git -c user.name="maintenance-rollback" -c user.email="maintenance@users.noreply.github.com" commit -q -m "Roll back the app and server code to $TAG" || { echo "main already has the code of $TAG"; exit 0; }
+          git diff --quiet "$TAG" HEAD -- app server build.gradle.kts settings.gradle.kts gradle.properties
+          git push -q origin "$B"
+          gh workflow run build.yml --ref "$B"
+          gh pr create --base main --head "$B" --title "Roll back to $TAG" --body "Restores the app and server code of $TAG as a new build. Schema compatibility: checked. The emulator check installs this build over a used installation of the current code. Published only through the maintenance gate or by the owner."

@@ -23,8 +23,8 @@ android {
     }
     signingConfigs {
         create("app") {
-            // The release key comes from GitHub secrets (the workflow exports these variables).
-            // Without them the build stops: there is no fallback key.
+            // The release key is only used by a local build that sets these variables; CI signs in its separate signing job.
+            // There is no fallback key.
             val ksPath = System.getenv("KEYSTORE_FILE")
             if (ksPath != null && file(ksPath).exists()) {
                 storeFile = file(ksPath)
@@ -38,7 +38,9 @@ android {
         // Debug and instrumentation use the Android debug key.
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("app")
+            // Audit item 1: CI builds and tests the release UNSIGNED; only the separate signing job (protected "release" environment,
+            // main and the integration branch only) signs exactly that tested file. A local build with the keystore variables signs.
+            if (System.getenv("KEYSTORE_FILE") != null) signingConfig = signingConfigs.getByName("app")
         }
         // LAI-FINAL-07: the release configuration (not debuggable, same code and options) signed with the debug key, only for
         // measuring performance on the emulator. Never distributed: the installable artifact is the signed release build.

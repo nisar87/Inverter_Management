@@ -7,7 +7,7 @@ const fs = require('fs');
 
 const KEYS = new Set(['SOLAR_API_KEY', 'TUYA_DEVICE_ID', 'TUYA_LOCAL_KEY', 'PASSCODE_HASH', 'PORT', 'TLS_MODE', 'HOST_NAMES', 'TLS_DIR', 'PUBLIC_URL',
   'OPENSSL', 'AI_ENABLED', 'OPENAI_API_KEY', 'AI_MODEL', 'AI_INPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK', 'AI_CAP_MICRO_USD', 'AI_LEDGER_FILE',
-  'AUTHORITY_FILE', 'SHARED_FILE', 'MINUTE_HISTORY_FILE', 'BILLING_EVIDENCE_FILE']);
+  'AUTHORITY_FILE', 'SHARED_FILE', 'MINUTE_HISTORY_FILE', 'BILLING_EVIDENCE_FILE', 'VAULT_STATE_FILE']);
 // Only OpenAI is supported as the AI provider; other providers' keys are refused so they cannot be configured by mistake.
 const FORBIDDEN = /^(GEMINI|GOOGLE_AI|ANTHROPIC|MISTRAL|COHERE|GROQ)_/;
 
@@ -41,9 +41,12 @@ function write(file, values) {
   for (const k of Object.keys(values)) if (!KEYS.has(k)) throw new Error(`unknown setting ${k}`);
   const body = '# Solar Master server configuration. Keep private: chmod 600, never commit.\n' +
     Object.entries(values).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${k}=${String(v).replace(/[\r\n]/g, '')}`).join('\n') + '\n';
+  // Atomic and durable: a crash leaves the old file or the complete new one, never a partial configuration.
   const tmp = file + '.tmp-' + process.pid;
-  fs.writeFileSync(tmp, body, { mode: 0o600, flag: 'wx' });
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try { fs.writeSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, file);
+  try { const d = fs.openSync(require('path').dirname(file), 'r'); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch (e) { /* not supported */ }
 }
 
 module.exports = { load, parse, write, KEYS };

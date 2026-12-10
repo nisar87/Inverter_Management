@@ -50,7 +50,13 @@ class MemDrive : DriveService {
 class DiagnosticsTest {
     private lateinit var dir: File
     private val events = ArrayList<DiagEvent>()
-    companion object { val pair: KeyPair by lazy { KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.generateKeyPair() } }
+    companion object {
+        val pair: KeyPair by lazy { KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.generateKeyPair() }
+        fun softSigner(): DiagSigner { val k = KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+            return object : DiagSigner { override val publicKey = k.public.encoded
+                override fun sign(data: ByteArray) = java.security.Signature.getInstance("SHA256withECDSA").run { initSign(k.private); update(data); sign() } } }
+        val device: DiagSigner by lazy { softSigner() }
+    }
     private val pub get() = Base64.getEncoder().encodeToString(pair.public.encoded)
 
     @Before fun setUp() { dir = java.nio.file.Files.createTempDirectory("diag").toFile(); DiagRedact.forget(); Diag.sink = DiagSink { events += it }; Diag.clock = System::currentTimeMillis; Diag.onCritical = {} }
@@ -105,42 +111,51 @@ class DiagnosticsTest {
         Diag.caught(DiagCat.SYNC, "x", kotlinx.coroutines.CancellationException("normal"))
         assertTrue(events.isEmpty())
         assertThrows(IllegalStateException::class.java) { Diag.timed(DiagCat.DB, "op", 10_000) { error("boom") } }
-        assertEquals("op.failed", events.single().code)
+        assertTrue("a failure is reported once, by the caller that catches it", events.isEmpty())
+        Diag.timed(DiagCat.DB, "slow", 0) { }
+        assertEquals("slow.slow", events.single().code)
     }
 
     @Test fun theSpoolIsBoundedAndDrainsAtomically() {
         val spool = DiagSpool(dir, segmentBytes = 1000, maxBytes = 5000)
         repeat(200) { spool.append("{\"n\":$it,\"pad\":\"${"x".repeat(60)}\"}", 1_000_000L + it) }
         assertTrue(spool.size() <= 5000)
-        val (lines, dropped) = spool.drain()
-        assertTrue(dropped > 0)
+        val snap = spool.snapshot(); val lines = snap.lines
+        assertTrue(snap.droppedRoutine > 0)
         assertEquals("newest kept, in order", 199, JSONObject(lines.last()).getInt("n"))
         assertEquals(lines.map { JSONObject(it).getInt("n") }.sorted(), lines.map { JSONObject(it).getInt("n") })
-        assertEquals(0L, spool.size()); assertEquals(0L, spool.drain().second)
+        assertTrue("nothing is deleted before the batch is stored", spool.size() > 0)
+        spool.commit(snap)
+        assertEquals(0L, spool.size()); assertEquals(0L to 0L, spool.dropped())
     }
 
     /** Leaves a batch sealed by this (phone) code for CI to open with the Python intake; the key is ephemeral and stays in build/. */
     @Test fun writesACrossCheckBatchForTheIntake() {
         val out = File("build"); if (!out.isDirectory) return
-        File(out, "diag-vector.smd").writeBytes(DiagSeal.seal("{\"cross-check-line\":1}\n".toByteArray(), JSONObject().put("name", "vector"), DiagSeal.publicKey(pub)!!))
+        File(out, "diag-vector.smd").writeBytes(DiagSeal.seal("{\"cross-check-line\":1}\n".toByteArray(), JSONObject().put("name", "vector"), DiagSeal.publicKey(pub)!!, device))
         File(out, "diag-vector.key").writeBytes(pair.private.encoded)
     }
 
     @Test fun aBatchOpensOnlyWithTheIntakeKeyAndDetectsTampering() {
         val k = DiagSeal.publicKey(pub)!!
-        val sealed = DiagSeal.seal("line1\nline2\n".toByteArray(), JSONObject().put("x", 1), k)
-        val (h, text) = DiagSeal.open(sealed, pair.private)!!
+        val sealed = DiagSeal.seal("line1\nline2\n".toByteArray(), JSONObject().put("x", 1), k, device)
+        val (h, text, dkid) = DiagSeal.open(sealed, pair.private)!!
         assertEquals("line1\nline2\n", text); assertEquals(DiagSeal.keyId(k), h.getString("kid"))
-        val other = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.generateKeyPair()
-        assertNull(DiagSeal.open(sealed, other.private))
-        assertNull(DiagSeal.open(sealed.copyOf().also { it[it.size - 5] = (it[it.size - 5] + 1).toByte() }, pair.private))
+        assertEquals("the batch names the phone that signed it", DiagSeal.deviceKeyId(device.publicKey), dkid)
+        assertNull("a forged signature is refused", DiagSeal.open(sealed.copyOf().also { it[it.size - 3] = (it[it.size - 3] + 1).toByte() }, pair.private))
+        val other = softSigner()
+        assertNotEquals(dkid, DiagSeal.open(DiagSeal.seal("x".toByteArray(), JSONObject(), k, other), pair.private)!!.deviceKeyId)
+        val otherRsa = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.generateKeyPair()
+        assertNull(DiagSeal.open(sealed, otherRsa.private))
+        assertNull(DiagSeal.open(sealed.copyOf().also { it[it.size - 90] = (it[it.size - 90] + 1).toByte() }, pair.private))
         assertNull(DiagSeal.open(sealed.copyOf().also { it[10] = (it[10] + 1).toByte() }, pair.private))   // header is authenticated
         val weak = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         assertNull("keys under 3072 bits are refused", DiagSeal.publicKey(Base64.getEncoder().encodeToString(weak.public.encoded)))
         assertNull(DiagSeal.publicKey("")); assertNull(DiagSeal.publicKey(null))
     }
 
-    private fun uploader(spool: DiagSpool, key: String? = pub, files: Int = 96) = DiagUploader(File(dir, "up"), spool, { DiagSeal.publicKey(key) }, { "abcd1234abcd1234" }, maxOutboxFiles = files)
+    private fun uploader(spool: DiagSpool, key: String? = pub, files: Int = 96, signer: DiagSigner? = device) =
+        DiagUploader(File(dir, "up"), spool, { DiagSeal.publicKey(key) }, { "abcd1234abcd1234" }, { signer }, maxOutboxFiles = files)
     private fun open(f: MemDrive.F) = DiagSeal.open(f.bytes, pair.private)!!
 
     @Test fun offlineInterruptedAndRepeatedUploadsNeverLoseOrDuplicateABatch() {
@@ -148,6 +163,7 @@ class DiagnosticsTest {
         val secret = "VendorSecretValue-998877"; DiagRedact.register(secret)
         Diag.error(DiagCat.INVERTER, "vendor.status", "failed with $secret")
         val up = uploader(spool); val drive = MemDrive()
+        Diag.flush()
         assertNotNull(up.seal(1_765_400_000_000, critical = false, app = "1.0.1", build = 1))
         assertEquals(0L, spool.size())
         // Offline: every call fails; the batch stays in the outbox.
@@ -198,7 +214,7 @@ class DiagnosticsTest {
         assertEquals(3, names.size); assertTrue(names.any { it.endsWith("-c.smd") })
         spool.append("{\"n\":9}", t); t += 60_000
         val drive = MemDrive(); up.seal(t, false, "1.0.1", 1); up.upload(drive, sleep = {})
-        val heads = drive.batches().map { open(it).first }
+        val heads = drive.batches().map { open(it).header }
         assertTrue("the loss is reported to the intake", heads.any { it.getInt("droppedBatches") > 0 })
     }
 
@@ -210,5 +226,74 @@ class DiagnosticsTest {
         drive.files["other"] = MemDrive.F("other", "notes.txt", up.folder(drive), false, "x".toByteArray())
         assertEquals(2, up.retention(drive, now))
         assertEquals(3, drive.batches().size); assertTrue(drive.files.containsKey("other"))
+    }
+
+    // ---- audit item 4 regressions
+
+    @Test fun aSealInterruptedBeforeTheBatchIsStoredLosesNoLine() {
+        val spool = DiagSpool(File(dir, "spool")); spool.append("{\"n\":1}", 1); spool.append("{\"crash\":1}", 2, critical = true, sync = true)
+        val failing = object : DiagSigner { override val publicKey = device.publicKey; override fun sign(data: ByteArray): ByteArray = throw java.io.IOException("process killed") }
+        val up = uploader(spool, signer = failing)
+        assertThrows(java.io.IOException::class.java) { up.seal(1_765_400_000_000, false, "1.0.1", 1) }
+        assertTrue("no batch half-written into the outbox", up.pending().isEmpty())
+        // The next run (a new process) still has both lines; the critical one marks the batch critical.
+        val again = uploader(DiagSpool(File(dir, "spool")))
+        val f = again.seal(1_765_400_060_000, false, "1.0.1", 1)!!
+        assertTrue(f.name.endsWith("-c.smd"))
+        val text = DiagSeal.open(f.readBytes(), pair.private)!!.text
+        assertTrue(text.contains("\"n\":1") && text.contains("\"crash\":1"))
+        assertEquals(0L, DiagSpool(File(dir, "spool")).size())
+    }
+
+    @Test fun anUnfinishedCommitOnlyRepeatsLinesNeverLosesThem() {
+        val spool = DiagSpool(File(dir, "spool")); spool.append("{\"n\":1}", 1)
+        val first = spool.snapshot()
+        spool.append("{\"n\":2}", 2)                                   // written after the snapshot: goes to a new segment
+        val second = DiagSpool(File(dir, "spool")).snapshot()          // the process died before commit
+        assertEquals(listOf("{\"n\":1}", "{\"n\":2}"), second.lines)
+        spool.commit(first)
+        assertEquals("only the sealed segment is removed", listOf("{\"n\":2}"), DiagSpool(File(dir, "spool")).snapshot().lines)
+    }
+
+    @Test fun routineVolumeNeverPushesOutACrashReportAndLossesSurviveARestart() {
+        val spool = DiagSpool(File(dir, "spool"), segmentBytes = 1000, maxBytes = 4000, criticalBytes = 2000)
+        spool.append("{\"crash\":\"first\"}", 1, critical = true, sync = true)
+        repeat(500) { spool.append("{\"n\":$it,\"pad\":\"${"x".repeat(80)}\"}", 10L + it) }
+        val snap = DiagSpool(File(dir, "spool"), segmentBytes = 1000, maxBytes = 4000, criticalBytes = 2000).snapshot()
+        assertTrue(snap.critical); assertTrue(snap.lines.contains("{\"crash\":\"first\"}"))
+        assertTrue("routine losses are counted and survive a restart", snap.droppedRoutine > 0)
+        // Critical lines are bounded too, by newer critical lines only.
+        repeat(100) { spool.append("{\"crash\":$it,\"pad\":\"${"y".repeat(60)}\"}", 1000L + it, critical = true) }
+        val s2 = spool.snapshot()
+        assertTrue(s2.droppedCritical > 0); assertTrue(s2.lines.any { it.contains("\"crash\":99") })
+    }
+
+    @Test fun outboxLossesAreRememberedAcrossRestarts() {
+        val spool = DiagSpool(File(dir, "spool")); var t = 1_765_400_000_000
+        val up = uploader(spool, files = 1)
+        repeat(3) { spool.append("{\"n\":$it}", t); t += 60_000; up.seal(t, false, "1.0.1", 1) }
+        spool.append("{\"n\":9}", t); t += 60_000
+        val f = uploader(spool, files = 5).seal(t, false, "1.0.1", 1)!!                   // a new process
+        assertTrue(DiagSeal.open(f.readBytes(), pair.private)!!.header.getInt("droppedBatches") > 0)
+    }
+
+    @Test fun loggingCostsTheCallerAlmostNothingAndCrashesAreWrittenAtOnce() {
+        val written = java.util.Collections.synchronizedList(ArrayList<DiagEvent>())
+        val slow = DiagSink { Thread.sleep(2); written += it }
+        val sink = AsyncDiagSink(slow, capacity = 100)
+        val t0 = System.nanoTime()
+        repeat(5000) { sink.write(DiagEvent(it.toLong(), it.toLong(), DiagLevel.WARN, DiagCat.APP, "x", "", null, "s", "v", 1)) }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("5000 lines took $ms ms on the caller", ms < 1500)
+        sink.write(DiagEvent(9, 9, DiagLevel.CRITICAL, DiagCat.CRASH, "uncaught", "", null, "s", "v", 1))
+        assertEquals("a crash is on disk when write returns", "uncaught", written.last().code)
+        sink.flush()
+        assertTrue("losses from a full queue are reported", written.any { it.code == "diag.overflow" && (it.ctx["count"] as Long) > 0 })
+    }
+
+    @Test fun mainThreadDelaysAreClassified() {
+        assertNull(pk.nisar.solarmaster.data.PerfMonitor.classify(400))
+        assertEquals(DiagLevel.WARN, pk.nisar.solarmaster.data.PerfMonitor.classify(1_600))
+        assertEquals(DiagLevel.ERROR, pk.nisar.solarmaster.data.PerfMonitor.classify(6_000))
     }
 }

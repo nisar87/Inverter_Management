@@ -22,7 +22,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -146,6 +146,13 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       if (req.method === 'GET' && req.url === '/api/device/vendor/credentials') {
         if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
         return send(res, 200, { ok: true, generation: authority.generation, you: me, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
+      }
+      // Audit item 3: the sealed credential vault, for the healthy controller to store in the owner's Drive. Ciphertext only: no phone
+      // holds the vault key, and the OpenAI key inside never reaches a phone in readable form.
+      if (req.method === 'GET' && req.url === '/api/device/vault') {
+        if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
+        let v = null; try { v = vault ? vault.current() : null; } catch (e) { return send(res, 503, { ok: false, reason: 'vault_unavailable' }); }
+        return v ? send(res, 200, { ok: true, installation: v.installation, seq: v.seq, vault: v.vault }) : send(res, 404, { ok: false, reason: 'vault_not_initialized' });
       }
       if (req.method === 'POST' && req.url === '/api/device/pair/create') {
         if (!pairing) return send(res, 404, { error: 'Pairing is not configured' });
@@ -385,7 +392,15 @@ if (require.main === module) {
     if (!/^https:\/\//.test(publicUrl || '')) { console.error('TLS_MODE=proxy needs PUBLIC_URL=https://...'); process.exit(1); }
     bind = '127.0.0.1';
   } else { console.error('Set TLS_MODE=local (with HOST_NAMES) or TLS_MODE=proxy (with an https PUBLIC_URL).'); process.exit(1); }
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls });
+  // Audit item 3: the server seals its own configuration into the vault (after `node vault.js init`), now and once a day.
+  const { VaultState, installationOf } = require('./vault');
+  const vaultState = new VaultState(e.VAULT_STATE_FILE || path.join(__dirname, 'vault-state.json'));
+  let vaultCurrent = null;
+  const resealVault = () => { try { vaultCurrent = vaultState.refresh(process.env, installationOf({ tlsInstallation: tls && tls.installation, publicUrl })); }
+    catch (err) { console.error('Vault: ' + err.message); vaultCurrent = null; } };
+  resealVault(); setInterval(resealVault, 86_400_000);
+  const vault = { current: () => vaultCurrent };
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault });
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
     try { tls.completeRotationIfDue(); tls.ensureCertificate(); server.setSecureContext(tls.serverOptions()); }

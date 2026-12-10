@@ -105,10 +105,10 @@ object ArchiveRepository {
     /** Once a day; safe to call every tick (runs on the experience worker). */
     fun maybeRun(now: Long) {
         val day = MeterAccounting.date(now).toString()
-        // M06: once a day the separate credential vault is re-sealed if the credentials changed (independent of the archive).
-        if (VaultRepository.on && Store.s("vault_day", "") != day) {
+        // Audit item 3: once a day the controlling phone stores the server's sealed credential vault, if it changed.
+        if (DeviceLinkRepository.member && Store.s("vault_day", "") != day) {
             Store.quiet("vault_day", day)
-            ExperienceRepository.run { runCatching { service()?.let { VaultRepository.refreshIfChanged(it, now) } }.onFailure { Diag.caught(DiagCat.BACKUP, "vault.refresh", it) } }
+            ExperienceRepository.run { runCatching { service()?.let { VaultRepository.sync(it, now) } }.onFailure { Diag.caught(DiagCat.BACKUP, "vault.sync", it) } }
         }
         if (!configured || !mayWrite()) return
         if (Store.s(k("ran_day"), "") == day) return

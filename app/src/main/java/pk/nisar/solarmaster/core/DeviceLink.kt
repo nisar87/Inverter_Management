@@ -196,6 +196,9 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST","/api/device/finance/projection",request){SharedFinanceCodec.ack(it)}
     }
 
+    /** Audit item 3: the server's sealed credential vault (ciphertext; healthy controller only). */
+    fun vault(): LinkResult<String> = call("GET", "/api/device/vault", null) { j -> j.optString("vault").takeIf { j.optBoolean("ok") && it.isNotEmpty() } }
+
     /** FINAL-07: the optional AI. Read-only; never a path to equipment or settings. */
     /** LAI-03: the controller's structured consultation; never retried automatically (it may cost money). */
     fun aiConsult(body: JSONObject): LinkResult<Pair<String, JSONObject?>> =

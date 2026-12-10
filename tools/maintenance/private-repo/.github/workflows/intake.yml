@@ -1,6 +1,12 @@
 # Copy to the PRIVATE repository nisar87/solar-master-diagnostics (see docs/MAINTENANCE_SETUP.md).
-# Secrets there: GDRIVE_SA_JSON (service-account key; the account can only VIEW the SolarMaster-diagnostics folder) and
-# DIAG_PRIVATE_KEY (from maint.keygen). Nothing here can read the archive, the credential vault or any installation credential.
+#
+# Secrets: GDRIVE_SA_JSON (service-account key; the account can only VIEW the SolarMaster-diagnostics folder) and DIAG_PRIVATE_KEY.
+# Variables (set by the owner after reviewing the code — audit item 5):
+#   INTAKE_TOOLS_COMMIT  full 40-character commit of nisar87/Inverter_Management whose tools/maintenance was reviewed
+#   INTAKE_TOOLS_TREE    `git rev-parse <commit>:tools/maintenance` at that commit (the reviewed tree)
+# The secrets are given to the code only after both pins match. Third-party code is installed only with pinned hashes.
+# Raw diagnostic lines never enter Git: they live in the expiring artifact "diagnostics-store" (30 days). Git holds only the
+# sanitized ledger (aggregates, events, the device registry, the index of processed batches).
 name: Diagnostics intake
 on:
   schedule:
@@ -8,39 +14,62 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
-concurrency: intake
+  actions: read
+concurrency:
+  group: intake
+  cancel-in-progress: false
 jobs:
   intake:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check the pins
+        run: |
+          [[ "${{ vars.INTAKE_TOOLS_COMMIT }}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::INTAKE_TOOLS_COMMIT is not a full commit id"; exit 1; }
+          [[ "${{ vars.INTAKE_TOOLS_TREE }}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::INTAKE_TOOLS_TREE is not set"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: nisar87/Inverter_Management
-          ref: main
+          ref: ${{ vars.INTAKE_TOOLS_COMMIT }}
           path: tool
-          sparse-checkout: tools/maintenance
-      - run: pip install --quiet "cryptography>=42" "google-auth>=2.30" "requests>=2.32"
-      - name: Fetch, open and file new batches
+          persist-credentials: false
+      - name: Verify the reviewed code and install pinned dependencies
+        run: |
+          set -e
+          cd tool
+          test "$(git rev-parse HEAD)" = "${{ vars.INTAKE_TOOLS_COMMIT }}"
+          test "$(git rev-parse HEAD:tools/maintenance)" = "${{ vars.INTAKE_TOOLS_TREE }}" || { echo "::error::tools/maintenance differs from the reviewed tree"; exit 1; }
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r tools/maintenance/requirements-intake.txt
+      - name: Previous diagnostics store (expiring artifact)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/raw"
+          id=$(gh run list --workflow intake.yml --status success --limit 1 --json databaseId -q '.[0].databaseId' || true)
+          [ -n "$id" ] && gh run download "$id" -n diagnostics-store -D "$RUNNER_TEMP/raw" || echo "No earlier store (first run, or it expired)."
+      - name: Fetch, verify and file new batches
         env:
           GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
           DIAG_PRIVATE_KEY: ${{ secrets.DIAG_PRIVATE_KEY }}
-        run: cd tool/tools/maintenance && python3 -m maint.intake "$GITHUB_WORKSPACE"
-      - name: Update the issue ledger and schedule
-        run: cd tool/tools/maintenance && python3 -m maint.triage update "$GITHUB_WORKSPACE"
-      - name: Keep 90 days of lines
+        run: cd tool/tools/maintenance && "$RUNNER_TEMP/venv/bin/python" -m maint.intake "$GITHUB_WORKSPACE" "$RUNNER_TEMP/raw"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: diagnostics-store
+          path: ${{ runner.temp }}/raw
+          retention-days: 35
+          if-no-files-found: ignore
+      - name: Commit the ledger (agent events are separate files, so a rebase never conflicts)
         run: |
-          python3 - <<'PY'
-          import datetime, glob, os
-          cut = (datetime.date.today() - datetime.timedelta(days=90)).isoformat()
-          for p in glob.glob("diagnostics/*.jsonl"):
-              if os.path.basename(p)[:10] < cut:
-                  os.remove(p)
-          PY
-      - name: Commit
-        run: |
-          rm -rf tool
+          set -e
           git config user.name "diagnostics-intake"; git config user.email "intake@users.noreply.github.com"
-          git add -A diagnostics ledger
-          git diff --cached --quiet || { git commit -q -m "Diagnostics intake $(date -u +%FT%TZ)"; git push -q; }
+          for attempt in 1 2 3 4 5; do
+            git add -A ledger
+            git diff --cached --quiet && exit 0
+            git commit -q -m "Diagnostics intake $(date -u +%FT%TZ)"
+            if git push -q; then exit 0; fi
+            git reset -q --soft HEAD~1 && git stash -q && git pull -q --rebase && git stash pop -q
+            (cd tool/tools/maintenance && "$RUNNER_TEMP/venv/bin/python" -m maint.triage fold "$GITHUB_WORKSPACE")
+          done
+          echo "::error::could not push the ledger"; exit 1

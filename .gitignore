@@ -20,3 +20,5 @@ server/*.env
 *.env
 *.smv
 *.smd
+vault-state.json
+server/vault-state.json

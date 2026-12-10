@@ -1,30 +1,39 @@
 'use strict';
-// M06: the optional encrypted credential recovery vault, in the SAME format the phone writes (core/CredentialVault.kt), so either side
-// can open the other's vault when the phone, the server or both are lost.
+// M06 / audit item 3: the encrypted credential recovery vault. The SERVER is its only author: it holds every server credential
+// (including the OpenAI key), so the vault restores the complete server configuration. Phones never open it.
 //
-//   { "v":1, "kind":"solar-master-vault", "created":ms, "kdf":"PBKDF2-SHA256", "iter":N, "salt":b64,
-//     "keyNonce":b64, "wrappedKey":b64,   AES-256-GCM(KEK, dataKey, aad "solar-master-vault|key|v1"), KEK = PBKDF2(recovery key)
-//     "nonce":b64, "data":b64 }           AES-256-GCM(dataKey, JSON contents, aad "solar-master-vault|data|v1")
+// Format (v2):
+//   { "v":2, "kind":"solar-master-vault", "installation":"inst-…|origin-…", "seq":N, "created":ms, "kdf":"PBKDF2-SHA256", "iter":N,
+//     "salt":b64, "keyNonce":b64, "wrappedKey":b64,   AES-256-GCM(KEK, dataKey, aad "solar-master-vault|key|v2"), KEK = PBKDF2(recovery key)
+//     "nonce":b64, "data":b64 }                       AES-256-GCM(dataKey, contents, aad "solar-master-vault|data|v2|<installation>|<seq>")
+// The installation and the sequence number are authenticated: a vault cannot be relabelled for another installation or replayed
+// as newer than it is. The recovery key (26 characters, shown once by `init`) is never stored anywhere by the software.
 //
-// The vault recovery key (26 characters, shown once) is never written next to the vault. A vault holds credentials and connection
-// settings ONLY. It never holds the authority journal, device credentials, pending commands or commissioning approvals, so restoring
-// it never restores who controls the installation: phones must be enrolled again by the owner and switching stays as commissioned.
+// The server keeps the random data key in its private state file (chmod 600, next to server.env), so it can re-seal by itself
+// whenever the configuration changes; the sequence number rises each time. The controlling phone fetches the sealed vault over the
+// authenticated device channel and stores it in the owner's Drive (SolarMaster-vault/<installation>/), never replacing a newer one.
+// The sequence number is at least the sealing time in seconds, so a vault sealed by a rebuilt server is newer than the old one.
 //
-// CLI (run on the server host; values are never printed):
-//   node vault.js seal <env-file> <out.smv>       seals the allowlisted server settings; prints a NEW recovery key once
-//   node vault.js open <vault.smv> <env-file>     asks for the recovery key on stdin, writes the settings to <env-file> (chmod 600)
+// A vault holds configuration and credentials only: never the authority journal, device credentials, pending commands or
+// commissioning approvals. Restoring it therefore never restores who controls the installation: phones are enrolled again.
+//
+// CLI (server host; values are never printed):
+//   node vault.js init                         creates the vault state; prints the vault recovery key ONCE
+//   node vault.js open <vault.smv> <env-file>  asks for the recovery key on stdin; writes the settings (chmod 600) atomically
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RECOVERY_CHARS = 26;
 const ITERATIONS = 210000;
-const AAD_KEY = Buffer.from('solar-master-vault|key|v1');
-const AAD_DATA = Buffer.from('solar-master-vault|data|v1');
-// What a vault may carry. Anything else in a vault is ignored on restore.
+const AAD_KEY = Buffer.from('solar-master-vault|key|v2');
+const aadData = (installation, seq) => Buffer.from(`solar-master-vault|data|v2|${installation}|${seq}`);
+// What a vault may carry (all of it server configuration). Anything else in a vault is ignored on restore.
 const SERVER_FIELDS = ['SOLAR_API_KEY', 'TUYA_DEVICE_ID', 'TUYA_LOCAL_KEY', 'PASSCODE_HASH', 'OPENAI_API_KEY', 'AI_ENABLED', 'AI_MODEL',
   'AI_INPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK', 'AI_CAP_MICRO_USD', 'TLS_MODE', 'HOST_NAMES', 'PUBLIC_URL'];
 const NEVER = ['authority', 'deviceToken', 'device_token', 'pendingCommands', 'commands', 'commissioning', 'controller', 'AUTHORITY_FILE'];
+const INSTALLATION = /^(inst-[a-f0-9]{32}|origin-[a-f0-9]{16})$/;
 
 function newRecoveryKey() {
   let s = '';
@@ -46,72 +55,128 @@ function ungcm(key, nonce, aad, sealed) {
   return Buffer.concat([d.update(sealed.subarray(0, sealed.length - 16)), d.final()]);
 }
 
-/** Contents are cleaned before sealing: forbidden fields are refused outright. */
+/** The installation a server belongs to, in the phone's own scope format (DeviceLinkRepository.installationScope). */
+function installationOf({ tlsInstallation, publicUrl }) {
+  if (tlsInstallation) return 'inst-' + tlsInstallation;
+  if (publicUrl) return 'origin-' + crypto.createHash('sha256').update(publicUrl).digest('hex').slice(0, 16);
+  return null;
+}
+
 function clean(contents) {
   const json = JSON.stringify(contents);
   for (const f of NEVER) if (new RegExp(`"${f}"`).test(json)) throw new Error(`a vault never carries ${f}`);
   return contents;
 }
 
-function seal(contents, recovery, { iterations = ITERATIONS, now = Date.now() } = {}) {
-  const r = normalize(recovery); if (!r) throw new Error('invalid recovery key');
-  const salt = crypto.randomBytes(16), keyNonce = crypto.randomBytes(12), nonce = crypto.randomBytes(12), dataKey = crypto.randomBytes(32);
-  const out = { v: 1, kind: 'solar-master-vault', created: now, kdf: 'PBKDF2-SHA256', iter: iterations, salt: salt.toString('base64'),
-    keyNonce: keyNonce.toString('base64'), wrappedKey: gcm(kek(r, salt, iterations), keyNonce, AAD_KEY, dataKey).toString('base64'),
-    nonce: nonce.toString('base64'), data: gcm(dataKey, nonce, AAD_DATA, Buffer.from(JSON.stringify(clean(contents)))).toString('base64') };
-  dataKey.fill(0);
-  return JSON.stringify(out);
+/** Atomic: temporary file, fsync, rename, fsync of the directory. A crash leaves the old file or the new one, never a mix. */
+function writeAtomic(file, text, mode = 0o600) {
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  const fd = fs.openSync(tmp, 'wx', mode);
+  try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+  try { const d = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch (e) { /* not supported */ }
 }
 
-/** The contents, or null for a wrong key or an altered vault. */
+/** Key material for a new vault: a random data key wrapped by a new recovery key. */
+function newKeys(iterations = ITERATIONS) {
+  const recovery = newRecoveryKey(), salt = crypto.randomBytes(16), keyNonce = crypto.randomBytes(12), dataKey = crypto.randomBytes(32);
+  return { recovery, dataKey, wrap: { iter: iterations, salt: salt.toString('base64'), keyNonce: keyNonce.toString('base64'),
+    wrappedKey: gcm(kek(recovery, salt, iterations), keyNonce, AAD_KEY, dataKey).toString('base64') } };
+}
+
+function seal(contents, dataKey, wrap, { installation, seq, now = Date.now() }) {
+  if (!INSTALLATION.test(installation || '')) throw new Error('a vault belongs to an authenticated installation');
+  if (!(Number.isInteger(seq) && seq > 0)) throw new Error('bad sequence');
+  const nonce = crypto.randomBytes(12);
+  return JSON.stringify({ v: 2, kind: 'solar-master-vault', installation, seq, created: now, kdf: 'PBKDF2-SHA256', ...wrap,
+    nonce: nonce.toString('base64'), data: gcm(dataKey, nonce, aadData(installation, seq), Buffer.from(JSON.stringify(clean(contents)))).toString('base64') });
+}
+
+/** Public, unauthenticated outline of a vault (installation and sequence), for storage decisions; null if malformed. */
+function outline(text) {
+  try {
+    const v = JSON.parse(text);
+    if (v.v !== 2 || v.kind !== 'solar-master-vault' || !INSTALLATION.test(v.installation) || !Number.isInteger(v.seq) || v.seq < 1) return null;
+    return { installation: v.installation, seq: v.seq, created: v.created };
+  } catch (e) { return null; }
+}
+
+/** { contents, installation, seq }, or null for a wrong key or an altered or relabelled vault. */
 function open(text, recovery) {
   try {
     const r = normalize(recovery); if (!r) return null;
     const v = JSON.parse(text);
-    if (v.v !== 1 || v.kind !== 'solar-master-vault' || !(v.iter >= 100000 && v.iter <= 5000000)) return null;
+    if (!outline(text) || !(v.iter >= 100000 && v.iter <= 5000000)) return null;
     const b = (k) => Buffer.from(v[k], 'base64');
     const dataKey = ungcm(kek(r, b('salt'), v.iter), b('keyNonce'), AAD_KEY, b('wrappedKey'));
     if (dataKey.length !== 32) return null;
-    return JSON.parse(ungcm(dataKey, b('nonce'), AAD_DATA, b('data')).toString('utf8'));
+    return { contents: JSON.parse(ungcm(dataKey, b('nonce'), aadData(v.installation, v.seq), b('data')).toString('utf8')), installation: v.installation, seq: v.seq };
   } catch (e) { return null; }
 }
 
-/** Server settings from a vault made by the server or by the phone (inverter key and breaker credentials). */
-function toServerSettings(contents) {
-  const s = {};
-  const src = contents && contents.server ? contents.server : {};
+const toServerSettings = (contents) => {
+  const s = {}; const src = (contents && contents.server) || {};
   for (const k of SERVER_FIELDS) if (typeof src[k] === 'string' && src[k]) s[k] = src[k];
-  if (!s.SOLAR_API_KEY && typeof contents.inverterKey === 'string' && contents.inverterKey) s.SOLAR_API_KEY = contents.inverterKey;
-  if (!s.TUYA_DEVICE_ID && contents.tuya && contents.tuya.id && contents.tuya.key) { s.TUYA_DEVICE_ID = String(contents.tuya.id); s.TUYA_LOCAL_KEY = String(contents.tuya.key); }
   return s;
-}
-
+};
 function fromServerSettings(env) {
   const server = {};
   for (const k of SERVER_FIELDS) if (env[k]) server[k] = env[k];
-  return { v: 1, source: 'server', server };
+  return { v: 2, source: 'server', server };
+}
+const hashOf = (contents) => crypto.createHash('sha256').update(JSON.stringify(contents)).digest('hex');
+
+/**
+ * The server's vault state (a private file). [refresh] re-seals when the configuration or the installation changed and returns the
+ * current sealed vault; it never re-uses a sequence number and writes the state atomically.
+ */
+class VaultState {
+  constructor(file) { this.file = file; }
+  exists() { return fs.existsSync(this.file); }
+  read() {
+    const st = fs.statSync(this.file);
+    if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) throw new Error('vault state must be readable only by its owner (chmod 600)');
+    return JSON.parse(fs.readFileSync(this.file, 'utf8'));
+  }
+  init() {
+    if (this.exists()) throw new Error('a vault already exists here; its key cannot be shown again');
+    const k = newKeys();
+    writeAtomic(this.file, JSON.stringify({ v: 2, dataKey: k.dataKey.toString('base64'), wrap: k.wrap, seq: 0, hash: null, installation: null, sealed: null }));
+    return k.recovery;
+  }
+  refresh(env, installation, now = Date.now()) {
+    if (!this.exists() || !installation) return null;
+    const s = this.read();
+    const contents = fromServerSettings(env); const h = hashOf(contents);
+    if (s.sealed && s.hash === h && s.installation === installation) return { installation, seq: s.seq, vault: s.sealed };
+    const seq = Math.max(s.seq + 1, Math.floor(now / 1000));   // rises across hosts too: a restored server's vault is newer
+    const sealed = seal(contents, Buffer.from(s.dataKey, 'base64'), s.wrap, { installation, seq, now });
+    writeAtomic(this.file, JSON.stringify({ ...s, seq, hash: h, installation, sealed }));
+    return { installation, seq, vault: sealed };
+  }
 }
 
-module.exports = { seal, open, newRecoveryKey, normalize, format, toServerSettings, fromServerSettings, SERVER_FIELDS };
+module.exports = { seal, open, outline, newKeys, newRecoveryKey, normalize, format, toServerSettings, fromServerSettings, installationOf, VaultState, writeAtomic, SERVER_FIELDS };
 
 if (require.main === module) {
   const [cmd, a, b] = process.argv.slice(2);
   const envFile = require('./env-file');
+  const stateFile = process.env.VAULT_STATE_FILE || '/var/lib/solar-master/vault-state.json';
   try {
-    if (cmd === 'seal' && a && b) {
-      const env = envFile.parse(fs.readFileSync(a, 'utf8'));
-      const key = newRecoveryKey();
-      fs.writeFileSync(b, seal(fromServerSettings(env), key), { mode: 0o600, flag: 'wx' });
-      // The only time the key exists outside the owner's notes. It is not written anywhere.
-      process.stdout.write(`Vault written to ${b}. Upload it to the SolarMaster-vault folder in your Google Drive.\n` +
-        `Vault recovery key (write it down; keep it away from the vault and from the archive recovery key):\n  ${format(key)}\n`);
+    if (cmd === 'init') {
+      const key = new VaultState(stateFile).init();
+      // The only time the key exists outside the owner's notes.
+      process.stdout.write(`Vault state created at ${stateFile}. The server seals the vault itself and the controlling phone stores it in Drive.\n` +
+        `Vault recovery key (write it down; keep it away from Drive, from the phone and from the backup recovery key):\n  ${format(key)}\n`);
     } else if (cmd === 'open' && a && b) {
+      if (fs.existsSync(b)) throw new Error(`${b} exists; restore into a new file`);
       const key = fs.readFileSync(0, 'utf8').trim();
-      const c = open(fs.readFileSync(a, 'utf8'), key);
-      if (!c) { console.error('That key does not open this vault, or the vault was altered.'); process.exit(1); }
-      const settings = toServerSettings(c);
+      const o = open(fs.readFileSync(a, 'utf8'), key);
+      if (!o) { console.error('That key does not open this vault, or the vault was altered.'); process.exit(1); }
+      const settings = toServerSettings(o.contents);
       envFile.write(b, settings);
-      console.log(`Restored ${Object.keys(settings).length} settings to ${b} (chmod 600). Phones must be enrolled again; no authority was restored.`);
-    } else { console.error('Usage: node vault.js seal <env-file> <out.smv> | node vault.js open <vault.smv> <env-file>  (key on stdin)'); process.exit(2); }
+      console.log(`Restored ${Object.keys(settings).length} settings of ${o.installation} (vault #${o.seq}) to ${b} (chmod 600). ` +
+        'Phones must be enrolled again; no authority, command or approval was restored.');
+    } else { console.error('Usage: node vault.js init | node vault.js open <vault.smv> <env-file>  (key on stdin)'); process.exit(2); }
   } catch (e) { console.error('Vault: ' + e.message); process.exit(1); }
 }

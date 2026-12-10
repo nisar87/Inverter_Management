@@ -10,6 +10,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import org.json.JSONArray
+import pk.nisar.solarmaster.core.AsyncDiagSink
 import pk.nisar.solarmaster.core.Diag
 import pk.nisar.solarmaster.core.DiagCat
 import pk.nisar.solarmaster.core.DiagRedact
@@ -35,6 +36,9 @@ object DiagnosticsRepository {
     private var publicKeyText: String = ""
     /** No Context is kept (only the WorkManager handle), so nothing can leak an Activity. */
     @Volatile private var work: WorkManager? = null
+    @Volatile private var appContext: java.lang.ref.WeakReference<Context>? = null
+    /** The phone's diagnostic signing key (Android Keystore), created on first use. */
+    private val signer by lazy { DiagDeviceKey.signer() }
     const val CRASH_LOOP_COUNT = 3
     const val CRASH_LOOP_WINDOW_MS = 15 * 60_000L
 
@@ -49,12 +53,16 @@ object DiagnosticsRepository {
     fun init(ctx: Context, publicKey: String) {
         publicKeyText = publicKey
         dir = File(ctx.filesDir, "diag").apply { mkdirs() }
+        // Segments of the first diagnostics version lay directly in spool/; they are taken into the new routine part once.
+        File(dir, "spool").listFiles { f -> f.isFile && f.name.startsWith("seg-") }?.forEach { f -> File(dir, "spool/routine").mkdirs(); f.renameTo(File(dir, "spool/routine/${f.name}")) }
         spool = DiagSpool(File(dir, "spool"))
-        uploader = DiagUploader(dir, spool, { DiagSeal.publicKey(publicKeyText) }, ::diagId)
+        uploader = DiagUploader(dir, spool, { DiagSeal.publicKey(publicKeyText) }, ::diagId, { signer })
         work = runCatching { WorkManager.getInstance(ctx.applicationContext) }.getOrNull()
         val build = Updater.installedBuild(ctx)
         Diag.version = "1.0.$build"; Diag.build = build
-        Diag.sink = spool
+        Diag.sink = AsyncDiagSink(spool)
+        PerfMonitor.start(ctx)
+        appContext = ctx.applicationContext.let { java.lang.ref.WeakReference(it) }
         Diag.onCritical = { requestNow() }
         registerSecrets()
         installCrashHandler()
@@ -128,6 +136,8 @@ object DiagnosticsRepository {
         if (!ready) return@correlate DiagUploader.Report(error = "not-started")
         registerSecrets()
         if (!enabled || !configured()) return@correlate DiagUploader.Report(error = if (!enabled) "off" else "no-intake-key")
+        appContext?.get()?.let { c -> runCatching { PerfMonitor.sample(c, now) } }
+        Diag.flush()
         val critical = Store.b("diag_critical_pending", false)
         val sealed = runCatching { uploader.seal(now, critical, Diag.version, Diag.build) }.onFailure { Diag.caught(DiagCat.APP, "diag.seal", it) }.getOrNull()
         if (sealed != null) Store.quiet("diag_critical_pending", false)
