@@ -29,7 +29,6 @@ object TuyaMonitor {
     private var prev: BreakerReading? = null
     private var fails = 0
     @Volatile private var lastPoll = 0L
-    private var lastScan = 0L
 
     val configured: Boolean get() = Store.ready && Store.b("tuya_on", false) && Store.tuyaId.isNotEmpty() && Store.tuyaKey.length == 16 && Store.s("tuya_ip", "").isNotEmpty()
 
@@ -77,13 +76,18 @@ object TuyaMonitor {
                 }
             } catch (e: Exception) {
                 fails++
-                state.value = BreakerState(null, 0, TuyaDecode.Freshness.STALE, "Cannot reach the breaker", generation, now)
-                if (fails >= 3 && now - lastScan > 10 * 60_000L) { lastScan = now; findAgain() }
+                // GAP-17: never scan the network on its own. After repeated failures the owner is told and can search from Settings.
+                state.value = BreakerState(null, 0, TuyaDecode.Freshness.STALE,
+                    if (fails >= 3) "Cannot reach the breaker. If its address changed, use Settings → Find the breaker again." else "Cannot reach the breaker",
+                    generation, now)
             }
         }
     }
 
-    /** Looks for the breaker on this phone's /24 network: only a device that holds the same local key passes the handshake. */
+    /**
+     * Owner-initiated only (GAP-17): looks for the breaker on this phone's /24 network; only a device that holds the same local key passes
+     * the handshake. Hosts are first checked for the Tuya port, so the handshake goes only to devices that offer it.
+     */
     fun findAgain(): String? {
         if (!pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed()) return null
         val me = try {
@@ -96,6 +100,8 @@ object TuyaMonitor {
             val tasks = (1..254).map { n -> Callable<String?> {
                 val host = "$prefix.$n"
                 if(!pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())return@Callable null
+                val open = try { java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(host, pk.nisar.solarmaster.core.TuyaProtocol.PORT), 300); true } } catch (e: Exception) { false }
+                if (!open) return@Callable null
                 try { TuyaSocket(host, connectMs = 300, readMs = 1500).use { TuyaSession(it, Store.tuyaId, Store.tuyaKey).connect() }; host } catch (e: Exception) { null }
             } }
             val found = pool.invokeAll(tasks).mapNotNull { try { it.get() } catch (e: Exception) { null } }.firstOrNull()

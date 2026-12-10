@@ -28,8 +28,7 @@ object SimController {
     fun baseline(meter: Int): Long? = Store.l("ledger_base_$meter", -1).takeIf { it >= 0 }
     fun baselineDate(): LocalDate? = try { Store.s("ledger_base_date", "").takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } } catch (e: Exception) { null }
 
-    fun meterView(meter: Int): LedgerView.Meter =
-        LedgerView.meter(meter, LedgerLog.parse(Store.s("ledger_log", "")), baseline(meter), baselineDate(), LocalDate.now())
+    // GAP-20: meterView() had no callers and was removed.
 
     fun evaluate(force: Boolean = false): Decision? {
         if (!Store.ready) return null

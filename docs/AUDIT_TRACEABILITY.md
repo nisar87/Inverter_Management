@@ -36,7 +36,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 |---|---|---|---|---|
 | GAP-01 / AUD-05 | Linked installations cannot record first or subsequent bills | 6 | IN PROGRESS | Controller records first and later bills with the same identity checks as standalone; server accepts `bill.record` from the controller only, in exact predecessor order. Remaining: billed-month attestation UI on linked installs, meter/source replacement workflow, Compose tests |
 | GAP-02 / AUD-02 | Reclose of an open breaker of unknown cause; full command interlocks | 2 | CI VERIFIED | `c0fd1d5`, `60ce54f`; run 48437783050: JVM 632/632 (26 new: `CommandInterlocksTest`, engine open-cause tests, executor interlock tests), emulator 72/72 |
-| GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | OPEN | |
+| GAP-03 / AUD-06 | No authenticated local HTTPS transport | 7 | IMPLEMENTED | See "Secure local HTTPS" below |
 | GAP-04 / AUD-08 | Secondary phones receive no alerts; shared product completeness | 8 | IMPLEMENTED (alerts) | `alert.event` (controller-only, one fact per firing, retained 60 days); master outbox sent at once and retried from the shared-data loop; other phones log every alert and notify only once and only while recent (6 h), respecting snooze; `SharedAlertsTest` (2), server (+1). Maintenance, bills, meters, days, preferences and finance were already shared |
 | GAP-05 / AUD-12 | Integrated screenshots discarded by CI | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: 42 product-review files pulled and uploaded (emulator-review 5.7 MB) |
 | GAP-06 / AUD-04 | History not bound to installation, equipment, counter and source identity | 5 | CI VERIFIED | `de9e588` + `9873448`, run 48443803437: Room v13 `history_source`, (source, time) keys, legacy UNVERIFIED, owner confirmation, replacement epochs; `HistoryIdentityTest`; device v12→13 identity test. Not yet bound: `day_usage` daily totals (vendor account aggregate) and viewer-side replacement events |
@@ -50,10 +50,10 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-14 / AUD-03 | Command lease taken before the local journal entry; recovery | 3 | CI VERIFIED | `5d48516`, run 48439517794: JVM 642/642, emulator 72/72 (device `UpgradeTest` validates 11→12 against Room). Room v12 operation identity; PREPARED → lease → REQUESTED; NOT_SENT vs UNCONFIRMED; review from a fresh reading, recorded as REVIEWED, never CONFIRMED |
 | GAP-15 / AUD-12 | Backup is plaintext and limited; needs encrypted, versioned recovery | 13 | OPEN | |
 | GAP-16 / AUD-04 | No device upgrade test from released v1; schema history not committed | 5 | CI VERIFIED | run 48443803437: device `releasedV1DatabaseUpgradesThroughEveryMigrationAndKeepsItsHistory` passed; schemas 11–13 committed; 1–10 still to be regenerated from their commits |
-| GAP-17 | Automatic whole-subnet breaker rediscovery | 5 | OPEN | |
+| GAP-17 | Automatic whole-subnet breaker rediscovery | 5 | IMPLEMENTED | No automatic scan: after repeated failures the owner is told to use Settings → Find the breaker again; the owner-initiated search sends a handshake only to hosts that offer the Tuya port |
 | GAP-18 / AUD-08 | Verify existing maintenance/equipment synchronization | 8 | OPEN | |
 | GAP-19 | Energy has 5 and Activity 7 sub-tabs | 14 | OPEN | |
-| GAP-20 | Dead legacy meter engine and unused views | 5 | OPEN | |
+| GAP-20 | Dead legacy meter engine and unused views | 5 | IMPLEMENTED | Removed `MeterEngine.check()` (pump-estimate allowance, no callers), its private helper, and `SimController.meterView()` |
 | GAP-21 | Incomplete local test discovery, unverified lint, stale docs | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: JVM 606/606 by name; emulator 72/72 by name (64 main + 8 Room↔Node); lint Error 0 / Fatal 0 / Warning 28 / Information 1; `npm test` 152/152 |
 | GAP-22 | Physical facts unverified (breaker duty, fault bits, restore, pump restart, battery limits) | 16 | OWNER/PHYSICAL GATE | |
 | AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | OPEN | |
