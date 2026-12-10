@@ -105,6 +105,13 @@ const TYPES = {
 
   // The equipment book (GAP-18): written by the controller only, replicated to every phone. An asset is upserted by id and its
   // revision never goes back; a service record is one fact.
+  // LAI-11: the controller's permanent knowledge, replicated so every phone holds it and a new controller continues from it.
+  // One row of experience, knowledge, consultation or equipment profile per key; a newer copy (by updatedAt) replaces an older one.
+  // Opaque to the server apart from size and shape; written by the current controller only.
+  'knowledge.row': { col: 'knowledge', who: () => 'controller', upsert: (p) => `${p.table}|${p.key}`,
+    check: (p) => only(p, ['table', 'key', 'updatedAt', 'row']) && ['experience_episode', 'knowledge_item', 'ai_consultation', 'equipment_profile'].includes(p.table) &&
+      str(p.key, 200) && p.key.length > 0 && Number.isSafeInteger(p.updatedAt) && p.updatedAt >= 0 && p.row !== null && typeof p.row === 'object' && !Array.isArray(p.row) &&
+      JSON.stringify(p.row).length <= 24_000 },
   'equipment.asset': { col: 'equipBook', who: () => 'controller', upsert: (p) => p.assetId,
     check: (p) => only(p, ['assetId', 'kind', 'revision', 'label', 'purchasedOn', 'installedOn', 'warrantyUntil', 'purchaseCost', 'createdAt', 'retiredOn', 'replacedById']) &&
       UUID.test(p.assetId) && /^[A-Z_]{2,24}$/.test(p.kind) && Number.isSafeInteger(p.revision) && p.revision >= 1 && str(p.label, 80) &&
@@ -385,6 +392,7 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
+    if (type === 'knowledge.row' && u && this.upserts.has(u) && JSON.parse(this.upserts.get(u).c).updatedAt > payload.updatedAt) return { ok: false, reason: 'stale_revision' };
     if (type === 'equipment.asset' && u && this.upserts.has(u)) {
       // An older revision of an asset never replaces a newer one (a delayed retry after an edit).
       const prev = JSON.parse(this.upserts.get(u).c);

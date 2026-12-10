@@ -292,6 +292,27 @@ object RecoveryRepository {
     }
 
     private val stmts = HashMap<String, androidx.sqlite.db.SupportSQLiteStatement>()
+
+    /** LAI-11: applies one replicated knowledge row (column name -> value) with the same newest-wins rule as a restore. */
+    @Synchronized internal fun upsertJson(db: HistoryDatabase, table: String, row: JSONObject): Boolean {
+        val (keys, updated) = NATURAL[table] ?: return false
+        val sql = db.openHelper.writableDatabase
+        val cols = columns(sql, table).filter { it != "id" && row.has(it) }
+        if (keys.any { it !in cols } || updated !in cols) return false
+        stmts.clear()
+        return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
+    }
+
+    /** LAI-11: rows of [table] changed at or after [since] (its own time column), oldest first, as column -> value. */
+    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int): List<Pair<Long, JSONObject>> {
+        val (_, updated) = NATURAL[table] ?: return emptyList()
+        val sql = db.openHelper.readableDatabase
+        val cols = columns(sql, table)
+        return sql.query("SELECT * FROM `$table` WHERE `$updated` >= ? ORDER BY `$updated` LIMIT $limit", arrayOf<Any>(since)).use { c ->
+            buildList { while (c.moveToNext()) { val o = JSONObject(); cols.forEachIndexed { i, col -> if (col != "id") o.put(col, cell(c, i, table, col)) }
+                add(o.getLong(updated) to o) } }
+        }
+    }
     private fun insertIgnore(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>): Boolean {
         val st = stmts.getOrPut("i|$t|$cols") { sql.compileStatement("INSERT OR IGNORE INTO `$t` (${cols.joinToString { "`$it`" }}) VALUES (${cols.joinToString { "?" }})") }
         st.clearBindings(); bindAll(st, values); return st.executeInsert() != -1L

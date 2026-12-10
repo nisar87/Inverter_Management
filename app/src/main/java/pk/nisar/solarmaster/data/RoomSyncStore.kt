@@ -33,6 +33,22 @@ class RoomSyncStore(private val deviceId: String, private val scope: String = "x
     override fun applyEquipmentBook(type: String, payload: org.json.JSONObject) {
         runCatching { pk.nisar.solarmaster.data.db.EquipmentBookRepository.applyRemote(type, payload) }
     }
+    // LAI-11: permanent knowledge replicated to every phone of the installation; per-table watermark of what this phone has sent.
+    private val knowledgeTables = listOf("equipment_profile", "knowledge_item", "experience_episode", "ai_consultation")
+    override fun knowledge(limit: Int): List<Pair<org.json.JSONObject, Pair<String, Long>>> = runCatching {
+        val d = db()
+        knowledgeTables.flatMap { t ->
+            RecoveryRepository.changedRows(d, t, Store.l(ns + "kn_$t", 0), limit).map { (at, row) ->
+                val key = when (t) { "experience_episode" -> row.getString("episodeKey"); "knowledge_item" -> row.getString("knowledgeKey") + "@" + row.getInt("revision")
+                    "ai_consultation" -> row.getString("requestKey"); else -> row.getString("epochId") }
+                org.json.JSONObject().put("table", t).put("key", key.take(200)).put("updatedAt", at).put("row", row) to (t to at)
+            }.filter { it.first.getJSONObject("row").toString().length <= 24_000 }
+        }.take(limit)
+    }.getOrDefault(emptyList())
+    override fun markKnowledgeSent(table: String, updatedAt: Long) { if (updatedAt > Store.l(ns + "kn_$table", 0)) Store.quiet(ns + "kn_$table", updatedAt + 1) }
+    override fun applyKnowledge(payload: org.json.JSONObject) {
+        runCatching { RecoveryRepository.upsertJson(db(), payload.getString("table"), payload.getJSONObject("row")) }
+    }
     override fun applyBudget(type: String, payload: org.json.JSONObject) {
         runCatching {
             if (type == "budget.exception.close") BudgetExceptionRepository.recordClose(payload.getString("exceptionId"))

@@ -4,6 +4,8 @@ import pk.nisar.solarmaster.core.*
 
 /** A phone's local storage, in memory: append-only rows with local ids, the way the Room tables behave. */
 class MemStore(override val installNonce: String = java.util.UUID.randomUUID().toString().replace("-", "")) : SyncStore {
+    val knowledgeRows = LinkedHashMap<String, org.json.JSONObject>()
+    override fun applyKnowledge(payload: org.json.JSONObject) { knowledgeRows[payload.getString("table") + "|" + payload.getString("key")] = payload }
     override var cursor = 0L
     val meter = ArrayList<PortableMeterRow>(); val bills = ArrayList<PortableBill>(); val maint = ArrayList<PortableMaint>()
     private val pushed = HashMap<String, MutableSet<Int>>()

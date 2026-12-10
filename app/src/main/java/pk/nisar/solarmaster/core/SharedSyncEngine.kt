@@ -56,6 +56,10 @@ interface SyncStore {
     fun equipmentBook(): List<Triple<String, JSONObject, String>> = emptyList()
     fun markEquipmentSent(hash: String) {}
     fun applyEquipmentBook(type: String, payload: JSONObject) {}
+    /** LAI-11: permanent knowledge rows this controller has not sent yet: (payload, (table, updatedAt) to mark). */
+    fun knowledge(limit: Int): List<Pair<JSONObject, Pair<String, Long>>> = emptyList()
+    fun markKnowledgeSent(table: String, updatedAt: Long) {}
+    fun applyKnowledge(payload: JSONObject) {}
     /** GAP-07: the owner's budget exception opened or closed. */
     fun applyBudget(type: String, payload: JSONObject) {}
     /** GAP-04: an alert the master raised or cleared. */
@@ -183,6 +187,15 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                 Sent.STOP -> return stopped("The server did not take the equipment book.")
             }
         }
+        // LAI-11: permanent knowledge, oldest change first; a stale copy refused by the server is simply superseded.
+        if (isMaster()) for ((p, mark) in store.knowledge(BATCH)) {
+            if (!more()) return partial()
+            when (send("knowledge.row", p, "kn-" + Integer.toHexString((p.getString("table") + "|" + p.getString("key")).hashCode()) + "-" + p.getLong("updatedAt")) { }) {
+                Sent.OK, Sent.REFUSED -> { store.markKnowledgeSent(mark.first, mark.second); pushed++ }
+                Sent.LATER -> { later++; break }
+                Sent.STOP -> return stopped("The server did not take the learned knowledge.")
+            }
+        }
         // Preferences: a value changed on this phone since it last saw the server's value is sent; the server keeps the latest write.
         val seen = store.lastSeenPrefs(); val sent = LinkedHashMap<String, String>()
         for ((k, v) in store.prefs()) if (k in SHARED_PREFS && seen[k] != v && v.length <= 200) {
@@ -213,6 +226,7 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                         "alert.event" -> { store.applyAlert(e.payload); Applied.EXISTS }
                         "alert.ack" -> { store.applyAlertAck(e.payload.optString("alertId")); Applied.EXISTS }
                         "equipment.asset", "equipment.record" -> { store.applyEquipmentBook(e.type, e.payload); Applied.EXISTS }
+                        "knowledge.row" -> { store.applyKnowledge(e.payload); Applied.EXISTS }
                         "budget.exception", "budget.exception.close" -> { store.applyBudget(e.type, e.payload); Applied.EXISTS }
                         "history.confirm" -> { val q = e.payload
                             DayBinding.Range.parse(q.optString("from") + ".." + q.optString("to"))?.let { store.applyConfirmation(q.optString("kind"), q.optString("equipment"), it) }

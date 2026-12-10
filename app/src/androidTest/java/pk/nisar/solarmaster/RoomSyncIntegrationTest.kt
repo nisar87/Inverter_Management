@@ -156,6 +156,30 @@ class RoomSyncIntegrationTest {
         assertEquals("nothing is sent twice", 5, fresh.bills.size)
     }
 
+    /** LAI-11: the controller's permanent knowledge reaches the other phone once, newest copy wins, and a viewer never writes it. */
+    @Test fun permanentKnowledgeReplicatesFromTheControllerOnlyAndTheNewestCopyWins() {
+        val (master, second, gen) = masterAndSecond()
+        fun episode(updated: Long, status: String) = ExperienceEpisode(episodeKey = "inst|NIGHT_PLAN|9", installation = "inst", kind = "NIGHT_PLAN", startedAt = 1L, endedAt = 2L,
+            equipment = "{}", engineVersion = "e", policyVersion = "p", situation = "{}", features = "{}", strategies = "[]", chosen = "GRID_ON", confidence = "LOW",
+            consultationKey = null, knowledgeUsed = "{}", decisionStatus = "SIMULATED", authority = "controller@1", outcome = null, outcomeStatus = status, objectiveMet = null,
+            permanent = true, createdAt = 1L, updatedAt = updated)
+        db.experience().insertEpisode(episode(100L, "PENDING"))
+        val room = RoomSyncStore("emu-master-0001", "knowledge")
+        val first = SharedSyncEngine(master.link, room, master.id, { gen }, { true }).cycle()
+        assertTrue(first.error, first.ok); assertTrue(first.pushed >= 1)
+        assertEquals(0, SharedSyncEngine(master.link, room, master.id, { gen }, { true }).cycle().pushed)
+        // The outcome arrives: the newer copy replaces the older one on every phone.
+        db.experience().updateEpisode(db.experience().episode("inst|NIGHT_PLAN|9")!!.copy(outcomeStatus = "OBSERVED", outcome = "{}", updatedAt = 200L))
+        assertEquals(1, SharedSyncEngine(master.link, room, master.id, { gen }, { true }).cycle().pushed)
+        val mem = MemStore()
+        assertTrue(SharedSyncEngine(second.link, mem, second.id, { null }, { false }).cycle().ok)
+        assertEquals(1, mem.knowledgeRows.size)
+        assertEquals("OBSERVED", mem.knowledgeRows.values.single().getJSONObject("row").getString("outcomeStatus"))
+        // A viewer cannot write knowledge.
+        val raw = JSONObject().put("table", "experience_episode").put("key", "inst|NIGHT_PLAN|10").put("updatedAt", 1).put("row", JSONObject().put("episodeKey", "x"))
+        assertFalse(second.link.sharedEvent("knowledge.row", raw, "kn-viewer-000001", gen).ok)
+    }
+
     @Test fun anInterruptedPullKeepsTheCursorBehindWhatWasCommittedAndTheNextRunFinishes() {
         val (master, second, gen) = masterAndSecond()
         seedMaster()
