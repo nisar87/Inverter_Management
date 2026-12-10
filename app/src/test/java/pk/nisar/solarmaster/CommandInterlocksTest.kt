@@ -13,7 +13,8 @@ class CommandInterlocksTest {
         openCause = OpenCause.CONTROLLER_CONFIRMED, externalLoadW = 0.0, pumpEvidence = PumpEvidence.CLEAR,
         otherCommandUnresolved = false, remainingHundredths = 5_000, baselineKnown = true,
         minutesSinceSwitch = 60, transitionsLastHour = 0, clockTrusted = true, measuredW = 0.0,
-        commissioning = if (commissioned) CommissioningFacts(motorRestartVerified = true, recoveryPolicyApproved = true) else CommissioningFacts.NONE)
+        commissioning = if (commissioned) CommissioningFacts(motorRestartVerified = true, recoveryPolicyApproved = true) else CommissioningFacts.NONE,
+        reserveLowPct = 80.0, reserveRequiredPct = 50.0, runwayMin = 300)
 
     private fun check(on: Boolean, e: InterlockEvidence) = CommandInterlocks.check(on, e)
 
@@ -120,8 +121,10 @@ class CommandInterlocksTest {
         val codes = mutableSetOf<String>()
         val variants = listOf<(InterlockEvidence) -> InterlockEvidence>(
             { it }, { it.copy(authorityCurrent = null, intentGenerationCurrent = null, breakerClosed = null, faultBits = null, prepaidOn = null,
-                otherCommandUnresolved = null, clockTrusted = null, transitionsLastHour = null, externalLoadW = null) },
+                otherCommandUnresolved = null, clockTrusted = null, transitionsLastHour = null, externalLoadW = null,
+                minutesSinceSwitch = null, reserveLowPct = null, runwayMin = null) },
             { it.copy(faultBits = 1, prepaidOn = true, prepaidKwh = 1.0, otherCommandUnresolved = true, minutesSinceSwitch = 1, transitionsLastHour = 9,
+                reserveLowPct = 30.0, runwayMin = 20,
                 measuredW = 900.0, remainingHundredths = 0, externalLoadW = 3000.0, commissioning = CommissioningFacts.NONE) },
             { it.copy(breakerClosed = !it.breakerClosed!!) })
         for (on in listOf(true, false)) for (v in variants) {
@@ -184,5 +187,31 @@ class CommandInterlocksTest {
         assertFalse(ClockIntegrity().observe(1_000_000_000_000L, 0))
         val c = ClockIntegrity(); assertTrue(c.observe(1_800_000_000_000L, 50_000))
         assertFalse(c.observe(1_800_000_001_000L, 10_000))
+    }
+
+    // ---- CP1-03
+    @Test fun anUnknownTimeSinceTheLastChangeHoldsInBothDirections() {
+        assertTrue("DWELL_UNKNOWN" in check(true, ok(true).copy(minutesSinceSwitch = null)))
+        assertTrue("DWELL_UNKNOWN" in check(false, ok(false).copy(minutesSinceSwitch = null)))
+    }
+
+    @Test fun openingNeedsAKnownSufficientReserveAndRunwayEvenForAnOwnersRequest() {
+        assertTrue("RESERVE_UNKNOWN" in check(false, ok(false).copy(reserveLowPct = null)))
+        assertTrue("RESERVE_UNKNOWN" in check(false, ok(false).copy(reserveLowPct = Double.NaN)))
+        assertTrue("below the dynamic requirement", "RESERVE_LOW" in check(false, ok(false).copy(reserveLowPct = 55.0, reserveRequiredPct = 60.0)))
+        assertTrue("never below the policy level", "RESERVE_LOW" in check(false, ok(false).copy(reserveLowPct = 40.0, reserveRequiredPct = 10.0)))
+        assertTrue("RUNWAY_UNKNOWN" in check(false, ok(false).copy(runwayMin = null)))
+        assertTrue("RUNWAY_SHORT" in check(false, ok(false).copy(runwayMin = 119)))
+        assertTrue("closing does not depend on the battery", check(true, ok(true).copy(reserveLowPct = null, runwayMin = null)).isEmpty())
+        val manualOff = CommandInterlocks.apply(Decision(Action.REQUEST_OFF, listOf("MANUAL_OFF"), false), ok(false).copy(runwayMin = 30))
+        assertEquals(Action.HOLD, manualOff.action); assertTrue("IL_RUNWAY_SHORT" in manualOff.reasons)
+    }
+
+    @Test fun runwayIsTheLowerBoundEnergyAboveTheFloorAtTheObservedLoad() {
+        assertEquals(144, Runway.minutes(50.0, 20.0, 4_800.0, 600.0))           // 30 % of 4.8 kWh = 1440 Wh at 600 W
+        assertEquals(0, Runway.minutes(15.0, 20.0, 4_800.0, 600.0))
+        assertNull(Runway.minutes(null, 20.0, 4_800.0, 600.0)); assertNull(Runway.minutes(50.0, 20.0, null, 600.0))
+        assertNull(Runway.minutes(50.0, 20.0, 4_800.0, null)); assertNull(Runway.minutes(50.0, 20.0, 4_800.0, Double.NaN))
+        assertNull(Runway.minutes(150.0, 20.0, 4_800.0, 600.0)); assertNull(Runway.minutes(50.0, 20.0, 0.0, 600.0))
     }
 }

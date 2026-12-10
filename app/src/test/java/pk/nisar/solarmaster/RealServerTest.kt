@@ -313,7 +313,7 @@ class RealServerTest {
         val (master, second, gen) = twoPhones()
         val breaker = FakeBreaker(closed = false)
         val rq = GridRequests.submit(second.link, true).value!!
-        var asked: Pair<Boolean, Boolean>? = null
+        var asked: Pair<Boolean, Boolean?>? = null
         val out = RequestExecutor(master.link, breaker, { gen }, { 1.0 },
             interlocks = { on, other -> asked = on to other; listOf("OPEN_CAUSE_EXTERNAL_UNEXPLAINED", "MOTOR_RESTART_UNVERIFIED") }).process()
         assertEquals(listOf("REJECTED"), out.map { it.result })

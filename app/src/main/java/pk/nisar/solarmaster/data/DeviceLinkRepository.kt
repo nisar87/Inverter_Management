@@ -92,6 +92,9 @@ object DeviceLinkRepository {
         java.security.MessageDigest.getInstance("SHA-256").digest(
             (id.origin+"|"+id.credential+"|"+generation+"|"+you).toByteArray()
         ).joinToString(""){"%02x".format(it)}
+    /** The scope local evidence is bound to: this installation membership, or this phone alone (CP1-03). */
+    fun evidenceScope(): String = identity()?.let { "i-" + scopeOf(it) } ?: if (member) "member-unlinked" else "standalone"
+
     private fun scopeOf(id: Identity) = java.security.MessageDigest.getInstance("SHA-256").digest((id.origin + "|" + deviceId()).toByteArray()).take(6).joinToString("") { "%02x".format(it) }
     val configured: Boolean get() = identity() != null
     /**
@@ -447,9 +450,15 @@ object DeviceLinkRepository {
     /** Whether this phone may decide right now: standalone, or the freshly confirmed controller of its installation. */
     fun mayDecide(mono: Long = monoClock()): Boolean = DecisionAuthority.mayDecide(member, mayRunAutonomous(mono), state.value.role(mono))
 
-    @Volatile private var gridUnresolved: Pair<Boolean, Long>? = null
+    /** Unresolved-grid evidence from the executor's last page: (unresolved, monotonic time, controller generation). */
+    @Volatile private var gridUnresolved: Triple<Boolean, Long, Long>? = null
     /** Whether a grid request is past authorization or unconfirmed, as last read by the request executor; null when not read recently. */
-    fun gridCommandsUnresolved(mono: Long = monoClock()): Boolean? = gridUnresolved?.takeIf { mono - it.second in 0..30_000L }?.first
+    /** CP1-03: only fresh evidence read under the CURRENT controller generation counts; anything else is unknown. */
+    fun gridCommandsUnresolved(mono: Long = monoClock()): Boolean? {
+        val g = gridUnresolved ?: return null
+        val gen = state.value.status?.generation ?: return null
+        return g.first.takeIf { mono - g.second in 0..15_000L && g.third == gen && mayDecide(mono) }
+    }
 
     /** The shared instruction, only while the server confirmed it recently. Offline or unconfirmed means no shared instruction. */
     fun sharedIntent(mono: Long = monoClock()): Intent? {
@@ -688,7 +697,7 @@ object DeviceLinkRepository {
         try {
             RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
                 interlocks = { on, other -> pk.nisar.solarmaster.service.SimController.interlocksFor(on, other) },
-                onPage = { gridUnresolved = it to monoClock() }).process()
+                onPage = { u -> state.value.status?.generation?.let { g -> gridUnresolved = Triple(u, monoClock(), g) } }).process()
         } catch (e: Exception) { }
     }
 

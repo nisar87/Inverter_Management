@@ -53,8 +53,25 @@ data class InterlockEvidence(
     val clockTrusted: Boolean?,
     /** Active power the breaker reports while it also reports itself open. */
     val measuredW: Double? = null,
-    val commissioning: CommissioningFacts = CommissioningFacts.NONE
+    val commissioning: CommissioningFacts = CommissioningFacts.NONE,
+    /** Lower bound of the battery reserve estimate (CP1-03); opening the breaker needs it known and above the requirement. */
+    val reserveLowPct: Double? = null,
+    /** Dynamic reserve requirement; never below the policy level. */
+    val reserveRequiredPct: Double? = null,
+    /** Minutes the battery, from its lower-bound level down to the runway floor, can carry the observed load alone. */
+    val runwayMin: Int? = null
 )
+
+/** CP1-03: how long the battery alone can carry [loadW] from [lowPct] down to [floorPct]; null when anything is unknown. */
+object Runway {
+    fun minutes(lowPct: Double?, floorPct: Double, bankWh: Double?, loadW: Double?): Int? {
+        if (lowPct == null || bankWh == null || loadW == null || !lowPct.isFinite() || !bankWh.isFinite() || !loadW.isFinite()) return null
+        if (bankWh <= 0 || loadW < 0 || lowPct !in 0.0..100.0) return null
+        val usableWh = (lowPct - floorPct).coerceAtLeast(0.0) / 100.0 * bankWh
+        if (loadW < 1.0) return if (usableWh > 0) Int.MAX_VALUE else 0
+        return (usableWh / loadW * 60.0).coerceAtMost(Int.MAX_VALUE.toDouble()).toInt()
+    }
+}
 
 /**
  * The last gate before a breaker command. Pure: no clock, network or storage. An empty list means no interlock objects;
@@ -90,7 +107,11 @@ object CommandInterlocks {
             false -> Unit
         }
         if (e.clockTrusted != true) out += "CLOCK_UNTRUSTED"
-        if (e.minutesSinceSwitch != null && e.minutesSinceSwitch < p.dwellMin) out += "DWELL"
+        // CP1-03: an unknown time since the last change is not "long ago".
+        when {
+            e.minutesSinceSwitch == null -> out += "DWELL_UNKNOWN"
+            e.minutesSinceSwitch < p.dwellMin -> out += "DWELL"
+        }
         when {
             e.transitionsLastHour == null -> out += "TRANSITION_STATE_UNKNOWN"
             e.transitionsLastHour >= p.maxTransitionsPerHour -> out += "TRANSITION_LIMIT"
@@ -111,6 +132,17 @@ object CommandInterlocks {
             if (!known) out += "EXTERNAL_LOAD_UNKNOWN"
             else if (e.externalLoadW!! >= p.heavyExternalW) out += "HEAVY_LOAD_ACTIVE"
             if (e.pumpEvidence != PumpEvidence.CLEAR) out += "PUMP_EVIDENCE_" + e.pumpEvidence.name
+            // CP1-03: opening leaves the battery carrying the house. Manual and automatic requests alike need the reserve and the
+            // runway positively known and sufficient.
+            val need = maxOf(p.reservePct, e.reserveRequiredPct?.takeIf { it.isFinite() } ?: 0.0).coerceAtMost(100.0)
+            when {
+                e.reserveLowPct == null || !e.reserveLowPct.isFinite() || e.reserveLowPct !in 0.0..100.0 -> out += "RESERVE_UNKNOWN"
+                e.reserveLowPct < need -> out += "RESERVE_LOW"
+            }
+            when {
+                e.runwayMin == null -> out += "RUNWAY_UNKNOWN"
+                e.runwayMin < p.minRunwayMin -> out += "RUNWAY_SHORT"
+            }
         }
         return out
     }
@@ -183,4 +215,83 @@ class ClockIntegrity(private var persistedWallMs: Long? = null, private val maxD
 
     /** Newest wall time seen; persist it so a rollback while the app was stopped is caught at the next start. */
     @Synchronized fun newestWallMs(): Long? = persistedWallMs
+}
+
+/**
+ * CP1-03: the breaker's observed history, bound to one installation scope and one breaker identity. Pure; the caller persists
+ * [encode]. Observation is continuous only while readings arrive at most [CONTINUOUS_MS] apart on a clock that never runs backwards;
+ * across any gap the open cause becomes UNKNOWN (never carried over), a change of position counts as a change at the moment it is seen,
+ * and dwell and transition counts are unknown until the record again covers the period they need.
+ */
+data class BreakerRecord(
+    val scope: String,
+    val lastSeenMs: Long? = null,
+    val lastClosed: Boolean? = null,
+    val continuousSinceMs: Long? = null,
+    val transitionsMs: List<Long> = emptyList(),
+    val openCause: OpenCause? = null,
+    val lastClosedSeenMs: Long? = null
+) {
+    companion object {
+        const val CONTINUOUS_MS = 180_000L
+        private const val KEEP_MS = 2 * 3_600_000L
+
+        fun decode(text: String): BreakerRecord? = runCatching {
+            val f = text.split("|")
+            if (f.size != 7) return null
+            fun l(i: Int) = f[i].ifEmpty { null }?.toLong()
+            val scope = String(f[0].chunked(2).map { it.toInt(16).toByte() }.toByteArray(), Charsets.UTF_8)
+            BreakerRecord(scope, l(1), f[2].ifEmpty { null }?.toBooleanStrict(), l(3),
+                f[4].split(",").filter { it.isNotEmpty() }.map { it.toLong() }, f[5].ifEmpty { null }?.let { OpenCause.valueOf(it) }, l(6))
+        }.getOrNull()
+
+        /** The record for [scope]: a stored record for any other installation or breaker is discarded, never reused. */
+        fun load(text: String, scope: String): BreakerRecord = decode(text)?.takeIf { it.scope == scope } ?: BreakerRecord(scope)
+    }
+
+    fun encode() = listOf(scope.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }, lastSeenMs ?: "", lastClosed ?: "", continuousSinceMs ?: "", transitionsMs.joinToString(","),
+        openCause?.name ?: "", lastClosedSeenMs ?: "").joinToString("|")
+
+    /** One reading of the breaker at [atMs]. A missing reading changes nothing: the gap simply grows. */
+    fun observe(atMs: Long, closed: Boolean?, faultBits: Long?, controllerOffConfirmedAtMs: Long? = null): BreakerRecord {
+        if (closed == null) return this
+        val prev = lastSeenMs
+        if (prev != null && atMs == prev && closed == lastClosed) return this
+        val continuous = prev != null && atMs > prev && atMs - prev <= CONTINUOUS_MS
+        val changed = lastClosed != null && lastClosed != closed
+        val since = if (continuous) continuousSinceMs ?: atMs else atMs
+        val trans = (if (changed) transitionsMs + atMs else transitionsMs).filter { it in (atMs - KEEP_MS)..atMs }
+        val closedSeen = if (closed) atMs else lastClosedSeenMs?.takeIf { it <= atMs }
+        val cause = when {
+            closed -> null
+            faultBits != null && faultBits != 0L -> OpenCause.TRIP_SUSPECTED
+            // Across a gap nothing earlier is trusted: the opening's cause is unknown until seen closed again.
+            !continuous -> OpenCause.UNKNOWN
+            // Continuously open: keep the classification, which can only become more serious (see above).
+            !changed && openCause != null -> openCause
+            else -> OpenCauseClassifier.classify(atMs, faultBits, if (changed) prev else lastClosedSeenMs, controllerOffConfirmedAtMs, null)
+        }
+        return copy(lastSeenMs = atMs, lastClosed = closed, continuousSinceMs = since, transitionsMs = trans, openCause = cause, lastClosedSeenMs = closedSeen)
+    }
+
+    private fun live(nowMs: Long) = lastSeenMs != null && nowMs >= lastSeenMs && nowMs - lastSeenMs <= CONTINUOUS_MS
+    private fun coveredSince(nowMs: Long): Long? = continuousSinceMs?.takeIf { live(nowMs) }
+
+    /** Minutes since the last change; when none is recorded, the minutes of continuous coverage, but only once that covers [dwellMin]. */
+    fun minutesSinceSwitch(nowMs: Long, dwellMin: Int): Int? {
+        val since = coveredSince(nowMs) ?: return null
+        transitionsMs.lastOrNull()?.let { if (it <= nowMs) return ((nowMs - it) / 60_000L).toInt() }
+        val covered = ((nowMs - since) / 60_000L).toInt()
+        return covered.takeIf { it >= dwellMin }
+    }
+
+    /** Changes in the last hour, only while the record covers the whole hour continuously; otherwise unknown. */
+    fun transitionsLastHour(nowMs: Long): Int? {
+        val since = coveredSince(nowMs) ?: return null
+        if (since > nowMs - 3_600_000L) return null
+        return transitionsMs.count { it in (nowMs - 3_600_000L)..nowMs }
+    }
+
+    /** The open cause while observation is live; UNKNOWN once readings have stopped (a later opening could have been anything). */
+    fun openCauseNow(nowMs: Long): OpenCause = if (lastClosed == false && live(nowMs)) openCause ?: OpenCause.UNKNOWN else OpenCause.UNKNOWN
 }

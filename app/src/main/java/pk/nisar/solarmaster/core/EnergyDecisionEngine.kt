@@ -13,7 +13,7 @@ data class Snapshot(
     val remainingHundredths: Long?, val baselineKnown: Boolean,
     val faultOrTrip: Boolean, val prepaidLow: Boolean,
     val solarSustainedMin: Int,                  // minutes the current solar band has held
-    val minutesSinceSwitch: Int?, val transitionsLastHour: Int,
+    val minutesSinceSwitch: Int?, val transitionsLastHour: Int?,
     val commissioning: Commissioning,
     val deficitSustainedMin: Int = 0,            // minutes the battery has really been drawn on (measured discharge, or low solar with demand)
     val batteryDischargeW: Double? = null,       // measured battery discharge power, null = not measured
@@ -30,7 +30,11 @@ data class Policy(
     val maxTransitionsPerHour: Int = 2, val maxDataAgeSec: Long = 180,
     val reservePct: Double = 45.0, val heavyExternalW: Double = 1500.0,
     val minDeficitW: Double = 150.0, val deficitSustainedMin: Int = 5, val minDischargeW: Double = 150.0,
-    val maxReserveUncertaintyPct: Double = 25.0   // engineering defaults, to be validated in shadow mode
+    val maxReserveUncertaintyPct: Double = 25.0,  // engineering defaults, to be validated in shadow mode
+    /** Opening the breaker leaves the battery carrying the whole house: it must be able to for at least this long at the observed load. */
+    val minRunwayMin: Int = 120,
+    /** Battery level treated as empty for the runway (the inverter's own cut-off sits below it). */
+    val runwayFloorPct: Double = 20.0
 )
 
 data class Decision(val action: Action, val reasons: List<String>, val actuate: Boolean)
@@ -81,7 +85,10 @@ object EnergyDecisionEngine {
         val uncertain = s.reserveUncertaintyPct != null && (!s.reserveUncertaintyPct.isFinite() || s.reserveUncertaintyPct > p.maxReserveUncertaintyPct)
         val needPct = maxOf(p.reservePct, s.reserveRequiredPct?.takeIf { it.isFinite() } ?: 0.0).coerceAtMost(100.0)
         val draining = s.batteryDischargeW != null && s.batteryDischargeW.isFinite() && s.batteryDischargeW >= p.minDischargeW
-        if (s.minutesSinceSwitch != null && s.minutesSinceSwitch < p.dwellMin) return d(Action.HOLD, "DWELL")
+        // CP1-03: missing switch history is not "no recent switch".
+        if (s.minutesSinceSwitch == null) return d(Action.HOLD, "DWELL_UNKNOWN")
+        if (s.minutesSinceSwitch < p.dwellMin) return d(Action.HOLD, "DWELL")
+        if (s.transitionsLastHour == null) return d(Action.HOLD, "TRANSITION_STATE_UNKNOWN")
         if (s.transitionsLastHour >= p.maxTransitionsPerHour) return d(Action.HOLD, "TRANSITION_LIMIT")
 
         if (closed) {

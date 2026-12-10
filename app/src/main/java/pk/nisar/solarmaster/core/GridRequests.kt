@@ -73,7 +73,7 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
                        * authorization and again under the dispatch lock immediately before the actuator. The second argument says whether
                        * another grid request is still unresolved. The default refuses: no evidence, no command.
                        */
-                      private val interlocks: (on: Boolean, otherUnresolved: Boolean) -> List<String> = { _, _ -> listOf("EVIDENCE_UNAVAILABLE") },
+                      private val interlocks: (on: Boolean, otherUnresolved: Boolean?) -> List<String> = { _, _ -> listOf("EVIDENCE_UNAVAILABLE") },
                       private val onPage: (unresolved: Boolean) -> Unit = {}) {
     private companion object {
         val UNRESOLVED = setOf("AUTHORIZED", "EXECUTING", "READBACK", "UNCONFIRMED")
@@ -95,6 +95,7 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         val grid = page.requests.filter { it.kind == "grid" }
         // Anything already past authorization, or left unconfirmed, is unresolved for every OTHER request.
         fun unresolvedOtherThan(id: String) = grid.any { it.requestId != id && it.state in UNRESOLVED }
+        // CP1-03: at the moment of use the page is read again; a failed read is "unknown", which holds.
         onPage(grid.any { it.state in UNRESOLVED })
         for (r in grid.filter { it.state in setOf("OPEN", "AUTHORIZED", "EXECUTING", "READBACK") }) {
             val on = r.value == "ON"
@@ -122,6 +123,10 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
         }
         return out
     }
+
+    /** A fresh read of the shared requests, at the moment of use; null (unknown) when it cannot be read. */
+    private fun currentUnresolvedOtherThan(id: String): Boolean? =
+        link.sharedState(FROM_NOW).value?.requests?.filter { it.kind == "grid" }?.any { it.requestId != id && it.state in UNRESOLVED }
 
     private fun run(r: SharedRequest, on: Boolean, gen: Long, otherUnresolved: Boolean): Outcome {
         fun send(type: String, p: JSONObject, op: String) = link.sharedEvent(type, p.put("requestId", r.requestId), op, gen)
@@ -160,7 +165,7 @@ class RequestExecutor(private val link: DeviceLink, private val actuator: GridAc
             synchronized(dispatchLock){
                 if(!fresh())false
                 // Time of check equals time of use: the interlocks are evaluated again here, before the grant is spent.
-                else if(interlocks(on,otherUnresolved).also{blocked=it}.isNotEmpty())false
+                else if(interlocks(on,currentUnresolvedOtherThan(r.requestId)).also{blocked=it}.isNotEmpty())false
                 else if(!ledger.begin(grant.id))false
                 else{
                     ledgerAccepted=true
