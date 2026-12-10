@@ -16,6 +16,7 @@ const { Authority } = require('./authority');
 const { SharedLog } = require('./shared');
 const { MinuteHistory } = require('./minute-history');
 const { SolarOutlook } = require('./solar-outlook');
+const { IntelligenceProjection } = require('./intelligence');
 const { BillingRegistry } = require('./billing-registry');
 const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
@@ -32,6 +33,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
   const solarOutlook=authority?new SolarOutlook({now:now||Date.now,
+    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&
+      authority.status().controllerHealthy&&authority.status().state==='active'}):null;
+  const intelligence=authority?new IntelligenceProjection({now:now||Date.now,
+    equipmentOf:()=>(shared&&shared.equipment&&shared.equipment.get('inverter')||{}).epochId||null,
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&
       authority.status().controllerHealthy&&authority.status().state==='active'}):null;
   const financeProjection=authority&&shared&&billing&&history?new FinanceProjection({
@@ -154,6 +159,17 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           let b;try{b=JSON.parse(await readBody(req,8192));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
           if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
           const r=financeProjection.publish(me,b);
+          return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
+        }
+        return send(res,405,{ok:false,reason:'method'});
+      }
+      if(req.url==='/api/device/product/intelligence'){
+        if(!intelligence)return send(res,404,{ok:false,reason:'unavailable'});
+        if(req.method==='GET')return send(res,200,intelligence.read());
+        if(req.method==='POST'){
+          let b;try{b=JSON.parse(await readBody(req,40*1024));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
+          if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
+          const r=intelligence.publish(me,b);
           return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
         }
         return send(res,405,{ok:false,reason:'method'});

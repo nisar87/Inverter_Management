@@ -201,6 +201,23 @@ class RealServerTest {
         assertFalse(master.link.publishSolarOutlook(gen,now,outlook).ok)
     }
 
+    @Test fun aSecondaryPhoneReadsTheControllersLearnedIntelligenceAndTransferWithdrawsIt(){
+        val (master,second,gen)=twoPhones()
+        val now=System.currentTimeMillis()-1000
+        val snap=SharedIntelligence(now,null,listOf(SharedForecastDay("2026-12-11",6.0,8.0,11.0)),SharedForecastQuality(21,14.0),
+            SharedNight(29_000_000,29_000_660,2.0,2.6,3.2,14),SharedReserve(54.0,listOf("NIGHT_DEMAND_HIGH"),71.0,9.0,"ANCHORED"),null,
+            SharedPlan("GRID_ON","Battery protection keeps the grid on.",emptyList()),null,emptyList(),SharedPump("CLEAR",emptyList()),
+            listOf(SharedReport("daily","2026-12-10","A sunny day.","local",now-5000)))
+        assertFalse(second.link.publishIntelligence(gen,snap).ok)
+        assertTrue(master.link.publishIntelligence(gen,snap).ok)
+        assertTrue(master.link.publishIntelligence(gen,snap).ok)          // repeated delivery is idempotent
+        assertEquals(snap,second.link.intelligence().value!!.snapshot!!.data)
+        val nonce=master.link.beginTransfer(second.id).value!!
+        assertTrue(second.link.acceptTransfer(nonce).ok)
+        assertNull(second.link.intelligence().value!!.snapshot)
+        assertFalse(master.link.publishIntelligence(gen,snap).ok)
+    }
+
     @Test fun minuteHistorySurvivesServerRestartAndIsReadableWithoutVendorKeys(){
         val (master,second,gen)=twoPhones()
         val initial=second.link.minuteHistory(null).value!!

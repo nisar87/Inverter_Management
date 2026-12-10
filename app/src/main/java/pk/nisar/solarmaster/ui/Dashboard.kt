@@ -230,6 +230,7 @@ fun GridControl() {
         Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
         link.notice?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         if (link.linked) Text(roleText(link.role(pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock())), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        if (link.linked) SharedIntelligenceView()
     }
 }
 
@@ -298,5 +299,25 @@ private fun DecisionCard() {
         Text("Why: " + brief.reason, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
         Text("What would change it: " + brief.whatWouldChange, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
         brief.plan?.let { Text(it, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
+    }
+}
+
+
+/** FINAL-02: what the controller phone has learned and decided, shown on a viewer phone instead of learning it again. */
+@Composable fun SharedIntelligenceView() {
+    val received by pk.nisar.solarmaster.data.SharedIntelligenceRepository.state.collectAsState()
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); tick++ } }
+    val shared = remember(received, tick) { pk.nisar.solarmaster.data.SharedIntelligenceRepository.current(received) } ?: return
+    Column(Modifier.padding(top = 10.dp).semantics(mergeDescendants = true) {}) {
+        Text("From the controller phone", color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold)
+        shared.decision?.let { Text("Would do: ${it.reason}", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp)) }
+        shared.plan?.let { Text(it.why, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp)) }
+        Text("Safe reserve tonight: ${shared.reserve.requiredPct.toInt()} %" + (shared.reserve.lowPct?.let { " · battery at least ${it.toInt()} %" } ?: ""),
+            color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
+        shared.night?.let { Text("Tonight's learned demand: ${"%.1f".format(it.lowKwh)}–${"%.1f".format(it.highKwh)} kWh (${it.nights} nights)", color = C.dim, fontSize = T.cap) }
+        shared.forecastDays?.firstOrNull { it.kwh != null }?.let { Text("Learned solar ${it.date}: ${"%.1f".format(it.lowKwh ?: it.kwh)}–${"%.1f".format(it.kwh)} kWh", color = C.dim, fontSize = T.cap) }
+        shared.maintenance.filter { it.status != "OK" }.take(3).forEach { Text("Maintenance: ${it.title} — ${if (it.status == "DUE") "due" else "needs attention"}", color = C.warn, fontSize = T.cap) }
+        shared.pump.abnormal.take(2).forEach { Text(it, color = C.warn, fontSize = T.cap) }
     }
 }

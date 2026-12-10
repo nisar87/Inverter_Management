@@ -196,6 +196,17 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST","/api/device/finance/projection",request){SharedFinanceCodec.ack(it)}
     }
 
+    /** FINAL-02: the controller's shared intelligence. */
+    fun intelligence():LinkResult<SharedIntelligenceRead> =
+        call("GET","/api/device/product/intelligence",null){SharedIntelligenceRead(SharedIntelligenceCodec.read(it))}
+    fun publishIntelligence(generation:Long,snapshot:SharedIntelligence?):LinkResult<Boolean>{
+        val body=runCatching{
+            require(generation>0)
+            JSONObject().put("generation",generation).put("snapshot",snapshot?.let(SharedIntelligenceCodec::encode) ?:JSONObject.NULL)
+        }.getOrNull() ?:return LinkResult(null,400,"invalid")
+        return call("POST","/api/device/product/intelligence",body){(it.get("ok")==true).takeIf{ok->ok}}
+    }
+
     fun solarOutlook():LinkResult<SharedSolarRead> =
         call("GET","/api/device/product/solar",null){SharedSolarCodec.read(it)}
     fun publishSolarOutlook(generation:Long,issuedAt:Long,outlook:SharedSolarOutlook?):LinkResult<Boolean>{

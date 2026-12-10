@@ -17,6 +17,7 @@ object SimController {
     val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
     /** FINAL-01: the unified plan of this tick (requirement, compared strategies, chosen one), from the same context. */
     val plan = kotlinx.coroutines.flow.MutableStateFlow<IntelligencePlan?>(null)
+    @Volatile var lastPumpEvidence: PumpEvidence? = null; private set
     /** GAP-09: the single explanation of [latest], built from the same tick. */
     val brief = kotlinx.coroutines.flow.MutableStateFlow<DecisionBrief?>(null)
     @Volatile private var last = 0L
@@ -127,6 +128,7 @@ object SimController {
             exceptionRemainingHundredths = exceptionRemaining(now)
         )
         lastRequiredPct = required.pct
+        lastPumpEvidence = pumpEvidence
         lastLoadW = liveLoad
         // One membership rule for every entry point: a phone that joined an installation is never standalone, even when its
         // credential, keystore or connection is gone. Without a fresh server confirmation it holds.

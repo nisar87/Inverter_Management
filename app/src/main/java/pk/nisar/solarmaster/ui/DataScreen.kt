@@ -35,6 +35,21 @@ private fun share(ctx: Context, name: String, text: String, mime: String) {
         .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Send file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
+private fun shareFile(ctx: Context, f: File, mime: String) {
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+    ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime)
+        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Send file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+/** FINAL-03: copies a chosen file into private storage with the size limit enforced while copying; null when larger or unreadable. */
+private fun stage(ctx: Context, uri: Uri, limit: Long): File? = runCatching {
+    val f = File(File(ctx.cacheDir, "restore").apply { mkdirs(); listFiles()?.forEach { it.delete() } }, "package")
+    ctx.contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { out ->
+        val buf = ByteArray(64 * 1024); var total = 0L
+        while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > limit) error("too large"); out.write(buf, 0, n) } } } ?: error("unreadable")
+    f
+}.getOrNull()
+
 @Composable
 fun DataScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -46,6 +61,10 @@ fun DataScreen(onBack: () -> Unit) {
     var imp by remember { mutableStateOf<ImportResult?>(null) }
     var importing by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<String?>(null) }
+    var pendingFile by remember { mutableStateOf<File?>(null) }
+    var review by remember { mutableStateOf<Pair<File, pk.nisar.solarmaster.data.RecoveryRepository.Review>?>(null) }
+    var reviewPhrase by remember { mutableStateOf<CharArray?>(null) }
+    var working by remember { mutableStateOf(false) }
     var askBackup by remember { mutableStateOf(false) }
     var phrase by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { all = withContext(Dispatchers.IO) { History.all() } }
@@ -53,7 +72,11 @@ fun DataScreen(onBack: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            // FINAL-03: the size limit is enforced while streaming; a larger file is refused without being read whole.
+            // FINAL-03: a format-3 package is staged privately (size enforced while copying) and validated before anything changes.
+            val staged = withContext(Dispatchers.IO) { stage(ctx, uri, pk.nisar.solarmaster.data.RecoveryRepository.MAX_FILE_BYTES) }
+            if (staged == null) { note = "The file could not be opened, or it is larger than ${pk.nisar.solarmaster.data.RecoveryRepository.MAX_FILE_BYTES / (1024 * 1024)} MB. Nothing was changed."; return@launch }
+            val first = withContext(Dispatchers.IO) { runCatching { staged.bufferedReader().use { pk.nisar.solarmaster.core.RecoveryStream.readBounded(it, 64) } }.getOrNull() }
+            if (first != null && pk.nisar.solarmaster.core.RecoveryStream.isPackage(first)) { pendingFile = staged; return@launch }
             val text = withContext(Dispatchers.IO) { try { ctx.contentResolver.openInputStream(uri)?.use { pk.nisar.solarmaster.core.BoundedRead.text(it, 64L * 1024 * 1024) } } catch (e: Exception) { null } }
             // GAP-15: an encrypted recovery package asks for its passphrase; an older plain backup is still accepted.
             if (text != null && pk.nisar.solarmaster.core.RecoveryPackage.isPackage(text)) { pendingRestore = text; return@launch }
@@ -96,9 +119,13 @@ fun DataScreen(onBack: () -> Unit) {
         confirmButton = { TextButton(enabled = phrase.length >= pk.nisar.solarmaster.core.RecoveryPackage.MIN_PASSPHRASE, onClick = {
             askBackup = false; val p = phrase.toCharArray(); phrase = ""
             scope.launch {
-                val file = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RecoveryRepository.create(p) }.getOrNull() }
-                java.util.Arrays.fill(p, ' ')
-                if (file == null) note = "The recovery file could not be made." else share(ctx, "solar-master-recovery-${LocalDate.now()}.txt", file, "text/plain")
+                working = true
+                val file = withContext(Dispatchers.IO) { runCatching {
+                    val dir = File(ctx.cacheDir, "export").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                    val f = File(dir, "solar-master-recovery-${LocalDate.now()}.txt")
+                    f.bufferedWriter(Charsets.UTF_8).use { pk.nisar.solarmaster.data.RecoveryRepository.create(it, p) }; f }.getOrNull() }
+                java.util.Arrays.fill(p, ' '); working = false
+                if (file == null) note = "The recovery file could not be made." else shareFile(ctx, file, "text/plain")
             }
         }) { Text("Make the file") } },
         dismissButton = { TextButton(onClick = { askBackup = false; phrase = "" }) { Text("Cancel") } })
@@ -108,13 +135,43 @@ fun DataScreen(onBack: () -> Unit) {
         confirmButton = { TextButton(onClick = {
             pendingRestore = null; val p = phrase.toCharArray(); phrase = ""
             scope.launch {
-                note = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RecoveryRepository.restore(text, p) }.getOrElse { "Nothing was restored." } }
+                note = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RecoveryRepository.restoreLegacy(text, p) }.getOrElse { "Nothing was restored." } }
                 java.util.Arrays.fill(p, ' ')
                 all = withContext(Dispatchers.IO) { History.all() }
             }
         }) { Text("Restore") } },
         dismissButton = { TextButton(onClick = { pendingRestore = null; phrase = "" }) { Text("Cancel") } }) }
+    pendingFile?.let { f -> AlertDialog(onDismissRequest = { pendingFile = null; phrase = "" }, title = { Text("Passphrase of the recovery file") },
+        text = { OutlinedTextField(phrase, { phrase = it.take(200) }, label = { Text("Passphrase") }, singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()) },
+        confirmButton = { TextButton(onClick = {
+            pendingFile = null; val p = phrase.toCharArray(); phrase = ""
+            scope.launch {
+                working = true
+                val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.RecoveryRepository.review(f, p) }
+                working = false
+                if (r.ok) { review = f to r; reviewPhrase = p } else { java.util.Arrays.fill(p, ' '); note = r.summary() }
+            }
+        }) { Text("Check the file") } },
+        dismissButton = { TextButton(onClick = { pendingFile = null; phrase = "" }) { Text("Cancel") } }) }
+    review?.let { (f, r) -> AlertDialog(onDismissRequest = { review = null; reviewPhrase?.let { java.util.Arrays.fill(it, ' ') }; reviewPhrase = null },
+        title = { Text("Restore from ${r.createdAtMs?.let { java.time.Instant.ofEpochMilli(it).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDate() } ?: "this file"}?") },
+        text = { Text(r.summary(), fontSize = 13.sp) },
+        confirmButton = { TextButton(onClick = {
+            val p = reviewPhrase ?: return@TextButton; review = null; reviewPhrase = null
+            scope.launch {
+                working = true
+                note = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RecoveryRepository.apply(f, p, r).summary() }
+                    .getOrElse { "The restore stopped before it finished. Nothing in the history was changed; you can safely run it again." } }
+                java.util.Arrays.fill(p, ' '); f.delete(); working = false
+                all = withContext(Dispatchers.IO) { History.all() }
+            }
+        }) { Text("Restore") } },
+        dismissButton = { TextButton(onClick = { review = null; reviewPhrase?.let { java.util.Arrays.fill(it, ' ') }; reviewPhrase = null; f.delete() }) { Text("Cancel") } }) }
+    LaunchedEffect(Unit) { if (withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.RecoveryRepository.interrupted() })
+        note = "A restore was interrupted. Choose the same recovery file again to finish it; nothing will be added twice." }
     Screen("Data", "History, export and backup", action = { Pill("Back", C.dim, onClick = onBack) }) {
+        if (working) Text("Working on the recovery file…", color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
         note?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.batt) { Text(it, color = C.text, fontSize = 13.sp) } }
         Section("Import inverter data")
         GCard(Modifier.fillMaxWidth()) {

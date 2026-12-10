@@ -402,6 +402,10 @@ object Store {
         e.apply(); bump()
     }
 
+    /** FINAL-03: one evidence setting from a recovery package (the caller has checked the key against the evidence allow-list). */
+    fun restoreEvidence(k: String, v: Any) { val e = p.edit(); when (v) { is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v); is Long -> e.putLong(k, v)
+        is Float -> e.putFloat(k, v); is String -> e.putString(k, v) }; e.commit() }
+
     fun daysSnapshot(): List<DayUsage> = days.values.toList()
 
     // ---- alert log
