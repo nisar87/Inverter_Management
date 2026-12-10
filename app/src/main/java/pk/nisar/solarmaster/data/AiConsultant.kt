@@ -7,8 +7,8 @@ import pk.nisar.solarmaster.data.db.*
 
 /**
  * LAI-03: proactive consultation. On the controller only, when AI is turned on, the app asks for outside help by itself when its own
- * intelligence finds the situation unfamiliar, finds similar past nights disagreeing, has just seen a poor outcome, has new battery
- * equipment, or has low confidence. At most one consultation per trigger per day; the same evidence is answered once for all phones
+ * intelligence finds the situation unfamiliar, finds similar past nights disagreeing, has just seen a poor outcome or repeatedly
+ * ineffective plans, sees backup declining, demand clearly above plan, a change of season, new battery equipment, or low confidence. At most one consultation per trigger per day; the same evidence is answered once for all phones
  * by the server. Every consultation is recorded before it is sent and kept with its evidence, provider, model and what became of
  * it; a reply is only ever a suggestion until simulation and measured outcomes support it. When AI is unavailable nothing changes:
  * the local planner keeps its conservative plan.
@@ -18,11 +18,32 @@ object AiConsultant {
         DeviceLinkRepository.liveSession()?.link?.aiConsult(body)?.let { r -> (r.value?.first ?: if (r.unreachable) "unreachable" else (r.reason ?: "error")) to r.value?.second }
     }
 
-    fun trigger(a: SituationAssessment?, lastBadOutcome: Boolean, newBattery: Boolean, confidence: ExperienceModel.Confidence): String? = when {
+    /** Further situations worth outside help, all from measured evidence (LAI-03). */
+    data class Signals(val batteryDeclining: Boolean = false, val abnormalDemand: Boolean = false, val repeatedlyIneffective: Boolean = false,
+                       val seasonChanged: Boolean = false)
+
+    fun signals(recent: List<PastCase>, trend: BatteryTrendReport?, season: String): Signals {
+        val ratios = recent.take(3).mapNotNull { it.actualOverPredicted }
+        return Signals(
+            batteryDeclining = trend?.trend == BackupTrend.DECLINING,
+            // Two or more of the last three nights used clearly more than planned.
+            abnormalDemand = ratios.count { it > 1.25 } >= 2,
+            // The plan left too little reserve on three of the last five judged nights.
+            repeatedlyIneffective = recent.take(5).count { it.reserveConservative == false } >= 3,
+            // The newest judged night belongs to another season than tonight, and enough history exists to say so.
+            seasonChanged = recent.size >= 7 && recent.first().features.season.isNotEmpty() && recent.first().features.season != season)
+    }
+
+    fun trigger(a: SituationAssessment?, lastBadOutcome: Boolean, newBattery: Boolean, confidence: ExperienceModel.Confidence,
+                s: Signals = Signals()): String? = when {
         newBattery -> "NEW_EQUIPMENT"
+        s.repeatedlyIneffective -> "REPEATEDLY_INEFFECTIVE"
         lastBadOutcome -> "POOR_OUTCOME"
+        s.batteryDeclining -> "BATTERY_BEHAVIOUR"
+        s.abnormalDemand -> "ABNORMAL_DEMAND"
         a?.conflicting == true -> "CONFLICTING"
         a?.familiarity == Familiarity.UNFAMILIAR -> "UNFAMILIAR"
+        s.seasonChanged -> "SEASON_CHANGE"
         confidence == ExperienceModel.Confidence.LOW -> "LOW_CONFIDENCE"
         else -> null
     }
@@ -50,7 +71,9 @@ object AiConsultant {
         val a = ExperienceRecall.assessment
         val recent = ExperienceRecall.pastCases(installation, 14)
         val newBattery = db.experience().activeProfile("battery")?.let { now - it.startedAt < 7 * 86_400_000L && it.predecessor != null } ?: false
-        val t = trigger(a, recent.firstOrNull()?.reserveConservative == false, newBattery, ExperienceModel.confidence(plan)) ?: return "no-trigger"
+        val month0 = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
+        val sig = signals(recent, runCatching { BatteryLifetimeRepository.trend(db, installation) }.getOrNull(), ExperienceModel.season(month0))
+        val t = trigger(a, recent.firstOrNull()?.reserveConservative == false, newBattery, ExperienceModel.confidence(plan), sig) ?: return "no-trigger"
         val day = MeterAccounting.date(now).toString()
         val requestKey = "$installation|$t|$day"
         if (db.experience().consultation(requestKey) != null) return "already-today"

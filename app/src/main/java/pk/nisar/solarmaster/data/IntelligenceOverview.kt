@@ -43,11 +43,17 @@ object IntelligenceOverview {
     }
 
     /** LAI-14: one line for Home on what the current plan rests on. */
+    @Volatile private var originCache: Pair<Int, String?>? = null
+    private fun origin(revision: Int): String? = originCache?.takeIf { it.first == revision }?.second
+        ?: runCatching { ExperienceRepository.database()?.experience()?.knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS)?.firstOrNull { it.revision == revision }?.origin }
+            .getOrNull().also { originCache = revision to it }
+
     fun basis(): String? {
         val a = ExperienceRecall.assessment ?: return null
         val h = ExperienceRecall.hypothesis
         return when {
-            h != null -> "Uses tested knowledge (revision ${h.first}) and ${a.matches.size} similar past nights."
+            h != null && origin(h.first) == "AI" -> "Uses an idea from an AI consultation that passed simulation (revision ${h.first}), checked against ${a.matches.size} similar past nights."
+            h != null -> "Uses tested local knowledge (revision ${h.first}) and ${a.matches.size} similar past nights."
             a.familiarity == Familiarity.FAMILIAR -> "Based on ${a.matches.size} similar past nights on this battery."
             a.familiarity == Familiarity.PARTIAL -> "Only a few similar nights so far; the plan keeps extra margin."
             else -> "A new kind of night for this installation: the plan is cautious and the evidence is incomplete."
