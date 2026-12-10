@@ -4,7 +4,9 @@ package pk.nisar.solarmaster.core
  * GAP-09 / AUD-09: one decision, one explanation. Built once per tick from the SAME snapshot and decision the engine used, so the
  * Home card can never disagree with the engine: the action, the main reason, and what would change it. Simulation wording only.
  */
-data class DecisionBrief(val action: String, val reason: String, val whatWouldChange: String, val codes: List<String>, val atMs: Long)
+data class DecisionBrief(val action: String, val reason: String, val whatWouldChange: String, val codes: List<String>, val atMs: Long,
+                         /** FINAL-01: the plan's chosen strategy and why, from the same context. */
+                         val plan: String? = null)
 
 object DecisionBriefs {
     private fun primary(d: Decision): String =
@@ -13,7 +15,7 @@ object DecisionBriefs {
             ?: d.reasons.firstOrNull { it != "INTERLOCK" && it !in setOf("MANUAL_ON", "MANUAL_OFF") }
             ?: d.reasons.firstOrNull() ?: "UNKNOWN"
 
-    fun build(d: Decision, s: Snapshot, intent: Intent, p: Policy, atMs: Long): DecisionBrief {
+    fun build(d: Decision, s: Snapshot, intent: Intent, p: Policy, atMs: Long, plan: IntelligencePlan? = null): DecisionBrief {
         val action = when (d.action) {
             Action.REQUEST_ON -> "Would turn the grid on"
             Action.REQUEST_OFF -> "Would turn the grid off and run on solar and battery"
@@ -45,6 +47,10 @@ object DecisionBriefs {
                     Intent.KEEP_ON, Intent.KEEP_OFF -> "Choosing Auto, or the conditions above changing."
                 }
         }
-        return DecisionBrief(action, reason, change, d.reasons, atMs)
+        val planText = plan?.let { pl -> val name = when (pl.chosen) {
+            Strategy.GRID_ON -> "keep the grid on"; Strategy.SOLAR_BATTERY_THROUGH_NIGHT -> "run on solar and battery through the night"
+            Strategy.SOLAR_BATTERY_THEN_GRID -> "use the battery down to the safe reserve, then the grid"; null -> "no plan" }
+            "Tonight's plan: $name. ${pl.why} Safe reserve tonight: ${pl.requiredReservePct.toInt()} %." }
+        return DecisionBrief(action, reason, change, d.reasons, atMs, planText)
     }
 }

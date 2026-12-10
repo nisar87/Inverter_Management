@@ -297,5 +297,6 @@ private fun DecisionCard() {
         Text(brief.action, color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
         Text("Why: " + brief.reason, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
         Text("What would change it: " + brief.whatWouldChange, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        brief.plan?.let { Text(it, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
     }
 }

@@ -14,8 +14,9 @@ object SimController {
     private val band = SolarBand(Policy().solarOffW)
     private val deficitBand = ConditionBand()
     private val solarPeaks = ArrayDeque<Pair<Long, Double>>()
-    private var loadAvgW: Double? = null     // slow average of whole-house demand, used as the expected overnight load
     val latest = kotlinx.coroutines.flow.MutableStateFlow<Decision?>(null)
+    /** FINAL-01: the unified plan of this tick (requirement, compared strategies, chosen one), from the same context. */
+    val plan = kotlinx.coroutines.flow.MutableStateFlow<IntelligencePlan?>(null)
     /** GAP-09: the single explanation of [latest], built from the same tick. */
     val brief = kotlinx.coroutines.flow.MutableStateFlow<DecisionBrief?>(null)
     @Volatile private var last = 0L
@@ -70,7 +71,6 @@ object SimController {
         liveSolar?.let { solarPeaks.addLast(now to it) }
         while (solarPeaks.isNotEmpty() && now - solarPeaks.first().first > 15 * 60_000L) solarPeaks.removeFirst()
         val shortfall = ShortfallClassifier.classify(liveSolar, liveLoad, dischargeW, solarPeaks.maxOfOrNull { it.second }, deficitMin, base)
-        liveLoad?.let { loadAvgW = loadAvgW?.let { avg -> avg + 0.02 * (it - avg) } ?: it }
         val profile = SystemProfile.current()
         val est = pk.nisar.solarmaster.data.BatteryRepository.simulationEstimate(now)
         // Dynamic reserve from sunset, expected demand, tomorrow's forecast and recent battery stress.
@@ -82,11 +82,6 @@ object SimController {
         val minToSunset = sun?.let { java.time.Duration.between(nowLocal, it.second).toMinutes().toInt() }
         val minToSunrise = sun?.let { val m = java.time.Duration.between(nowLocal, it.first).toMinutes().toInt(); if (m > 0) m else m + 1440 }
         val predictions = pk.nisar.solarmaster.data.WeatherRepository.state.value.predictions
-        fun kwh(p: SolarPrediction) = (p.harvestKwh ?: p.referenceKwh)?.takeIf { it.isFinite() }
-        val tomorrow = predictions.firstOrNull { it.date == today.plusDays(1) }?.let(::kwh)
-        val typical = predictions.mapNotNull(::kwh).takeIf { it.size >= 3 }?.average()
-        val lowVolt = pk.nisar.solarmaster.data.BatteryRepository.state.value.days.takeLast(3).sumOf { it.lowVoltageMinutes }
-        val required = DynamicReserve.required(profile.reservePct, minToSunset, minToSunrise, loadAvgW, profile.bankWh, tomorrow, typical, lowVolt)
         // Pump protection: positive evidence only, from the confirmed load comparison.
         val ls = pk.nisar.solarmaster.data.LoadRepository.state.value
         val comparable = pk.nisar.solarmaster.data.LoadRepository.comparable() && ls.source == pk.nisar.solarmaster.data.Store.loadGeneration()
@@ -95,6 +90,28 @@ object SimController {
             // Any episode counts, including ones too short to display; an unreadable history leaves no episode time and is ruled out below.
             ls.lastEpisodeThroughMs?.let { ((now - it) / 60_000L).toInt().coerceAtLeast(0) },
             PumpProtection.trainingState(ls.trained && comparable, ls.trainedAtMs, now), ls.pattern.takeIf { comparable })
+        val planIntent = pk.nisar.solarmaster.data.DeviceLinkRepository.let { r -> if (r.member) r.decisionIntent(r.monoClock()) ?: Intent.AUTO else intent }
+        // FINAL-01: one source-bound planning context per tick. Learned harvest only (reference potential never stands in for it);
+        // qualified night demand from completed nights (never a running average of daytime load).
+        val night = pk.nisar.solarmaster.data.BatteryRepository.state.value.nightPlan?.demand
+        fun learned(p: SolarPrediction?) = p?.harvestKwh?.takeIf { it.isFinite() && it >= 0 }
+        val todayPrediction = predictions.firstOrNull { it.date == today }
+        val tomorrowPrediction = predictions.firstOrNull { it.date == today.plusDays(1) }
+        val producedToday = Store.days[today.toString()]?.pv
+        val lowVolt = pk.nisar.solarmaster.data.BatteryRepository.state.value.days.takeLast(3).sumOf { it.lowVoltageMinutes }
+        val meterNow = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val recovery = pk.nisar.solarmaster.data.ChargeRecoveryRepository.state.value?.let {
+            RecoveryAdvice(it.phase != RecoveryPhase.WAITING && it.scenario.currentA != null, it.scenario.currentA, it.scenario.reason.name, null) }
+        val ctxPlan = PlanningContext(now, night?.lowKwh, night?.typicalKwh, night?.highKwh, night?.let { (it.toMinute - it.fromMinute) / 60.0 },
+            learned(tomorrowPrediction)?.let { tomorrowPrediction?.lowKwh ?: it }, learned(tomorrowPrediction),
+            learned(todayPrediction)?.let { h -> producedToday?.let { (h - it).coerceAtLeast(0.0) } },
+            est?.lowPct, est?.uncertaintyPct, profile.bankWh.takeIf { it > 0 },
+            (0..1).map { meterNow.current(it, now) }, meterNow.active, marginalPaisaPerKwh = null,
+            pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,
+            policy = Policy(reservePct = profile.reservePct + if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0))
+        val intelligence = IntelligenceEngine.plan(ctxPlan)
+        plan.value = intelligence
+        val required = ReserveRequirement(intelligence.requiredReservePct, intelligence.reserveReasons)
         val snap = Snapshot(
             inverterAgeSec = ageSec, tuyaAgeSec = tuyaAge, breakerClosed = closed,
             solarW = st?.observedPvW, loadW = st?.observedLoadW,
@@ -110,7 +127,7 @@ object SimController {
             exceptionRemainingHundredths = exceptionRemaining(now)
         )
         lastRequiredPct = required.pct
-        lastLoadW = liveLoad?.let { maxOf(it, loadAvgW ?: it) }
+        lastLoadW = liveLoad
         // One membership rule for every entry point: a phone that joined an installation is never standalone, even when its
         // credential, keystore or connection is gone. Without a fresh server confirmation it holds.
         val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
@@ -142,7 +159,8 @@ object SimController {
         record(now, d, snap, mode, roleText)
         latest.value = d
         // GAP-09: the Home card is built from this very snapshot and decision, never recomputed elsewhere.
-        brief.value = DecisionBriefs.build(d, snap, mode, policy, now)
+        brief.value = DecisionBriefs.build(d, snap, mode, policy, now, plan.value)
+        runCatching { pk.nisar.solarmaster.data.PlanOutcomeRepository.tick(now, plan.value, est?.lowPct) }
         return d
     }
 
@@ -234,7 +252,8 @@ object SimController {
         val inputs = equipment + "solar=${s.solarW?.toInt() ?: "-"}W load=${s.loadW?.toInt() ?: "-"}W reserve=${s.reservePct?.toInt() ?: "-"}% " +
             "phone=$role discharge=${s.batteryDischargeW?.toInt() ?: "-"}W need=${s.reserveRequiredPct?.toInt() ?: "-"}% pump=${s.pumpEvidence} shortfall=${s.shortfall} " +
             "breaker=${s.breakerClosed ?: "unknown"} inverterAge=${s.inverterAgeSec ?: "-"}s tuyaAge=${s.tuyaAgeSec ?: "-"}s " +
-            "meterLeft=${s.remainingHundredths?.let { it / 100.0 } ?: "unknown"}kWh"
+            "meterLeft=${s.remainingHundredths?.let { it / 100.0 } ?: "unknown"}kWh" +
+            plan.value.let { p -> " plan=${p?.chosen ?: "-"} planNeed=${p?.requiredReservePct?.toInt() ?: "-"}% planWhy=${p?.reserveReasons?.joinToString("+") ?: "-"}" }
         History.addDecision(DecisionRow(0, now, mode.name, d.action.name, d.reasons.joinToString(","), false, "SIMULATION", inputs))
     }
 }
