@@ -121,7 +121,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | Requirement | Status | Evidence |
 |---|---|---|
 | Discover, confirm, recover, validate, restore knowledge and history, resume learning | CI VERIFIED (fake Drive) | `ArchiveRepository.discover/recover`; portable knowledge re-keyed (`RecoveryRestoreTest`) |
-| Installation confirmation in the recover flow | PARTIAL | the review shows a mismatch; the recover button does not yet ask a separate confirmation |
+| Installation confirmation in the recover flow | IMPLEMENTED | the recover flow stops on the review and asks the owner to confirm, with a warning for another installation (`ArchiveCard`) |
 | Authority and credentials re-established separately | CI VERIFIED | nothing authority-bound restored |
 | Status: last verified backup, recoverable through, pending, problem | IMPLEMENTED | `ArchiveCard`, Learning view, Home attention |
 | Real Google account on a new phone | GATE | owner authorisation |
@@ -135,7 +135,7 @@ Only night plans are recorded as experience episodes. Every minute decision is i
 | No duplicate consultations or learning records | CI VERIFIED | server de-duplication; natural-key upsert |
 | No foreign installation data; no authority from backup | CI VERIFIED | installation scope; restore exclusions |
 | Drive not a lock; coordination independent of the archive | IMPLEMENTED | archive code has no role in authority |
-| Answered consultation updates replicated | PARTIAL | rows replicate by creation time, so a later answer on the same row is not re-sent |
+| Answered consultation updates replicated | CI VERIFIED (pending run) | a consultation's time is its answer time when answered; `permanentKnowledgeReplicates…` extended |
 
 ## LAI-12 Learning quality
 

@@ -271,15 +271,17 @@ object RecoveryRepository {
      * a profile its learned values): the newer copy by its update time wins and the row is never duplicated. Older copies are kept out.
      */
     private val NATURAL = mapOf("experience_episode" to (listOf("episodeKey") to "updatedAt"), "knowledge_item" to (listOf("knowledgeKey", "revision") to "updatedAt"),
-        "ai_consultation" to (listOf("requestKey") to "createdAt"), "equipment_profile" to (listOf("epochId") to "updatedAt"))
+        "ai_consultation" to (listOf("requestKey") to "answeredAt|createdAt"), "equipment_profile" to (listOf("epochId") to "updatedAt"))
 
     /** Inserts, or replaces the existing row with the same natural key when this copy is newer. Returns true when anything changed. */
+    /** A row's time: the first non-null of the listed columns ("answeredAt|createdAt": a consultation changes when it is answered). */
+    private fun timeSql(updated: String) = updated.split("|").let { c -> if (c.size == 1) "`${c[0]}`" else "COALESCE(${c.joinToString { "`$it`" }})" }
     private fun upsertNewer(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, keys: List<String>, updated: String): Boolean {
-        val ki = keys.map { cols.indexOf(it) }; val ui = cols.indexOf(updated)
-        if (ki.any { it < 0 } || ui < 0) return insertIgnore(sql, t, cols, values)
+        val ki = keys.map { cols.indexOf(it) }; val ui = updated.split("|").map { cols.indexOf(it) }
+        if (ki.any { it < 0 } || ui.any { it < 0 }) return insertIgnore(sql, t, cols, values)
         val where = keys.joinToString(" AND ") { "`$it` = ?" }
-        val existing = sql.query("SELECT `$updated` FROM `$t` WHERE $where LIMIT 1", bind(ki.map { values[it] })).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
-        val incoming = (values[ui] as? Number)?.toLong() ?: return false
+        val existing = sql.query("SELECT ${timeSql(updated)} FROM `$t` WHERE $where LIMIT 1", bind(ki.map { values[it] })).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        val incoming = ui.firstNotNullOfOrNull { (values[it] as? Number)?.toLong() } ?: return false
         if (existing != null && existing >= incoming) return false
         val data = cols.indices.filter { cols[it] != "id" }
         if (existing == null) {
@@ -298,7 +300,7 @@ object RecoveryRepository {
         val (keys, updated) = NATURAL[table] ?: return false
         val sql = db.openHelper.writableDatabase
         val cols = columns(sql, table).filter { it != "id" && row.has(it) }
-        if (keys.any { it !in cols } || updated !in cols) return false
+        if (keys.any { it !in cols } || updated.split("|").any { it !in cols }) return false
         stmts.clear()
         return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
     }
@@ -308,9 +310,10 @@ object RecoveryRepository {
         val (_, updated) = NATURAL[table] ?: return emptyList()
         val sql = db.openHelper.readableDatabase
         val cols = columns(sql, table)
-        return sql.query("SELECT * FROM `$table` WHERE `$updated` >= ? ORDER BY `$updated` LIMIT $limit", arrayOf<Any>(since)).use { c ->
+        val time = timeSql(updated)
+        return sql.query("SELECT * FROM `$table` WHERE $time >= ? ORDER BY $time LIMIT $limit", arrayOf<Any>(since)).use { c ->
             buildList { while (c.moveToNext()) { val o = JSONObject(); cols.forEachIndexed { i, col -> if (col != "id") o.put(col, cell(c, i, table, col)) }
-                add(o.getLong(updated) to o) } }
+                add(updated.split("|").first { !o.isNull(it) }.let { o.getLong(it) } to o) } }
         }
     }
     private fun insertIgnore(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>): Boolean {

@@ -34,6 +34,8 @@ fun ArchiveCard() {
     var note by remember { mutableStateOf<String?>(null) }
     var recoveryShown by remember { mutableStateOf<String?>(null) }
     var wantRecover by remember { mutableStateOf(false) }
+    // LAI-10: the owner confirms the installation the archive belongs to before anything is restored.
+    var confirm by remember { mutableStateOf<Pair<RecoveryRepository.Review, kotlinx.coroutines.CompletableDeferred<Boolean>>?>(null) }
     var archives by remember { mutableStateOf<List<String>>(emptyList()) }
     var recoverKey by remember { mutableStateOf("") }
     var next by remember { mutableStateOf<String?>(null) }   // what to do once authorised: "setup" or "recover"
@@ -96,11 +98,19 @@ fun ArchiveCard() {
             scope.launch {
                 note = withContext(Dispatchers.IO) { runCatching {
                     val dir = java.io.File(ctx.cacheDir, "recover").apply { mkdirs() }
-                    archives.firstNotNullOfOrNull { id -> ArchiveRepository.recover(svc, id, recoverKey, dir) { true }.takeIf { !it.startsWith("That recovery key") } }
+                    archives.firstNotNullOfOrNull { id -> ArchiveRepository.recover(svc, id, recoverKey, dir) { review ->
+                        val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        confirm = review to answer
+                        kotlinx.coroutines.runBlocking { answer.await() }.also { confirm = null }
+                    }.takeIf { !it.startsWith("That recovery key") } }
                         ?: "That recovery key does not open any archive in this account."
                 }.getOrElse { "The archive could not be read. Nothing was restored." } }
                 busy = false; wantRecover = false; recoverKey = ""
             }
         }) { Text("Recover") } },
         dismissButton = { TextButton(onClick = { wantRecover = false }) { Text("Cancel") } })
+    confirm?.let { (review, answer) -> AlertDialog(onDismissRequest = {}, title = { Text("Restore this installation?") },
+        text = { Text(review.summary() + (if (review.installationMismatch) "\n\nThis archive belongs to another installation." else ""), fontSize = 13.sp) },
+        confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text(if (review.installationMismatch) "Restore anyway" else "Restore") } },
+        dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("Cancel") } }) }
 }

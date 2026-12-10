@@ -175,6 +175,16 @@ class RoomSyncIntegrationTest {
         assertTrue(SharedSyncEngine(second.link, mem, second.id, { null }, { false }).cycle().ok)
         assertEquals(1, mem.knowledgeRows.size)
         assertEquals("OBSERVED", mem.knowledgeRows.values.single().getJSONObject("row").getString("outcomeStatus"))
+        // A consultation is recorded before it is sent and answered later: the answer reaches every phone too.
+        db.experience().insertConsultation(AiConsultation(requestKey = "inst|UNFAMILIAR|2026-12-10", installation = "inst", trigger = "UNFAMILIAR", schemaVersion = 1,
+            evidence = "{}", provider = null, model = null, response = null, validation = "PENDING", validationReason = "", costMicroUsd = null, createdAt = 300L, answeredAt = null))
+        assertEquals(1, SharedSyncEngine(master.link, room, master.id, { gen }, { true }).cycle().pushed)
+        val asked = db.experience().consultation("inst|UNFAMILIAR|2026-12-10")!!
+        db.experience().updateConsultation(asked.copy(validation = "REJECTED", validationReason = "Reply did not pass validation on the phone.", model = "fake-1", answeredAt = 400L))
+        assertEquals(1, SharedSyncEngine(master.link, room, master.id, { gen }, { true }).cycle().pushed)
+        assertTrue(SharedSyncEngine(second.link, mem, second.id, { null }, { false }).cycle().ok)
+        val c = mem.knowledgeRows.values.map { it.getJSONObject("row") }.single { it.optString("requestKey").isNotEmpty() }
+        assertEquals("the viewer holds the answered copy", "REJECTED", c.getString("validation"))
         // A viewer cannot write knowledge.
         val raw = JSONObject().put("table", "experience_episode").put("key", "inst|NIGHT_PLAN|10").put("updatedAt", 1).put("row", JSONObject().put("episodeKey", "x"))
         assertFalse(second.link.sharedEvent("knowledge.row", raw, "kn-viewer-000001", gen).ok)
