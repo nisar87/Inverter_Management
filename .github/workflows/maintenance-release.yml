@@ -1,0 +1,71 @@
+# M04: publishes an authorized ROUTINE maintenance fix after its complete CI passed. Off until the owner approves the maintenance
+# policy by setting the repository variable MAINTENANCE_AUTOPUBLISH to true. Protected areas (electrical safety, protection limits,
+# switching, authority, security, CI, dependencies) are never published from here; they wait for the owner's review.
+name: Maintenance release
+on:
+  workflow_run:
+    workflows: ["Build APK"]
+    types: [completed]
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+concurrency: maintenance-release
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && (startsWith(github.event.workflow_run.head_branch, 'claude/maint-') || startsWith(github.event.workflow_run.head_branch, 'claude/rollback-'))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Owner policy
+        id: policy
+        run: |
+          if [ "${{ vars.MAINTENANCE_AUTOPUBLISH }}" != "true" ]; then
+            echo "::notice::Unattended publication is off. The pull request waits for the owner."; echo "go=false" >> "$GITHUB_OUTPUT"
+          else echo "go=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.policy.outputs.go == 'true'
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Pull request, tested commit and freshness
+        if: steps.policy.outputs.go == 'true'
+        id: pr
+        run: |
+          set -e
+          json=$(gh pr list --head "$BRANCH" --base main --state open --json number,headRefOid,isCrossRepository --limit 1)
+          n=$(echo "$json" | python3 -c "import json,sys; a=json.load(sys.stdin); print(a[0]['number'] if a and not a[0]['isCrossRepository'] else '')")
+          head=$(echo "$json" | python3 -c "import json,sys; a=json.load(sys.stdin); print(a[0]['headRefOid'] if a else '')")
+          [ -n "$n" ] || { echo "::notice::No open same-repository pull request for $BRANCH"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          # CI must have passed for exactly the commit being merged, and that commit must already contain main (merged tree = tested tree).
+          [ "$head" = "$SHA" ] || { echo "::notice::The pull request moved on after this CI run"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          git fetch -q origin "$SHA"
+          git merge-base --is-ancestor origin/main "$SHA" || { gh pr comment "$n" --body "Maintenance: branch is behind main; rebase and let CI run again."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          echo "n=$n" >> "$GITHUB_OUTPUT"; echo "go=true" >> "$GITHUB_OUTPUT"
+      - name: Gate (from main)
+        if: steps.pr.outputs.go == 'true'
+        id: g
+        run: python3 tools/maintenance/maint/gate.py "$(git merge-base origin/main "$SHA")" "$SHA"
+      - name: Throttle — at most one maintenance release a day, except a rollback
+        if: steps.pr.outputs.go == 'true' && steps.g.outputs.routine == 'true'
+        id: t
+        run: |
+          last=$(gh release list --limit 1 --json createdAt -q '.[0].createdAt' || true)
+          age=$(( $(date +%s) - $(date -d "${last:-1970-01-01}" +%s) ))
+          if [ -z "${{ steps.g.outputs.rollback }}" ] && [ "$age" -lt 86400 ]; then
+            gh pr comment "${{ steps.pr.outputs.n }}" --body "Maintenance: routine and green, waiting for the daily release window."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else echo "go=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Merge and release
+        if: steps.pr.outputs.go == 'true' && steps.g.outputs.routine == 'true' && steps.t.outputs.go == 'true'
+        run: |
+          gh pr merge "${{ steps.pr.outputs.n }}" --squash --match-head-commit "$SHA" --delete-branch
+          # A merge made with this workflow's token does not start workflows by itself; the release build is started explicitly.
+          gh workflow run build.yml --ref main
+      - name: Not routine
+        if: steps.pr.outputs.go == 'true' && steps.g.outputs.routine != 'true'
+        run: |
+          gh pr comment "${{ steps.pr.outputs.n }}" --body "Maintenance: green, but not routine (see the gate output). Waiting for the owner's review."

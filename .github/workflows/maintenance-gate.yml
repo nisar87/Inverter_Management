@@ -1,0 +1,39 @@
+# M04: classifies every maintenance pull request. The gate code is taken from the BASE branch, so a change cannot weaken its own check.
+name: Maintenance gate
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  gate:
+    if: startsWith(github.head_ref, 'claude/maint-') || startsWith(github.head_ref, 'claude/rollback-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.base_ref }}
+          fetch-depth: 0
+      - name: Evaluate the change
+        id: g
+        run: |
+          git fetch -q origin ${{ github.event.pull_request.head.sha }}
+          python3 tools/maintenance/maint/gate.py "$(git merge-base origin/${{ github.base_ref }} ${{ github.event.pull_request.head.sha }})" ${{ github.event.pull_request.head.sha }}
+      - name: Server dependency check (none allowed without review)
+        run: node -e "const p=require('./server/package.json'); if (Object.keys({...p.dependencies,...p.devDependencies}).length) { console.error('server dependencies need owner review'); process.exit(1) }"
+      - name: Label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh label create maintenance-routine --color 0e8a16 --description "Eligible for unattended release" 2>/dev/null || true
+          gh label create needs-owner-review --color d93f0b --description "Protected area or not routine: the owner decides" 2>/dev/null || true
+          if [ "${{ steps.g.outputs.routine }}" = "true" ]; then
+            gh pr edit "$PR" --add-label maintenance-routine --remove-label needs-owner-review || true
+          else
+            gh pr edit "$PR" --add-label needs-owner-review --remove-label maintenance-routine || true
+          fi
+      - name: A credential in the change stops everything
+        if: steps.g.outputs.secret_clean != 'true'
+        run: exit 1

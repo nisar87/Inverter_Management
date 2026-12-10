@@ -50,7 +50,7 @@ object DiagRedact {
 
     fun text(s: String?, max: Int = 300): String {
         if (s == null) return ""
-        var t = s
+        var t: String = s
         for (v in secrets) if (t.contains(v)) t = t.replace(v, MASK)
         for ((re, rep) in patterns) t = re.replace(t, rep)
         return if (t.length > max) t.take(max) + "…" else t

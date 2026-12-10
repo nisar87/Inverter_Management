@@ -1,0 +1,40 @@
+# M04 recovery from a defective update. Android never installs an older build, so a rollback is a NEW build (higher version code)
+# whose code is exactly that of an earlier published release. It is built and fully tested by "Build APK" before it is published,
+# and the phones' updater offers it (hourly while the app is crash-looping). Started by the owner, or by the maintenance agent once
+# the owner has enabled unattended publication.
+name: Maintenance rollback
+on:
+  workflow_dispatch:
+    inputs:
+      to_tag:
+        description: "Earlier release to restore, e.g. v1.0.306"
+        required: true
+permissions:
+  contents: write
+  actions: write
+concurrency: maintenance-release
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.to_tag }}
+    steps:
+      - name: Who may roll back
+        run: |
+          if [ "${{ github.actor }}" != "${{ github.repository_owner }}" ] && [ "${{ vars.MAINTENANCE_AUTOPUBLISH }}" != "true" ]; then
+            echo "::error::Only the owner may roll back while unattended publication is off."; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Restore the release's code as a new commit on main
+        run: |
+          set -e
+          [[ "$TAG" =~ ^v1\.0\.[0-9]+$ ]] || { echo "::error::not a release tag"; exit 1; }
+          gh release view "$TAG" >/dev/null || { echo "::error::$TAG is not a published release"; exit 1; }
+          git read-tree --reset -u "$TAG"
+          git -c user.name="maintenance-rollback" -c user.email="maintenance@users.noreply.github.com" commit -q -m "Roll back to the code of $TAG" || { echo "main already matches $TAG"; exit 0; }
+          test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "$TAG^{tree}")"
+          git push -q origin HEAD:main
+          gh workflow run build.yml --ref main

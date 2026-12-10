@@ -1,0 +1,27 @@
+# Example systemd unit (M05). Install as /etc/systemd/system/solar-master.service on the coordination server host.
+# Every credential lives in /etc/solar-master/server.env (owner solar-master, chmod 600); nothing secret is in this file.
+[Unit]
+Description=Solar Master coordination server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=solar-master
+WorkingDirectory=/opt/solar-master/server
+Environment=SOLAR_ENV_FILE=/etc/solar-master/server.env
+Environment=AUTHORITY_FILE=/var/lib/solar-master/authority.jsonl
+Environment=AI_LEDGER_FILE=/var/lib/solar-master/ai-ledger.jsonl
+Environment=SHARED_FILE=/var/lib/solar-master/shared.jsonl
+Environment=MINUTE_HISTORY_FILE=/var/lib/solar-master/minute-history.jsonl
+Environment=BILLING_EVIDENCE_FILE=/var/lib/solar-master/billing-evidence.jsonl
+Environment=TLS_DIR=/var/lib/solar-master/tls
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/solar-master
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

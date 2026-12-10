@@ -143,5 +143,47 @@ class GateTest(unittest.TestCase):
         self.assertTrue(v["routine"]); self.assertEqual(v["rollback"], "v1.0.300")
 
 
+class WorkflowPolicyTest(unittest.TestCase):
+    """Failed CI, unattended publication and who may act: the release machinery's own conditions."""
+    WF = os.path.join(gate.ROOT, ".github", "workflows")
+
+    def load(self, name):
+        import yaml  # PyYAML ships with the GitHub runner image; skip locally if missing
+        with open(os.path.join(self.WF, name)) as f:
+            return yaml.safe_load(f)
+
+    def setUp(self):
+        try:
+            import yaml  # noqa: F401
+        except ImportError:
+            self.skipTest("PyYAML not installed")
+
+    def test_nothing_is_published_after_failed_ci_or_without_the_owner_policy(self):
+        w = self.load("maintenance-release.yml")
+        job = w["jobs"]["release"]
+        self.assertIn("conclusion == 'success'", job["if"])
+        steps = {st.get("name"): st for st in job["steps"]}
+        self.assertIn("vars.MAINTENANCE_AUTOPUBLISH", steps["Owner policy"]["run"])
+        self.assertIn('[ "$head" = "$SHA" ]', steps["Pull request, tested commit and freshness"]["run"], "only the exact tested commit")
+        self.assertIn("--is-ancestor origin/main", steps["Pull request, tested commit and freshness"]["run"], "merged tree = tested tree")
+        merge = steps["Merge and release"]
+        for cond in ("steps.g.outputs.routine == 'true'", "steps.t.outputs.go == 'true'"):
+            self.assertIn(cond, merge["if"])
+        self.assertIn("--match-head-commit", merge["run"])
+        checkout = [st for st in job["steps"] if "actions/checkout" in str(st.get("uses"))][0]
+        self.assertEqual(checkout["with"]["ref"], "main", "the gate runs from main, never from the change itself")
+
+    def test_the_gate_runs_from_the_base_branch_and_rollback_needs_the_owner_or_the_policy(self):
+        g = self.load("maintenance-gate.yml")["jobs"]["gate"]["steps"][0]
+        self.assertEqual(g["with"]["ref"], "${{ github.base_ref }}")
+        r = self.load("maintenance-rollback.yml")["jobs"]["rollback"]["steps"][0]["run"]
+        self.assertIn("github.repository_owner", r); self.assertIn("MAINTENANCE_AUTOPUBLISH", r)
+
+    def test_the_release_build_only_publishes_on_main_when_the_app_changed(self):
+        b = self.load("build.yml")["jobs"]["build"]["steps"]
+        rel = [st for st in b if "action-gh-release" in str(st.get("uses"))][0]
+        self.assertIn("refs/heads/main", rel["if"]); self.assertIn("steps.need.outputs.release == 'true'", rel["if"])
+
+
 if __name__ == "__main__":
     unittest.main()

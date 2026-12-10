@@ -138,8 +138,17 @@ jobs:
         with:
           name: SolarMaster-apk
           path: SolarMaster-*.apk
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      - name: Release needed?
+        # M04: no release when nothing that goes into the app changed since the last one (e.g. a server-only or documentation fix).
         if: github.ref == 'refs/heads/main'
+        id: need
+        run: |
+          last=$(git tag --list 'v1.0.*' --sort=-v:refname | head -1)
+          if [ -n "$last" ] && git diff --quiet "$last" HEAD -- app/ build.gradle.kts settings.gradle.kts gradle.properties gradle/; then
+            echo "::notice::The app is unchanged since $last: no new release."; echo "release=false" >> "$GITHUB_OUTPUT"
+          else echo "release=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        if: github.ref == 'refs/heads/main' && steps.need.outputs.release == 'true'
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Solar Master 1.0.${{ github.run_number }}
@@ -149,7 +158,8 @@ jobs:
           files: SolarMaster-*.apk
 
   android-device:
-    if: github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
+    # M04: maintenance and rollback branches get the complete device suite before anything can be published.
+    if: startsWith(github.ref, 'refs/heads/claude/maint-') || startsWith(github.ref, 'refs/heads/claude/rollback-') || github.ref == 'refs/heads/chatgpt/commissioning-safety' || github.ref == 'refs/heads/claude/shared-architecture' || github.ref == 'refs/heads/chatgpt/shared-architecture' || github.ref == 'refs/heads/chatgpt/integration' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:

@@ -1,0 +1,46 @@
+# Copy to the PRIVATE repository nisar87/solar-master-diagnostics (see docs/MAINTENANCE_SETUP.md).
+# Secrets there: GDRIVE_SA_JSON (service-account key; the account can only VIEW the SolarMaster-diagnostics folder) and
+# DIAG_PRIVATE_KEY (from maint.keygen). Nothing here can read the archive, the credential vault or any installation credential.
+name: Diagnostics intake
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: intake
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nisar87/Inverter_Management
+          ref: main
+          path: tool
+          sparse-checkout: tools/maintenance
+      - run: pip install --quiet "cryptography>=42" "google-auth>=2.30" "requests>=2.32"
+      - name: Fetch, open and file new batches
+        env:
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          DIAG_PRIVATE_KEY: ${{ secrets.DIAG_PRIVATE_KEY }}
+        run: cd tool/tools/maintenance && python3 -m maint.intake "$GITHUB_WORKSPACE"
+      - name: Update the issue ledger and schedule
+        run: cd tool/tools/maintenance && python3 -m maint.triage update "$GITHUB_WORKSPACE"
+      - name: Keep 90 days of lines
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, os
+          cut = (datetime.date.today() - datetime.timedelta(days=90)).isoformat()
+          for p in glob.glob("diagnostics/*.jsonl"):
+              if os.path.basename(p)[:10] < cut:
+                  os.remove(p)
+          PY
+      - name: Commit
+        run: |
+          rm -rf tool
+          git config user.name "diagnostics-intake"; git config user.email "intake@users.noreply.github.com"
+          git add -A diagnostics ledger
+          git diff --cached --quiet || { git commit -q -m "Diagnostics intake $(date -u +%FT%TZ)"; git push -q; }
