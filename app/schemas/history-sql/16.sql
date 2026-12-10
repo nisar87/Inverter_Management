@@ -43,6 +43,8 @@ CREATE TABLE bill_meter_identity (slot INTEGER NOT NULL, consumerHash TEXT NOT N
 CREATE TABLE "breaker" (`sourceKey` TEXT NOT NULL, `epochSec` INTEGER NOT NULL, `importRaw` INTEGER, `closed` INTEGER, `watts` REAL, `volts` REAL, `amps` REAL, `powerFactor` REAL, `faultBits` INTEGER, `prepaidDeci` INTEGER, `quality` TEXT NOT NULL, PRIMARY KEY(`sourceKey`, `epochSec`));
 -- table confirmed_bill
 CREATE TABLE confirmed_bill (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, meter INTEGER NOT NULL, revision INTEGER NOT NULL, previousId INTEGER, savedAt INTEGER NOT NULL, provenance TEXT NOT NULL, readingDate TEXT NOT NULL, units INTEGER NOT NULL, amount INTEGER NOT NULL, previous INTEGER, current INTEGER, classification TEXT NOT NULL, fpa INTEGER, taxes INTEGER, fees INTEGER, subsidy INTEGER);
+-- table daily_summary
+CREATE TABLE `daily_summary` (`date` TEXT NOT NULL, `minutes` INTEGER NOT NULL, `pvKwh` REAL, `loadKwh` REAL, `chargeAh` REAL, `dischargeAh` REAL, `battMinV` REAL, `battMaxV` REAL, `socMin` REAL, `socMax` REAL, `sources` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`date`));
 -- table day_usage
 CREATE TABLE `day_usage` (`date` TEXT NOT NULL, `pv` REAL NOT NULL, `pvBatt` REAL NOT NULL, `gridBatt` REAL NOT NULL, `battLoad` REAL NOT NULL, `gridLoad` REAL NOT NULL, `outLoad` REAL NOT NULL, `peakPv` REAL NOT NULL, `peakLoad` REAL NOT NULL, PRIMARY KEY(`date`));
 -- table decision

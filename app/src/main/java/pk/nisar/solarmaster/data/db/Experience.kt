@@ -142,3 +142,38 @@ interface ExperienceDao {
     @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND retiredAt IS NULL LIMIT 1") fun activeProfile(kind: String): EquipmentProfile?
     @Query("SELECT * FROM equipment_profile WHERE kind = :kind ORDER BY startedAt") fun profiles(kind: String): List<EquipmentProfile>
 }
+
+/**
+ * LAI-07: a permanent daily summary of trusted minute telemetry, written before any raw minute of that day may be pruned. Coverage
+ * is kept so a partial day is never mistaken for a quiet one; missing values stay null.
+ */
+@Entity(tableName = "daily_summary")
+data class DailySummary(
+    @PrimaryKey val date: String,
+    val minutes: Int,
+    val pvKwh: Double?,
+    val loadKwh: Double?,
+    val chargeAh: Double?,
+    val dischargeAh: Double?,
+    val battMinV: Double?,
+    val battMaxV: Double?,
+    val socMin: Double?,
+    val socMax: Double?,
+    val sources: String,
+    val createdAt: Long,
+)
+
+@Dao
+interface RetentionDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE) fun insertSummary(s: DailySummary): Long
+    @Query("SELECT * FROM daily_summary WHERE date = :date") fun summary(date: String): DailySummary?
+    @Query("SELECT COUNT(*) FROM daily_summary") fun summaries(): Int
+    @Query("SELECT MIN(minute) FROM telemetry") fun firstMinute(): Long?
+    @Query("DELETE FROM telemetry WHERE minute < :beforeMinute") fun pruneTelemetry(beforeMinute: Long): Int
+    @Query("DELETE FROM breaker WHERE epochSec < :beforeSec") fun pruneBreaker(beforeSec: Long): Int
+    @Query("DELETE FROM load_sample WHERE atMs < :beforeMs") fun pruneLoad(beforeMs: Long): Int
+    /** Routine HOLD traces only: requests, alerts and anything an interlock touched are significant and stay. */
+    @Query("DELETE FROM decision WHERE time < :beforeMs AND action = 'HOLD' AND reasons NOT LIKE '%INTERLOCK%' AND reasons NOT LIKE '%FAULT%'")
+    fun pruneRoutineDecisions(beforeMs: Long): Int
+    @Query("SELECT COUNT(*) FROM experience_episode WHERE outcomeStatus = 'PENDING' AND startedAt < :beforeMs") fun openEpisodesBefore(beforeMs: Long): Int
+}

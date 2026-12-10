@@ -211,6 +211,20 @@ fun DataScreen(onBack: () -> Unit) {
                     if (ok) { correctPeriod = ""; correctKwh = "" } }
             }) { Text("Save value") }
         }
+        Section("Keeping and deleting history")
+        GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            var confirmDelete by remember { mutableStateOf(false) }
+            Text("Minute readings are kept for three years; daily summaries, decisions that mattered, learned knowledge, bills, the meter ledger and " +
+                "equipment and maintenance history are kept permanently. You can delete minute readings older than one year now; each day is summarised first.",
+                color = C.dim, fontSize = 13.sp)
+            TextButton(enabled = !Demo.on, onClick = { confirmDelete = true }) { Text("Delete minute readings older than one year") }
+            if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("Delete old minute readings?") },
+                text = { Text("Minute readings before ${LocalDate.now().minusYears(1)} are deleted for good. Daily summaries and everything learned from them stay. Make a recovery file first if you want a copy.") },
+                confirmButton = { TextButton(onClick = { confirmDelete = false
+                    scope.launch { val n = withContext(Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.RetentionRepository.ownerDeleteRaw(LocalDate.now().minusYears(1)) }.getOrDefault(-1) }
+                        note = if (n < 0) "Nothing was deleted: the history could not be opened." else "Deleted $n old readings. Daily summaries were kept." } }) { Text("Delete") } },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } })
+        }
         Section("Import inverter data")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Import a Smart Solar export", if (importing) "Reading…" else "Choose file",

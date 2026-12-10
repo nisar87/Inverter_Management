@@ -164,6 +164,7 @@ object SimController {
         // GAP-09: the Home card is built from this very snapshot and decision, never recomputed elsewhere.
         brief.value = DecisionBriefs.build(d, snap, mode, policy, now, plan.value)
         runCatching { pk.nisar.solarmaster.data.PlanOutcomeRepository.tick(now, plan.value, est?.lowPct) }
+        runCatching { pk.nisar.solarmaster.data.RetentionRepository.maybeRun(now) }
         return d
     }
 

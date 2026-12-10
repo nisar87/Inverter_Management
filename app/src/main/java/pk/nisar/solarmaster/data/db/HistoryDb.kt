@@ -214,6 +214,7 @@ object HistoryMigrations {
         "CREATE UNIQUE INDEX IF NOT EXISTS `index_ai_consultation_requestKey` ON `ai_consultation` (`requestKey`)",
         "CREATE TABLE IF NOT EXISTS `equipment_profile` (`epochId` TEXT NOT NULL, `kind` TEXT NOT NULL, `installation` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `retiredAt` INTEGER, `predecessor` TEXT, `specs` TEXT NOT NULL, `specSource` TEXT NOT NULL, `learned` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`epochId`))",
         "CREATE INDEX IF NOT EXISTS `index_equipment_profile_kind_retiredAt` ON `equipment_profile` (`kind`, `retiredAt`)",
+        "CREATE TABLE IF NOT EXISTS `daily_summary` (`date` TEXT NOT NULL, `minutes` INTEGER NOT NULL, `pvKwh` REAL, `loadKwh` REAL, `chargeAh` REAL, `dischargeAh` REAL, `battMinV` REAL, `battMaxV` REAL, `socMin` REAL, `socMax` REAL, `sources` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`date`))",
     )
     val MIGRATION_15_16 = object : Migration(15,16) {
         override fun migrate(db: SupportSQLiteDatabase) { V15_V16.forEach { db.execSQL(it) } }
@@ -262,11 +263,12 @@ object HistoryMigrations {
     }
 }
 
-@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class, ExperienceEpisode::class, KnowledgeItem::class, AiConsultation::class, EquipmentProfile::class], version = 16, exportSchema = true)
+@Database(entities = [HistorySourceRow::class, DayRow::class, TelemetryRow::class, BreakerRow::class, DecisionRow::class, MeterJournalRow::class, MaintenanceRow::class, LoadSample::class, PumpTraining::class, PumpEpisode::class, InverterOperation::class, DemandEvent::class, BillRecord::class, BillMeterIdentityRow::class, EquipmentAssetRow::class, EquipmentRecordRow::class, BillAuthorityRow::class, ExperienceEpisode::class, KnowledgeItem::class, AiConsultation::class, EquipmentProfile::class, DailySummary::class], version = 16, exportSchema = true)
 abstract class HistoryDatabase : RoomDatabase() {
     abstract fun bills(): BillDao
     abstract fun billAuthority(): BillAuthorityDao
     abstract fun experience(): ExperienceDao
+    abstract fun retention(): RetentionDao
     abstract fun billIdentities(): BillMeterIdentityDao
     abstract fun equipmentBook(): EquipmentBookDao
     abstract fun operations(): OperationDao
@@ -389,7 +391,7 @@ object History {
     fun saveBreaker(row: BreakerRow) { val d = db ?: return; d.breaker().upsert(row.copy(sourceKey = HistorySources.liveKey(d, pk.nisar.solarmaster.core.HistoryIdentity.BREAKER))) }
     fun addDecision(row: DecisionRow) {
         val d = db ?: return
-        io.execute { try { d.decisions().add(row); d.decisions().prune(row.time - 180L * 86_400_000L) } catch (e: Exception) { } }   // IMP-11: half a year for replay and outcome review
+        io.execute { try { d.decisions().add(row) } catch (e: Exception) { } }   // LAI-07: no age-based prune here; see RetentionRepository
     }
     fun decisions(n: Int): List<DecisionRow> = try { db?.decisions()?.latest(n) ?: emptyList() } catch (e: Exception) { emptyList() }
     fun breakerLatest(n: Int): List<BreakerRow> = try { db?.breaker()?.latest(n) ?: emptyList() } catch (e: Exception) { emptyList() }
