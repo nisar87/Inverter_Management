@@ -87,3 +87,9 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 - `AuthorityGateTest#theMasterMayWorkOnlyWhileTheServerKeepsConfirmingIt` failed once on the emulator (run 48443088978, `9873448`) and
   passed on the next run with identical production code (run 48443803437). Treated as intermittent until proven otherwise; the
   manifest now prints failure stacks to the job log so the next occurrence can be diagnosed. Not to be suppressed or retried away.
+
+## Secure local HTTPS (step 7, with the Checkpoint 1 amendments)
+
+| Item | Status | Evidence |
+|---|---|---|
+| AUD-06 / GAP-03 local HTTPS, amendments 1–11 | IMPLEMENTED | `server/tls.js`, `server/server.js` (`TLS_MODE`), `core/LocalTls.kt`, pairing link `p`/`i`, fingerprint confirmation on the phone; see `docs/LOCAL_TRANSPORT_DESIGN.md` § Implementation; `server/test/tls.test.js` (4), `LocalHttpsTest` (6) |

@@ -125,8 +125,11 @@ object SharedProjection {
 }
 
 /** The QR/deep link a new phone opens: `solarmaster://pair?s=<origin>&c=<code>`. The code is the only secret in it. */
-data class PairingLink(val server: String?, val code: String) {
-    fun toUri(): String = if (server == null) code else "solarmaster://pair?s=" + java.net.URLEncoder.encode(server, "UTF-8") + "&c=" + code
+data class PairingLink(val server: String?, val code: String,
+                       /** Local HTTPS: the host's full SPKI pin and installation id, confirmed by the owner before pairing. */
+                       val pin: String? = null, val installation: String? = null) {
+    fun toUri(): String = if (server == null) code else "solarmaster://pair?s=" + java.net.URLEncoder.encode(server, "UTF-8") + "&c=" + code +
+        (if (pin != null && installation != null) "&p=" + java.net.URLEncoder.encode(pin, "UTF-8") + "&i=" + installation else "")
 }
 
 object PairingLinks {
@@ -139,6 +142,10 @@ object PairingLinks {
         val q = t.substringAfter('?').split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
         val code = q["c"]?.takeIf { CODE.matches(it) } ?: return null
         val server = q["s"]?.let { ServerUrl.normalize(it) ?: return null }
-        return PairingLink(server, code)
+        // A pin and an installation id come together, only with a server, and only well-formed; anything else is not a pairing link.
+        val pin = q["p"]; val inst = q["i"]
+        if ((pin == null) != (inst == null)) return null
+        if (pin != null && (server == null || !TlsPins.valid(pin) || !TlsPins.validInstallation(inst))) return null
+        return PairingLink(server, code, pin, inst)
     }
 }

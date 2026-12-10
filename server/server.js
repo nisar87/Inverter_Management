@@ -5,6 +5,7 @@
 //   PASSCODE_HASH        output of: node hash.js <passcode>
 //   PORT                 default 8080
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
@@ -20,7 +21,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -51,7 +52,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     req.on('aborted',()=>fail(new Error('Request aborted')));
     req.on('error',fail);
   });
-  const linkFor = (r) => (r.ok && publicUrl ? { ...r, link: `solarmaster://pair?s=${encodeURIComponent(publicUrl)}&c=${r.code}` } : r);
+  // With a local TLS identity the link also carries the full pin and the installation id, and the owner sees the full fingerprint.
+  const linkFor = (r) => (r.ok && publicUrl ? { ...r,
+    link: `solarmaster://pair?s=${encodeURIComponent(publicUrl)}&c=${r.code}` + (tls ? `&p=${encodeURIComponent(tls.pin)}&i=${tls.installation}` : ''),
+    ...(tls ? { fingerprint: tls.hello().fingerprint, installation: tls.installation } : {}) } : r);
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 
   const handle = async (req, res) => {
@@ -70,6 +74,11 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
       const r = pairing.redeem({ code: b.code, deviceId: b.deviceId, name: b.name });
       return send(res, r.ok ? 200 : r.reason === 'rate_limited' ? 429 : r.reason === 'invalid_code' ? 403 : 409, r.ok ? { ...r, server: publicUrl } : { ok: false, reason: r.reason });
+    }
+    if (req.method === 'GET' && req.url === '/api/hello') {
+      // Unauthenticated and credential-free: over the pinned channel a phone checks that this is ITS installation before it sends
+      // any credential (CP1 HTTPS amendment 3). Carries the signed rotation announcement, if one is pending.
+      return tls ? send(res, 200, tls.hello()) : send(res, 404, { error: 'No local TLS identity' });
     }
     if (req.url.startsWith('/api/device/')) {
       // A phone proves who it is with the credential issued at enrollment. Any device id in the body is ignored.
@@ -204,7 +213,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         }
         return send(res, 404, { error: 'Not found' });
       }
-      if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0 });
+      if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0, ...(tls ? { installation: tls.installation } : {}) });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
@@ -279,9 +288,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     return send(res, 404, { error: 'Not found' });
   };
   // Any unexpected failure (for example an unwritable journal) refuses the request instead of acting on it or crashing.
-  const server = http.createServer((req, res) => {
+  const listener = (req, res) => {
     handle(req, res).catch(() => { if (!res.headersSent) send(res, 503, { error: 'Temporarily unavailable' }); else res.end(); });
-  });
+  };
+  const server = tls ? https.createServer(tls.serverOptions(), listener) : http.createServer(listener);
   /** One collector at a time: the host asks the vendor only while no master phone has reported recently. */
   const tickVendor = () => (!apiKey || (authority && authority.generation > 0) ? undefined : poller.tick());   // collector mode: no host polling once a master exists
   return { server, poller, sessions, tickVendor };
@@ -318,10 +328,30 @@ if (require.main === module) {
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
     lookupBill:(meter,date)=>shared.latestBillEvidence(meter,date)});
   const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl: e.PUBLIC_URL || null, tuya });
+  // Transport (CP1 HTTPS amendments): exactly one explicit mode, never a silent plain-HTTP default.
+  //  local: HTTPS with this host's own pinned certificate for HOST_NAMES (LAN), the default for a private installation.
+  //  proxy: an existing public HTTPS installation behind a reverse proxy; plain HTTP is bound to 127.0.0.1 only.
+  let tls = null, bind = undefined, publicUrl = e.PUBLIC_URL || null;
+  if (e.TLS_MODE === 'local') {
+    const { TlsIdentity } = require('./tls');
+    const names = (e.HOST_NAMES || '').split(',').map((x) => x.trim()).filter(Boolean);
+    try { tls = new TlsIdentity({ dir: e.TLS_DIR || path.join(__dirname, 'tls'), names, openssl: e.OPENSSL || 'openssl' }); }
+    catch (err) { console.error('Local HTTPS could not start: ' + err.message + '. OpenSSL must be installed on the host.'); process.exit(1); }
+    publicUrl = `https://${names[0]}:${process.env.PORT || 8443}`;
+    console.log('Host fingerprint (compare on the phone): ' + tls.hello().fingerprint);
+  } else if (e.TLS_MODE === 'proxy') {
+    if (!/^https:\/\//.test(publicUrl || '')) { console.error('TLS_MODE=proxy needs PUBLIC_URL=https://...'); process.exit(1); }
+    bind = '127.0.0.1';
+  } else { console.error('Set TLS_MODE=local (with HOST_NAMES) or TLS_MODE=proxy (with an https PUBLIC_URL).'); process.exit(1); }
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls });
+  if (tls) setInterval(() => {
+    // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
+    try { tls.completeRotationIfDue(); tls.ensureCertificate(); server.setSecureContext(tls.serverOptions()); }
+    catch (err) { console.error('TLS maintenance failed: ' + err.message); }
+  }, 86_400_000);
   setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
-  server.listen(process.env.PORT || 8080, () => console.log('Solar Master server listening'));
+  server.listen(process.env.PORT || (tls ? 8443 : 8080), bind, () => console.log('Solar Master server listening'));
 }
 
 module.exports = { create };

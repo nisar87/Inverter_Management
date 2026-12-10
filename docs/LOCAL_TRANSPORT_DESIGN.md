@@ -100,3 +100,43 @@ test key, replacing the plain-HTTP harness.
 ## Owner impact
 
 One extra step at pairing: compare a short fingerprint shown on both screens. No accounts, domains or fees.
+
+## Implementation (after review at Checkpoint 1)
+
+The eleven approved amendments, and where each is implemented:
+
+1. **No custom DER encoder.** Certificates come from the host's OpenSSL (`server/tls.js`, `execFileSync`, no shell). If OpenSSL is missing, the server refuses to start in local mode and says why.
+2. **Full pin.** The pin is the full SHA-256 of the SPKI. The owner sees the complete 64-character fingerprint, in groups, on the host (start-up log and pairing reply) and on the phone (pairing screen). Pairing is enabled only after the owner ticks "every group matches". The QR or link carries the full pin (`p`) and the installation id (`i`).
+3. **One bound identity.** Certificate, installation, origin and credential are bound together. The phone stores the anchor (origin, pin, installation) before redeeming a code, and removes it if the redemption fails. Before any credential leaves the phone (including the pairing redemption), `PinnedTransport` reads `/api/hello` over the pinned channel and checks the installation id. An anchor counts only for its own origin.
+4. **Certificate and redirect checks.**
+   - Validity dates are checked against the phone's clock.
+   - Hostname verification stays on (OkHttp's verifier, SAN against the origin host).
+   - Redirects are disabled and refused.
+   - Only TLS 1.2 or newer is accepted (`ConnectionSpec.MODERN_TLS` on the phone; `minVersion` on the host).
+5. **Rotation.** Rotation is atomic and replay-protected.
+   - The host generates the next key and announces `{seq, nextPin, notBefore}`. The announcement is signed by the current key, with the sequence strictly increasing and never reused.
+   - The phone accepts an announcement only if all of these hold:
+     - it verifies with the key the phone is pinned to now;
+     - it is for this installation;
+     - its sequence number is greater than any accepted before.
+   - The next key is trusted only from `notBefore`.
+   - After the first handshake with the next key, that key becomes the pin and the old key is never trusted again.
+   - On the host, the key replacement is a single rename.
+6. **Refused versus possibly reached.** A TLS-layer refusal (wrong key, uncovered name, expired certificate, untrusted certificate, wrong installation, redirect) is `TransportRefused` (`LinkResult.refused`, code -2): nothing reached the server. Any other I/O failure (`unreachable`, code 0) may have reached it.
+7. **Pairing codes.** Pairing codes are single-use and live for 5 minutes (unchanged, `server/pairing.js`).
+8. **Compatible mode.** An existing public HTTPS installation uses `TLS_MODE=proxy`: plain HTTP is bound to 127.0.0.1 behind the owner's HTTPS proxy, and phones use the platform's normal certificate checks (no anchor). The host now refuses to start without an explicit `TLS_MODE`.
+9. **Credential custody.** Unchanged in this step. Credentials still live in each phone's encrypted storage and on the host. Moving custody (for example to hardware-backed keys or end-to-end encrypted provisioning) is an architectural change for separate approval.
+10. **No standalone exit.** A TLS refusal is a refusal: the phone stays a member and holds. It never falls back to plain HTTP, to the platform trust store for a pinned origin, or to standalone operation.
+11. **Tests.**
+    - Node `tls.test.js` (4): certificate, names, pin and private key mode; restart and renewal keep the pin; signed rotation with sequence and atomic completion; HTTPS-only serving with an unauthenticated hello.
+    - JVM `LocalHttpsTest`: pins and fingerprints; pairing links; rotation acceptance (signature, sequence, installation, current key, `notBefore`, promotion); the trust manager (pinned key, expiry, empty chain); against the real host over HTTPS, pairing and authenticated calls work, while another key, another installation, another origin and the platform trust store are all refused.
+
+Host configuration in local mode:
+
+```
+TLS_MODE=local
+HOST_NAMES=solar-host.local,192.168.1.20
+PORT=8443
+```
+
+`TLS_DIR` defaults to `server/tls`. Nothing is fetched or paid for.

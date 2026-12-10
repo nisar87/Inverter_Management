@@ -20,11 +20,14 @@ class OkHttpTransport(private val base: String) : Transport {
         val b = Request.Builder().url(base + path)
         if (deviceToken != null) b.header("X-Device-Token", deviceToken)
         if (method == "GET") b.get() else b.method(method, (jsonBody ?: "{}").toRequestBody(json))
-        val reply = client.newCall(b.build()).execute().use { r ->
+        // A TLS failure means nothing reached the server, whatever the mode.
+        val reply = try { client.newCall(b.build()).execute() } catch (e: javax.net.ssl.SSLPeerUnverifiedException) { throw TransportRefused("host name not covered") }
+            catch (e: javax.net.ssl.SSLHandshakeException) { throw TransportRefused("host certificate not trusted") }
+        val result = reply.use { r ->
             val text = r.body?.source()?.let { src -> src.request(256 * 1024); src.buffer.snapshot().utf8() } ?: ""   // never read more than 256 KB
             HttpReply(r.code, text)
         }
-        return reply
+        return result
     }
 }
 
@@ -54,7 +57,18 @@ data class LinkState(
 object DeviceLinkRepository {
     val state = MutableStateFlow(LinkState())
     /** Replaced only by tests, so the real repository logic can be driven without a network. */
-    @Volatile internal var transportFactory: (String) -> Transport = { OkHttpTransport(it) }
+    /**
+     * Local HTTPS (CP1): a host this phone was paired with by QR is trusted by its pinned key and installation id only; any other origin
+     * (an existing public HTTPS installation) uses the platform's normal certificate checks. Transports are reused per origin and anchor.
+     */
+    @Volatile internal var transportFactory: (String) -> Transport = { base -> pinnedOrPublic(base) }
+    private val transports = java.util.concurrent.ConcurrentHashMap<String, Transport>()
+    fun tlsAnchor(): TlsAnchor? = TlsAnchor.decode(Store.s("tls_anchor", ""))
+    @Synchronized private fun saveTlsAnchor(a: TlsAnchor?) { Store.set("tls_anchor", a?.encode() ?: ""); transports.clear() }
+    private fun pinnedOrPublic(base: String): Transport {
+        val a = tlsAnchor()?.takeIf { it.origin == base } ?: return OkHttpTransport(base)
+        return transports.getOrPut(base + "|" + a.pin + "|" + a.installation) { PinnedTransport(base, ::tlsAnchor, { saveTlsAnchor(it) }) }
+    }
     @Volatile internal var monoClock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     @Volatile internal var wallClock: () -> Long = { System.currentTimeMillis() }
 
@@ -265,8 +279,13 @@ object DeviceLinkRepository {
         val link = PairingLinks.parse(input) ?: return "That is not a valid pairing code or link."
         val origin = link.server ?: ServerUrl.normalize(Store.s("server_url", "")) ?: ServerUrl.normalize(defaultServer)
             ?: return "This code does not say which server to use. Open the full link or QR from the master phone."
+        // The owner compared the host fingerprint on screen: from now on this origin is trusted by that key and installation only.
+        val previous = tlsAnchor()
+        if (link.pin != null && link.installation != null) saveTlsAnchor(TlsAnchor(origin, link.pin, link.installation))
         val r = DeviceLink.redeem(transportFactory(origin), link.code, deviceId(), name.ifBlank { "Phone" })
+        if (r.value == null) saveTlsAnchor(previous)
         val v = r.value ?: return when {
+            r.refused -> "The host's identity does not match the fingerprint you confirmed. Nothing was sent."
             r.unreachable -> "The server could not be reached."
             r.code == 429 -> "Too many tries. Wait a minute and try again."
             r.code == 403 -> "The code was not accepted. It may have expired or been used. Ask for a new one."

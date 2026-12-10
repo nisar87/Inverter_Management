@@ -23,9 +23,11 @@ const history=new MinuteHistory({file:path.join(dir,'minute-history.jsonl'),
 const billing=new BillingRegistry({file:path.join(dir,'billing-evidence.jsonl'),streamId:history.streamId,
   isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
   lookupBill:(meter,date)=>shared.latestBillEvidence(meter,date)});
-const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, history, billing, publicUrl: null });
+// HARNESS_TLS=1: the same server over local HTTPS with this directory's own pinned identity (the phone's local HTTPS tests).
+const tls = process.env.HARNESS_TLS === '1' ? new (require('../tls').TlsIdentity)({ dir: path.join(dir, 'tls'), names: ['localhost', '127.0.0.1'] }) : null;
+const { server } = create({ apiKey: null, passcodeHash: hashPasscode('abcdef'), authority, shared, pairing, history, billing, publicUrl: null, tls });
 server.listen(Number(process.argv[3] || 0), '127.0.0.1', () => {
-  console.log(JSON.stringify({ port: server.address().port, passcode: 'abcdef', dir }));
+  console.log(JSON.stringify({ port: server.address().port, passcode: 'abcdef', dir, ...(tls ? { pin: tls.pin, installation: tls.installation } : {}) }));
 });
 process.stdin.resume();
 process.stdin.on('end', () => { server.close(); authority.close(); shared.close(); history.close(); billing.close(); process.exit(0); });

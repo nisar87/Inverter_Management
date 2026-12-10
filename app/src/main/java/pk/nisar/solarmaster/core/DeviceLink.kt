@@ -16,7 +16,10 @@ interface Transport { @Throws(IOException::class) fun call(method: String, path:
 /** [value] is set only for a 2xx answer that parsed. [code] 0 means the server could not be reached. */
 data class LinkResult<T>(val value: T?, val code: Int, val reason: String?) {
     val ok: Boolean get() = value != null && code in 200..299
+    /** The request may have reached the server (a timeout or a dropped connection after the TLS handshake). */
     val unreachable: Boolean get() = code == 0
+    /** Nothing reached the server: the host's TLS identity or installation did not match (code -2). */
+    val refused: Boolean get() = code == -2
 }
 
 data class AuthorityState(val controllerId: String?, val generation: Long, val state: String, val heartbeatAgeMs: Long?,
@@ -82,7 +85,9 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     private fun <T> call(method: String, path: String, payload: JSONObject?, parseAlways: Boolean = false, parse: (JSONObject) -> T?): LinkResult<T> {
         val t = token()
         if (t.isNullOrEmpty()) return LinkResult(null, -1, "not_linked")
-        val reply = try { transport.call(method, path, t, payload?.toString()) } catch (e: IOException) { return LinkResult(null, 0, "unreachable") }
+        val reply = try { transport.call(method, path, t, payload?.toString()) }
+            catch (e: TransportRefused) { return LinkResult(null, -2, "tls_refused") }
+            catch (e: IOException) { return LinkResult(null, 0, "unreachable") }
         val json = body(reply)
         val reason = json.text("reason") ?: json.text("error")
         val value = if (reply.code in 200..299 || parseAlways) try { parse(json) } catch (e: Exception) { null } else null
@@ -252,6 +257,7 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         /** Unauthenticated: a single-use code is exchanged for this phone's own credential. The server never needs any vendor key from the phone. */
         fun redeem(transport: Transport, code: String, deviceId: String, name: String): LinkResult<PairResult> {
             val reply = try { transport.call("POST", "/api/pair/redeem", null, JSONObject().put("code", code).put("deviceId", deviceId).put("name", name.take(40)).toString()) }
+                catch (e: TransportRefused) { return LinkResult(null, -2, "tls_refused") }
                 catch (e: IOException) { return LinkResult(null, 0, "unreachable") }
             val j = try { JSONObject(reply.body) } catch (e: Exception) { JSONObject() }
             val v = if (reply.code == 200) try { PairResult(j.getString("deviceId"), j.getString("token"), j.optString("role", "viewer"), j.optBoolean("recovered", false)) } catch (e: Exception) { null } else null

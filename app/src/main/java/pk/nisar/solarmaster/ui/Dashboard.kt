@@ -18,6 +18,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -87,7 +89,20 @@ fun JoinInstallation() {
         color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
     OutlinedTextField(value = code, onValueChange = { code = it.take(400) }, label = { Text("Pairing code or link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-    Button(enabled = code.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 8.dp), onClick = {
+    // Local HTTPS: the owner compares the host's complete fingerprint with the one the host shows before this phone trusts it.
+    val parsed = remember(code) { pk.nisar.solarmaster.core.PairingLinks.parse(code) }
+    var fingerprintChecked by remember(code) { mutableStateOf(false) }
+    val needsFingerprint = parsed?.pin != null
+    if (needsFingerprint) {
+        Text("Host fingerprint", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+        Text(pk.nisar.solarmaster.core.TlsPins.fingerprint(parsed!!.pin!!), color = C.text, fontSize = 13.sp,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.semantics { contentDescription = "Host fingerprint" })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = fingerprintChecked, onCheckedChange = { fingerprintChecked = it })
+            Text("Every group matches the fingerprint the host shows", color = C.dim, fontSize = 13.sp)
+        }
+    }
+    Button(enabled = code.isNotBlank() && !busy && (!needsFingerprint || fingerprintChecked), modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 8.dp), onClick = {
         busy = true; msg = null
         scope.launch {
             val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.pair(code, name) }
