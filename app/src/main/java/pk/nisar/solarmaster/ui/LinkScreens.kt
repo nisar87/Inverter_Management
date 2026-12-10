@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.AiEvidence
+import pk.nisar.solarmaster.core.LocalReport
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.Store
 
@@ -84,7 +85,10 @@ fun ReportsScreen() {
     LaunchedEffect(Unit) { if (DeviceLinkRepository.configured) kotlinx.coroutines.withContext(Dispatchers.IO) { DeviceLinkRepository.refreshAi() } }
     Screen("Reports", null) {
         StatusBanner(Kind.Info, "Advice only", "Reports explain your numbers. They cannot change any setting or switch anything.", modifier = Modifier.padding(bottom = 12.dp))
-        if (!DeviceLinkRepository.configured) { EmptyState(Ic.Pulse, "Link this phone to your server in Phones to see reports."); return@Screen }
+        // AUD-11: without the optional AI (off, paused, unreachable, or no server) the phone still summarises each completed period itself.
+        val aiReady = DeviceLinkRepository.configured && link.ai?.let { it.enabled && it.suspended == null } == true
+        if (!aiReady) LocalSummaries()
+        if (!DeviceLinkRepository.configured) return@Screen
         GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             val a = link.ai
             Text(when { a == null -> "AI status unknown"; !a.enabled -> "AI is switched off at the server"; a.suspended != null -> "AI is paused"; else -> "AI is on" }, color = C.text, fontWeight = FontWeight.SemiBold)
@@ -216,4 +220,24 @@ private fun StandaloneAndConflicts() {
     if (!confirm) Pill("Check standalone eligibility", C.warn, Modifier.padding(top = 4.dp)) { confirm = true }
     else Pill("Check whether standalone is allowed", C.warn, Modifier.padding(top = 4.dp)) { scope.launch(Dispatchers.IO) { msg = DeviceLinkRepository.useStandalone() ?: "This phone now works on its own."; confirm = false } }
     msg?.let { Text(it, color = C.warn, fontSize = T.cap) }
+}
+
+
+/** AUD-11: summaries made on this phone from the same sanitized evidence, with no network call and no cost. */
+@Composable
+private fun LocalSummaries() {
+    var rows by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        rows = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Karachi"))
+            val days = Store.trustedDays()
+            AiEvidence.latestPeriods(today).mapNotNull { r -> runCatching { LocalReport.summary(r, AiEvidence.forRequest(r, days, today)) }.getOrNull() }
+        }
+    }
+    GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Text("Summary on this phone", color = C.text, fontWeight = FontWeight.SemiBold)
+        Text("Made here from your own numbers, without AI and without any cost.", color = C.dim, fontSize = T.cap)
+        if (rows.isEmpty()) Text("Not enough complete days yet.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+        rows.forEach { Text(it, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
+    }
 }

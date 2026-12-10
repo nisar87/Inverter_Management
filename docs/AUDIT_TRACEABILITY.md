@@ -56,7 +56,7 @@ Independent cleanup items (GAP-17, GAP-20, IMP-10, IMP-12) are scheduled with th
 | GAP-20 | Dead legacy meter engine and unused views | 5 | IMPLEMENTED | Removed `MeterEngine.check()` (pump-estimate allowance, no callers), its private helper, and `SimController.meterView()` |
 | GAP-21 | Incomplete local test discovery, unverified lint, stale docs | 1 | CI VERIFIED | `cb28bb6`, run 48435333245: JVM 606/606 by name; emulator 72/72 by name (64 main + 8 Room↔Node); lint Error 0 / Fatal 0 / Warning 28 / Information 1; `npm test` 152/152 |
 | GAP-22 | Physical facts unverified (breaker duty, fault bits, restore, pump restart, battery limits) | 16 | OWNER/PHYSICAL GATE | |
-| AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | OPEN | |
+| AUD-11 | Complete optional AI and Tuya history fallback without paid calls | 12 | IMPLEMENTED | AI fallback: `LocalReport` summarises each completed period on the phone from the same sanitized evidence (trusted days only), shown whenever AI is off, paused, unreachable or there is no server; no network, no cost (`LocalReportTest`). History fallback: owner file import of the vendor's own exports (`TelemetryImport`, idempotent per CP1-05); no cloud history API is called. Optional paid AI stays off until the owner configures and approves it |
 
 ## Checkpoint-1 findings (review of `41c5a5d`)
 
