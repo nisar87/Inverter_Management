@@ -44,11 +44,6 @@ object RecoveryStream {
      * automatic archives; the key itself is wrapped by the owner's recovery key in the archive keyring, see [ArchiveKeys]).
      */
     class SealOutput private constructor(private val out: Writer, private val k: SecretKeySpec, metaJson: String) : OutputStream() {
-        constructor(out: Writer, passphrase: CharArray, createdAtMs: Long, iterations: Int = RecoveryPackage.ITERATIONS) : this(out, passphrase, createdAtMs, iterations, ByteArray(16).also(random::nextBytes))
-        private constructor(out: Writer, passphrase: CharArray, createdAtMs: Long, iterations: Int, salt: ByteArray) : this(out,
-            run { require(passphrase.size >= RecoveryPackage.MIN_PASSPHRASE) { "Use a passphrase of at least ${RecoveryPackage.MIN_PASSPHRASE} characters." }; key(passphrase, salt, iterations) },
-            JSONObject().put("kdf", "PBKDF2-HMAC-SHA256").put("iter", iterations).put("salt", b64(salt)).put("cipher", "AES-256-GCM-CHUNKED").put("chunk", CHUNK).put("createdAtMs", createdAtMs).toString())
-
         private val prefix = ByteArray(8).also(random::nextBytes)
         private val head: String = HEADER + "\n" + JSONObject(metaJson).put("nonce", b64(prefix)).toString()
         private val buf = ByteArrayOutputStream(CHUNK)
@@ -57,6 +52,13 @@ object RecoveryStream {
         init { out.write(head); out.write("\n") }
 
         companion object {
+            /** Keyed by the owner's passphrase (portable recovery file). */
+            operator fun invoke(out: Writer, passphrase: CharArray, createdAtMs: Long, iterations: Int = RecoveryPackage.ITERATIONS): SealOutput {
+                require(passphrase.size >= RecoveryPackage.MIN_PASSPHRASE) { "Use a passphrase of at least ${RecoveryPackage.MIN_PASSPHRASE} characters." }
+                val salt = ByteArray(16).also(random::nextBytes)
+                return SealOutput(out, key(passphrase, salt, iterations), JSONObject().put("kdf", "PBKDF2-HMAC-SHA256").put("iter", iterations).put("salt", b64(salt))
+                    .put("cipher", "AES-256-GCM-CHUNKED").put("chunk", CHUNK).put("createdAtMs", createdAtMs).toString())
+            }
             /** Keyed by a random 32-byte archive key; [keyId] names it in the keyring. */
             fun withKey(out: Writer, key: ByteArray, keyId: String, createdAtMs: Long): SealOutput {
                 require(key.size == 32 && keyId.matches(Regex("[0-9a-f]{16,64}")))
