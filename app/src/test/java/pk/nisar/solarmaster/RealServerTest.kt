@@ -128,6 +128,30 @@ class RealServerTest {
     private fun engine(p: Phone, gen: () -> Long?) = SharedSyncEngine(p.link, p.store, p.id, gen, { gen() != null })
     private fun code() = owner("/api/authority/pair", JSONObject()).getString("code")
 
+    /** CP1-07, through the real client and server: a new master recognises the bound account and can never put another on its slot. */
+    @Test fun aNewMasterMatchesTheBoundAccountByDigestAndReplacesItOnlyExplicitly(){
+        val (master,second,gen)=twoPhones()
+        val stream=master.link.minuteHistory(null).value!!.streamId
+        fun key(consumer:String)=BillIdentity.key(mapOf(BillIdentity.CONSUMER to consumer,BillIdentity.REFERENCE to "12345678901234",BillIdentity.SERIAL to "AB 123456"))!!
+        val mine=BillAccountDigest.of(stream,key("1234567890"))!!; val other=BillAccountDigest.of(stream,key("1234567899"))!!
+        val account=BillingEvidenceCodec.newEpoch();val source=BillingEvidenceCodec.newEpoch()
+        assertTrue(master.link.confirmBillingEvidence(stream,gen,0,"billing-bind-d1",BillingChange.Bind(0,account,source,mine)).ok)
+        // The master is lost for good; the second phone becomes master with no private identity table of its own.
+        val g2=second.link.acceptTransfer(master.link.beginTransfer(second.id).value!!).value!!; assertTrue(second.link.heartbeat(g2).ok)
+        val reg=second.link.billingEvidence(stream).value!!
+        assertEquals("the bound account is recognised from the bill alone",mine,reg.meters[0].binding!!.accountDigest)
+        assertNotEquals(other,reg.meters[0].binding!!.accountDigest)
+        val again=second.link.confirmBillingEvidence(stream,g2,reg.rev,"billing-bind-d2",BillingChange.Bind(0,BillingEvidenceCodec.newEpoch(),source,other))
+        assertFalse("another account is never allocated to a bound slot",again.ok); assertEquals("slot_bound",again.reason)
+        assertFalse("the old master is now a viewer",master.link.confirmBillingEvidence(stream,gen,reg.rev,"billing-repl-old",
+            BillingChange.Replace(0,BillingEvidenceCodec.newEpoch(),account,source,other)).ok)
+        val next=BillingEvidenceCodec.newEpoch()
+        assertTrue("an explicit replacement of the exact binding",second.link.confirmBillingEvidence(stream,g2,reg.rev,"billing-repl-1",
+            BillingChange.Replace(0,next,account,source,other)).ok)
+        val after=second.link.billingEvidence(stream).value!!.meters[0].binding!!
+        assertEquals(next,after.accountEpoch); assertEquals(other,after.accountDigest)
+    }
+
     @Test fun billingEvidenceSurvivesRestartAndBillRevisionInvalidatesConfirmedPeriod(){
         val (master,second,gen)=twoPhones()
         val stream=master.link.minuteHistory(null).value!!.streamId
