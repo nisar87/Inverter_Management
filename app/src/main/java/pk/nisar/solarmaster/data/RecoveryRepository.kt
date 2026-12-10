@@ -50,9 +50,15 @@ object RecoveryRepository {
 
     // ---------------------------------------------------------------- export
 
-    fun create(out: Writer, passphrase: CharArray, now: Long = System.currentTimeMillis()): Map<String, Long> {
+    fun create(out: Writer, passphrase: CharArray, now: Long = System.currentTimeMillis()): Map<String, Long> =
+        write(RecoveryStream.SealOutput(out, passphrase, now), now)
+
+    /** LAI-08/09: the same content sealed with the automatic archive key (see [pk.nisar.solarmaster.core.ArchiveKeys]). */
+    fun createArchive(out: Writer, archiveKey: ByteArray, now: Long = System.currentTimeMillis()): Map<String, Long> =
+        write(RecoveryStream.SealOutput.withKey(out, archiveKey, pk.nisar.solarmaster.core.ArchiveKeys.keyId(archiveKey), now), now)
+
+    private fun write(sealed: RecoveryStream.SealOutput, now: Long): Map<String, Long> {
         val db = database()
-        val sealed = RecoveryStream.SealOutput(out, passphrase, now)
         val w = RecoveryStream.RecordWriter(sealed)
         w.use { rw ->
             rw.write("manifest", JSONObject().put("format", FORMAT).put("createdAtMs", now).put("schema", db?.openHelper?.readableDatabase?.version ?: 0)
@@ -68,6 +74,11 @@ object RecoveryRepository {
                 val j = JSONObject(pk.nisar.solarmaster.core.Backup.encode(emptyMap(), listOf(d)).lines()[1].let { mapOf("line" to it) })
                 rw.write("day", j.put("tag", Store.dayTag(d.date) ?: JSONObject.NULL))
             }
+            // LAI-08: one consistent snapshot of the database: every table is read inside one transaction, so rows written while the
+            // export runs are either all in it or all out of it (never a torn copy of the live file or its write-ahead log).
+            val snap = db?.openHelper?.writableDatabase
+            snap?.beginTransactionNonExclusive()
+            try {
             db?.bills()?.pendingAfter(0, 100_000).orEmpty().forEach { b ->
                 rw.write("bill", JSONObject().put("meter", b.meter).put("revision", b.revision).put("savedAt", b.savedAt).put("provenance", b.provenance)
                     .put("details", JSONObject(RoomSyncStore.detailsOf(b.details).mapValues { it.value ?: JSONObject.NULL })))
@@ -86,6 +97,7 @@ object RecoveryRepository {
                     }
                 }
             }
+            } finally { snap?.endTransaction() }
         }
         return w.counts
     }
@@ -129,7 +141,7 @@ object RecoveryRepository {
         "history_source" -> "reading sources"; "load_sample" -> "load samples"; "pump_training" -> "pump training readings"; "pump_episode" -> "pump episodes"
         "demand_event" -> "demand events"; else -> t }
 
-    fun review(file: File, passphrase: CharArray): Review {
+    fun review(file: File, passphrase: CharArray?, archiveKey: ((String) -> ByteArray?)? = null): Review {
         fun fail(why: String) = Review(false, why, null, emptyMap(), emptyMap(), emptySet(), emptySet(), false, false, emptySet(), null)
         if (file.length() > MAX_FILE_BYTES) return fail("The file is larger than ${MAX_FILE_BYTES / (1024 * 1024)} MB.")
         val db = database()
@@ -140,7 +152,7 @@ object RecoveryRepository {
         var declared: Map<String, List<String>> = emptyMap()
         val counts = try {
             BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { br ->
-                RecoveryStream.RecordReader(RecoveryStream.OpenInput(br, passphrase)).forEach { t, j ->
+                RecoveryStream.RecordReader(RecoveryStream.OpenInput(br, passphrase, archiveKey)).forEach { t, j ->
                     when (t) {
                         "manifest" -> { require(j.getInt("format") == FORMAT); created = j.getLong("createdAtMs"); schema = j.optInt("schema")
                             inst = j.optString("installation").takeIf { !j.isNull("installation") }; inv = j.optString("inverter").takeIf { !j.isNull("inverter") } }
@@ -180,7 +192,7 @@ object RecoveryRepository {
     }
 
     /** Applies a package that [review] accepted. The owner's confirmation is the caller's job. Safe to repeat after an interruption. */
-    @Synchronized fun apply(file: File, passphrase: CharArray, review: Review): Applied {
+    @Synchronized fun apply(file: File, passphrase: CharArray?, review: Review, archiveKey: ((String) -> ByteArray?)? = null): Applied {
         require(review.ok)
         val db = database() ?: error("history unavailable")
         Store.quiet(JOURNAL, JSONObject().put("startedAt", System.currentTimeMillis()).put("package", review.createdAtMs ?: 0).toString())
@@ -194,7 +206,7 @@ object RecoveryRepository {
             var declared: Map<String, List<String>> = emptyMap()
             val auto = TABLES.associateWith { autoId(sql, it) }
             BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { br ->
-                RecoveryStream.RecordReader(RecoveryStream.OpenInput(br, passphrase)).forEach { t, j ->
+                RecoveryStream.RecordReader(RecoveryStream.OpenInput(br, passphrase, archiveKey)).forEach { t, j ->
                     when (t) {
                         "pref" -> prefs += j
                         "day" -> pk.nisar.solarmaster.core.Backup.decode(pk.nisar.solarmaster.core.Backup.HEADER + "\n" + j.getString("line"))?.days?.firstOrNull()?.let {

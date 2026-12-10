@@ -38,22 +38,31 @@ object RecoveryStream {
 
     fun isPackage(firstLine: String) = firstLine.trim() == HEADER
 
-    /** Encrypting writer: plaintext written here comes out as sealed chunk lines on [out]. Close it to write the final chunk. */
-    class SealOutput(private val out: Writer, passphrase: CharArray, createdAtMs: Long, iterations: Int = RecoveryPackage.ITERATIONS) : OutputStream() {
+    /**
+     * Encrypting writer: plaintext written here comes out as sealed chunk lines on [out]. Close it to write the final chunk.
+     * Two ways to key it: the owner's passphrase (portable recovery file), or a random archive key identified by [keyId] (LAI-09:
+     * automatic archives; the key itself is wrapped by the owner's recovery key in the archive keyring, see [ArchiveKeys]).
+     */
+    class SealOutput private constructor(private val out: Writer, private val k: SecretKeySpec, metaJson: String) : OutputStream() {
+        constructor(out: Writer, passphrase: CharArray, createdAtMs: Long, iterations: Int = RecoveryPackage.ITERATIONS) : this(out, passphrase, createdAtMs, iterations, ByteArray(16).also(random::nextBytes))
+        private constructor(out: Writer, passphrase: CharArray, createdAtMs: Long, iterations: Int, salt: ByteArray) : this(out,
+            run { require(passphrase.size >= RecoveryPackage.MIN_PASSPHRASE) { "Use a passphrase of at least ${RecoveryPackage.MIN_PASSPHRASE} characters." }; key(passphrase, salt, iterations) },
+            JSONObject().put("kdf", "PBKDF2-HMAC-SHA256").put("iter", iterations).put("salt", b64(salt)).put("cipher", "AES-256-GCM-CHUNKED").put("chunk", CHUNK).put("createdAtMs", createdAtMs).toString())
+
         private val prefix = ByteArray(8).also(random::nextBytes)
-        private val head: String
-        private val k: SecretKeySpec
+        private val head: String = HEADER + "\n" + JSONObject(metaJson).put("nonce", b64(prefix)).toString()
         private val buf = ByteArrayOutputStream(CHUNK)
         private var index = 0L
         private var closed = false
-        init {
-            require(passphrase.size >= RecoveryPackage.MIN_PASSPHRASE) { "Use a passphrase of at least ${RecoveryPackage.MIN_PASSPHRASE} characters." }
-            val salt = ByteArray(16).also(random::nextBytes)
-            val meta = JSONObject().put("kdf", "PBKDF2-HMAC-SHA256").put("iter", iterations).put("salt", b64(salt)).put("nonce", b64(prefix))
-                .put("cipher", "AES-256-GCM-CHUNKED").put("chunk", CHUNK).put("createdAtMs", createdAtMs).toString()
-            head = HEADER + "\n" + meta
-            k = key(passphrase, salt, iterations)
-            out.write(head); out.write("\n")
+        init { out.write(head); out.write("\n") }
+
+        companion object {
+            /** Keyed by a random 32-byte archive key; [keyId] names it in the keyring. */
+            fun withKey(out: Writer, key: ByteArray, keyId: String, createdAtMs: Long): SealOutput {
+                require(key.size == 32 && keyId.matches(Regex("[0-9a-f]{16,64}")))
+                return SealOutput(out, SecretKeySpec(key, "AES"), JSONObject().put("kdf", "ARCHIVE-KEY").put("keyId", keyId).put("cipher", "AES-256-GCM-CHUNKED")
+                    .put("chunk", CHUNK).put("createdAtMs", createdAtMs).toString())
+            }
         }
         private fun emit(last: Boolean) {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -74,7 +83,7 @@ object RecoveryStream {
      * Decrypting reader over sealed lines. Throws [IOException] for a wrong passphrase, tampering, reordering or truncation; the
      * last bytes are only released once the final chunk has authenticated, so nothing from a cut package is ever accepted silently.
      */
-    class OpenInput(private val lines: BufferedReader, passphrase: CharArray) : InputStream() {
+    class OpenInput(private val lines: BufferedReader, passphrase: CharArray?, archiveKey: ((String) -> ByteArray?)? = null) : InputStream() {
         private val head: String
         private val prefix: ByteArray
         private val k: SecretKeySpec
@@ -86,11 +95,17 @@ object RecoveryStream {
             if (h != HEADER) throw IOException("not a package")
             val metaLine = readBounded(lines, 4096) ?: throw IOException("no metadata")
             val meta = runCatching { JSONObject(metaLine) }.getOrElse { throw IOException("metadata") }
-            if (meta.optString("kdf") != "PBKDF2-HMAC-SHA256" || meta.optString("cipher") != "AES-256-GCM-CHUNKED" || meta.optInt("chunk") != CHUNK) throw IOException("format")
-            val iter = meta.optInt("iter").takeIf { it in 100_000..5_000_000 } ?: throw IOException("iterations")
+            if (meta.optString("cipher") != "AES-256-GCM-CHUNKED" || meta.optInt("chunk") != CHUNK) throw IOException("format")
             head = HEADER + "\n" + metaLine
             prefix = unb64(meta.getString("nonce")).also { if (it.size != 8) throw IOException("nonce") }
-            k = key(passphrase, unb64(meta.getString("salt")), iter)
+            k = when (meta.optString("kdf")) {
+                "PBKDF2-HMAC-SHA256" -> {
+                    val iter = meta.optInt("iter").takeIf { it in 100_000..5_000_000 } ?: throw IOException("iterations")
+                    key(passphrase ?: throw IOException("wrong passphrase or damaged"), unb64(meta.getString("salt")), iter)
+                }
+                "ARCHIVE-KEY" -> SecretKeySpec(archiveKey?.invoke(meta.optString("keyId"))?.takeIf { it.size == 32 } ?: throw IOException("wrong passphrase or damaged: archive key unavailable"), "AES")
+                else -> throw IOException("format")
+            }
         }
         private fun next(): Boolean {
             if (done) return false

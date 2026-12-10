@@ -56,7 +56,7 @@ done
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard 2>/dev/null; adb shell svc power stayon true; adb shell settings put system screen_off_timeout 1800000
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 adb shell am force-stop $PKG; sleep 2
-adb shell am start -W -n $PKG/.MainActivity --ez demo true 2>/dev/null | grep -E "TotalTime" | sed 's/^/PROFILE_DEMO_START /'
+adb shell am start -W -n $PKG/.MainActivity --ez demo true --ei tab 1 2>/dev/null | grep -E "TotalTime" | sed 's/^/PROFILE_DEMO_START /'
 sleep 8
 adb shell dumpsys gfxinfo $PKG reset >/dev/null 2>&1
 adb shell dumpsys window 2>/dev/null | grep -m1 -E "mCurrentFocus" | sed 's/^ */PROFILE_FOCUS /'
