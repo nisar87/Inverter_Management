@@ -151,7 +151,11 @@ class RealServerTest {
         assertEquals(period,read.meters[0].period!!.change);assertTrue(read.meters[0].period!!.usable)
         restartServer()
         assertEquals(read,second.link.billingEvidence(stream).value)
-        assertTrue(master.link.sharedEvent("bill.record",bill(2,0),"bill-fact-2",gen).ok)
+        // AUD-05: only a healthy controller records bills, so after a host restart the master first re-establishes its heartbeat.
+        val g2=master.link.status().value!!.generation
+        assertFalse("a bill is not accepted from a phone whose authority is not re-confirmed", second.link.sharedEvent("bill.record",bill(2,0),"bill-fact-2v",g2).ok)
+        assertTrue(master.link.heartbeat(g2).ok)
+        assertTrue(master.link.sharedEvent("bill.record",bill(2,0),"bill-fact-2",g2).ok)
         assertFalse(second.link.billingEvidence(stream).value!!.meters[0].period!!.usable)
         assertFalse(second.link.billingEvidence("f".repeat(32)).ok)
     }
