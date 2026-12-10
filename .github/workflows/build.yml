@@ -17,6 +17,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: 8.10.2
+          # Feature branches would otherwise only read the cache, so every run re-downloads from Maven and meets its 429 limit.
+          cache-read-only: false
       - name: Prepare signing key
         shell: bash
         env:
@@ -42,7 +44,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
+          GRADLE_LOG=test.log bash scripts/gradle_retry.sh testDebugUnitTest --no-daemon --stacktrace
       - name: Unit test summary
         if: always()
         shell: bash
@@ -68,7 +70,7 @@ jobs:
           # No database may ever be rebuilt empty on a failed or impossible upgrade.
           if grep -rn "fallbackToDestructive" app/src/main; then echo "::error::destructive migration fallback"; exit 1; fi
       - name: Debug build and lint
-        run: gradle assembleDebug lintDebug --no-daemon --stacktrace
+        run: bash scripts/gradle_retry.sh assembleDebug lintDebug --no-daemon --stacktrace
       - name: Lint findings
         if: always()
         # abortOnError=false means a green lint task proves nothing; every finding is printed here and in the job summary.
@@ -88,7 +90,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          GRADLE_LOG=build.log bash scripts/gradle_retry.sh assembleRelease --no-daemon --stacktrace
       - name: Show errors as annotations
         if: failure()
         shell: bash
@@ -96,6 +98,19 @@ jobs:
           cat test.log build.log 2>/dev/null | grep -E "^e: |^w: .*error|FAILED|AssertionError|error:|Exception|What went wrong" | head -40 | while IFS= read -r l; do echo "::error::${l:0:380}"; done
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk SolarMaster-1.0.${{ github.run_number }}.apk
+      - name: Signing and package evidence
+        # The installable artifact is the release build signed with the owner's key from GitHub secrets (never the debug key).
+        shell: bash
+        run: |
+          set -e
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK=SolarMaster-1.0.${{ github.run_number }}.apk
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)|Number of signers" | sed 's/^/APK_SIGNING /'
+          if "$BT/apksigner" verify --print-certs "$APK" | grep -q "CN=Android Debug"; then echo "::error::release APK is signed with the debug key"; exit 1; fi
+          "$BT/aapt2" dump badging "$APK" | grep -E "^package:|sdkVersion|targetSdkVersion|application-debuggable" | sed 's/^/APK_BADGING /'
+          if "$BT/aapt2" dump badging "$APK" | grep -q "application-debuggable"; then echo "::error::release APK is debuggable"; exit 1; fi
+          echo "APK_SHA256 $(sha256sum "$APK" | cut -d' ' -f1)"
+          echo "APK_SIZE $(stat -c %s "$APK")"
       - name: Checksum
         id: sha
         run: echo "sha=$(sha256sum SolarMaster-1.0.${{ github.run_number }}.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -128,8 +143,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
         with:
           gradle-version: 8.10.2
+          cache-read-only: false
       - name: Compile instrumentation
-        run: gradle assembleDebug assembleDebugAndroidTest --no-daemon
+        run: bash scripts/gradle_retry.sh assembleDebug assembleDebugAndroidTest --no-daemon
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
