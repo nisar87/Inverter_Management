@@ -137,7 +137,8 @@ object SimController {
             batteryDischargeW = dischargeW, shortfall = shortfall, reserveLowPct = est?.lowPct, reserveUncertaintyPct = est?.uncertaintyPct,
             pumpEvidence = pumpEvidence,
             openCause = rec.openCauseNow(now),
-            exceptionRemainingHundredths = exceptionRemaining(now)
+            exceptionRemainingHundredths = exceptionRemaining(now),
+            pvVolt = st?.pvVolt?.takeIf { fresh && it.isFinite() && it > 0 }
         ).let { DecisionPipeline.snapshot(it, intelligence, planIntent, DecisionPipeline.inWindow(now, night?.fromMinute, night?.toMinute)) }
         lastRequiredPct = required.pct
         lastPumpEvidence = pumpEvidence
