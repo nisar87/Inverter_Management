@@ -9,6 +9,8 @@ import pk.nisar.solarmaster.service.Engine
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        // The specification fixes the site clock to Asia/Karachi: every day, month and sunrise follows it, whatever the phone is set to (audit M-6).
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Karachi"))
         Store.init(this)
         // M01: diagnostics first, so a failure anywhere below is recorded.
         pk.nisar.solarmaster.data.DiagnosticsRepository.init(this, getString(R.string.diag_public_key))

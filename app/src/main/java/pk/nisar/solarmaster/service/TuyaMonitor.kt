@@ -52,7 +52,7 @@ object TuyaMonitor {
                     val s = TuyaSession(sock, deviceId, localKey)
                     s.connect()
                     check(pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())
-                    answered = try { s.refresh() } catch (e: Exception) { false }
+                    answered = if (Store.b("tuya_refresh", true)) try { s.refresh() } catch (e: Exception) { false } else false   // the one allowed write; owner can turn it off (audit M-1)
                     delay(1500)
                     check(pk.nisar.solarmaster.data.DeviceLinkRepository.vendorAllowed())
                     s.query()

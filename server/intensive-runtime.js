@@ -218,6 +218,7 @@ class IntensiveRuntime {
       body.allowanceMicroUsd-body.marginMicroUsd<this.pricing.reserve(this.advisor.maxOutputTokens??1800))
       throw Error('allowance cannot cover one safe reservation');
     this.campaign.authorize({...body,binding:this.binding});
+    if(this.markerFile){try{fs.writeFileSync(this.markerFile,`campaign authorised ${new Date(this.now()).toISOString()} allowance ${body.allowanceMicroUsd}\n`,{mode:0o600,flag:'w'});}catch(_){/* the ledger and witness still guard; the marker is the second place */}}
     if(this.financialBackup&&!this.financialBackup.refresh(this.campaign))throw Error('financial checkpoint required');
     return this.status();
   }
@@ -291,7 +292,7 @@ function unavailable(){return {status:()=>({state:'reconciliation_required',prov
  * or explicit runtime flag opts this installation into the safety gate even if incomplete.
  * The local witness detects one-sided missing/rolled-back state; simultaneous loss of both
  * still requires human reconciliation and no automatic renewal. Off-host ledger recovery is separate. */
-function createIntensiveRuntime({env=process.env,installation,history,shared=null,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false,vaultState=null}) {
+function createIntensiveRuntime({env=process.env,installation,history,shared=null,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false,vaultState=null,markerFile=null}) {
   const file=env.INTENSIVE_LEDGER_FILE || defaultFile || path.join(__dirname,'intensive-campaign.jsonl');
   const guardFile=file+'.witness';
   const requested=!!(env.INTENSIVE_LIVE_ENABLED || env.INTENSIVE_LEDGER_FILE || env.ANTHROPIC_API_KEY || env.CLAUDE_MODEL ||
@@ -309,8 +310,10 @@ function createIntensiveRuntime({env=process.env,installation,history,shared=nul
     const provider=createClaudeProvider({apiKey:env.ANTHROPIC_API_KEY,model:pricing.model,now,...(fetchImpl?{fetchImpl}:{})});
     const binding=digest({installation,stream:history.streamId,model:pricing.model,inputPrice,outputPrice,key:env.ANTHROPIC_API_KEY});
     campaign=new IntensiveCampaign({file,guardFile,installation,now});
+    // A campaign was authorised here before, yet its ledger is gone: never treat this as a fresh installation (a second US$100).
+    if(markerFile && fs.existsSync(markerFile) && !campaign.authorization){campaign.close();return unavailable();}
     const runtime=new IntensiveRuntime({campaign,pricing,provider,binding,liveEnabled:true,history,openAiConfigured:openAiConfigured===true,now});
-    Object.assign(runtime,{inputPrice,outputPrice,shared,
+    Object.assign(runtime,{inputPrice,outputPrice,shared,markerFile,
       financialBackup:vaultState?new FinancialBackup({file,installation,vaultState,now}):null});
     return runtime;
   } catch(_){campaign?.close();return unavailable();}

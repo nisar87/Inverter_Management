@@ -11,7 +11,7 @@ Prepared 11 December 2026 for an independent reviewer. The author of the code is
 ## What the project claims
 
 1. The app reads an inverter (Inverex Yukon 3.2 kW, 24 V) through the Smart Solar API and a Tuya breaker on the local network. It keeps history, a dual-meter budget ledger, forecasts and battery estimates.
-2. It decides, every two minutes, when the grid should be on or off. **This runs as a simulation. No code path sends a switching command** (`NoActuator`; commissioning state `SIMULATION`).
+2. It decides, every two minutes, when the grid should be on or off. **This runs as a simulation. The automatic decision cannot act, and no code path switches the breaker** (`NoActuator`; commissioning state `SIMULATION`). **The app can write inverter settings by hand**: Settings, Inverter controls (passcode-protected, `ControlScreen.kt`, `Api.setSetting`), kept on purpose because specification section 9.1 asks to preserve the manual controls. This includes output priority (grid or battery) and battery voltage limits. The only automatic write to the breaker is the sensor refresh signal (DPS 106 = true, about once a minute); the owner can turn it off in Settings. Owner decision: manual inverter control stays in the release; it is not part of the simulation.
 3. AI features are optional, read-only and off by default. AI never issues commands. There are two separate AI budgets: (a) the normal advisor, default cap US$0.50 per month (`ai-budget.js`); (b) the owner-authorised "intensive learning" period, which uses the Claude API for a window of about 25 days with an allowance of at most US$100, started only by the owner in the server dashboard (`docs/INTENSIVE_LEARNING_SETUP.md`, `INTENSIVE_LEARNING_AUDIT.md`). Intensive learning needs the server, a server-only API key, eligible provider credit and the owner's explicit authorisation. It is not enabled and has never made a live call.
 4. Secrets are not stored in the repository or in the APK.
 5. Release APKs are built by CI and signed in a protected environment. The signing certificate SHA-256 is `109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261`.
@@ -20,9 +20,9 @@ Prepared 11 December 2026 for an independent reviewer. The author of the code is
 
 | Area | Question | Start here |
 |---|---|---|
-| Actuation | Is there any way to send a breaker or inverter write from the app or server? | `NoActuator`, `CommandRunner`, `CommandInterlocks`, server `command.*` |
+| Actuation | Is there any way to send a breaker write from the app or server? (Manual inverter writes exist by design: `ControlScreen`, `Api.setSetting`.) | `NoActuator`, `CommandRunner`, `CommandInterlocks`, server `command.*` |
 | Decision policy | Can stale, missing or contradictory data produce a switch request? | `EnergyDecisionEngine`, `DecisionPipeline`, `SimController` |
-| PV voltage | Is the 500 V open-circuit limit and the 120 V MPPT floor used correctly? | `Dashboard.kt` (SolarStringCard), `EnergyDecisionEngine.kt` (`pvMinV`) |
+| PV voltage | Is the 500 V open-circuit limit and the 120 V MPPT floor used correctly? Is the cold-morning Voc estimate sound? | `Dashboard.kt` (SolarStringCard), `PvStringEstimate.kt`, `EnergyDecisionEngine.kt` (`pvMinV`) |
 | Secrets | Can a key, local key or token reach logs, backups, diagnostics or the repository? | `Store.secure*`, `RecoveryRepository`, `scripts/secret_scan.py`, `Diag` |
 | Backup and recovery | Can the recovery key be lost or exposed? Does re-keying lose data? | `ArchiveRepository.setUp`, `newRecoveryKey` |
 | Meter ledger | Can usage be double counted, reset on meter change, or lost across a gap? | `MeterLedger`, `MeterRepository`, `MeterAccounting` |
@@ -45,7 +45,10 @@ Prepared 11 December 2026 for an independent reviewer. The author of the code is
 - Real switching, pump restart behaviour, Tuya fault bits and power-return behaviour are gated on an electrician review and supervised commissioning (`A05`, GAP-22).
 - The 2027 tariff is not published (GAP-08).
 - The solar forecast uses the owner-set "Solar panels (good weather)" output (default 3,200 W), then learns a correction from about 15 days of measured harvest. The owner's array is about 10 panels of 525 W nameplate in one series string and gives about 3 kW on a good day, so the default is close. The forecast has not yet been checked against real harvest.
-- The array exceeds the datasheet's 4,000 W maximum PV power, and its open-circuit voltage in cold weather may approach the 500 V limit. The app warns at 480 V. It does not act.
+- The array nameplate (5,250 W) exceeds the datasheet's 4,000 W maximum PV power, and the open-circuit voltage (Voc) of ten panels in one string in cold weather may pass the 500 V limit. The working voltage the inverter shows does not reveal this. The app now estimates cold-morning Voc from the owner's panel count, panel Voc and coldest temperature (Settings, Inverter) and warns, but it is an estimate: an installer must confirm Voc at the lowest site temperature before winter. The app does not act on it.
+- Equipment keys (Tuya local key, Smart Solar key) are handed to the controller phone by the server and cannot be withdrawn from a lost phone by software. The procedure is in `docs/KEY_ROTATION.md`.
+- Meter ledger: a single lower or out-of-order counter reading marks the affected window incomplete and the budget stays locked until the owner reconciles. This is conservative on purpose; it is not tested against every glitch.
+- The in-app updater's APK signature check (`Updater.kt`, `UpdateLogic.kt`) has not been reviewed by an independent person.
 - The diagnostic log reader and the free server install are not verified end to end.
 - The visual design has been checked on emulator screenshots only, not on a real phone.
 
