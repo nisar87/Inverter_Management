@@ -394,6 +394,14 @@ test('sparse 25-day clock-driven campaign exercises all phases, durable reports 
     assert.equal(s.provider,'anthropic');assert.equal(s.normalAllowed,false);
     const response=await f.rt.consult(body,f.context);
     assert.equal(response.status,'ok');assert.equal(response.consultation.phase,phases[i]);
+    if(i<4)assert.equal(response.consultation.evidence.consolidation,undefined);
+    else{
+      const summary=response.consultation.evidence.consolidation;
+      assert.equal(summary.length,4);
+      assert.ok(summary.every(p=>p.completedDays===5&&p.archivedDays===5&&p.qualifiedDays===0&&p.pairedMinutes===1));
+      assert.ok(summary.every(p=>p.expectedMinutes===7200));
+      assert.ok(JSON.stringify(summary).length<4000);
+    }
     keys.add(response.key);
     assert.equal((await f.rt.consult(body,f.context)).status,'cached');
     assert.deepEqual(f.calls,[i+1,0]);

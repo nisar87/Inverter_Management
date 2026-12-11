@@ -94,6 +94,6 @@ function contextEvidence({history,shared,id,generation,now,startedAt,qualifiedAt
 // Otherwise a phone could supply the omitted value of an unmeasured quantity.
 function phoneEvidence(input){
   if(!input||typeof input!=='object'||Array.isArray(input))return {};
-  return Object.fromEntries(Object.entries(input).filter(([k])=>! /^(observed|context|review|event|finance)/.test(k)));
+  return Object.fromEntries(Object.entries(input).filter(([k])=>! /^(observed|context|review|event|finance|consolidation)/.test(k)));
 }
 module.exports={contextEvidence,equipmentBoundary,currentBattery,phoneEvidence,ranges,planningRanges};

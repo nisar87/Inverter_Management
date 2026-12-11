@@ -76,3 +76,7 @@ These are individual observed steps, not a blanket claim that every workflow pas
 Implementation is advanced and testable. Production acceptance is **not complete**: the current full Android device suite, combined integration build and real owner-authorized Drive recovery remain open. No actual provider expenditure, deployment, signed publication, physical setting change or main-branch merge occurred in this development. Update the report with fresh evidence rather than assigning an unsupported completion percentage.
 
 For detailed history see [INTENSIVE_LEARNING_TRACEABILITY.md](INTENSIVE_LEARNING_TRACEABILITY.md) and [INTENSIVE_LEARNING_AUDIT.md](INTENSIVE_LEARNING_AUDIT.md).
+
+### Subsequent implementation checkpoint
+
+Added bounded retry for proven pre-dispatch refusals, late-arriving qualified daily evidence and server-advertised daily opportunities, and retrospective phase summaries for the consolidation phase. These changes preserve the original allowance, electrical-control boundaries and immutable history. Inspect current CI before sign-off; no real Drive recovery or live credit verification has been performed.

@@ -7,6 +7,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence,qualifiedReview } = require('./intensive-review');
+const {buildConsolidation}=require('./intensive-consolidation');
 const { detectEvents }=require('./intensive-events');
 const { detectOutcomes,OUTCOME_TYPES }=require('./intensive-outcomes');
 const { detectRecovery,TYPE:RECOVERY_TYPE }=require('./intensive-recovery');
@@ -254,7 +255,10 @@ class IntensiveRuntime {
     const measured=observationSummary(window);
     const wider=contextEvidence(window);
     if(!measured||!wider)return {status:'no_qualified_observation',retrySafe:true};
-    const observed={...measured,...wider,...finance};
+    // Only the last phase receives the bounded archive of preceding phases.
+    // Historical snapshots are not asserted to belong to today's equipment.
+    const consolidation=s.phase==='knowledge_consolidation'?buildConsolidation(this.campaign,s.daysCompleted):null;
+    const observed={...measured,...wider,...finance,...(consolidation?{consolidation}:{})};
     let reviewDay=null,event=null;
     let evidence={...phoneEvidence(body?.evidence),...observed};
     if(body?.trigger==='CAMPAIGN_DAILY_REVIEW'){

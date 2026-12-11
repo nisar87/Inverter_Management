@@ -338,6 +338,11 @@ function sanitizeConsultation(req, intensive = false) {
       const v=req.evidence[k];if(typeof v==='number'&&Number.isFinite(v)&&v>=r[0]&&v<=r[1])e[k]=Math.round(v*1000)/1000;
     }
   }
+  if(intensive&&req.evidence.consolidation!==undefined){
+    const {validConsolidation}=require('./intensive-consolidation');
+    if(!validConsolidation(req.evidence.consolidation))return null;
+    e.consolidation=req.evidence.consolidation;
+  }
   if (typeof req.evidence.season === 'string' && ['winter', 'spring', 'summer', 'monsoon', 'autumn'].includes(req.evidence.season)) e.season = req.evidence.season;
   if (typeof req.evidence.familiarity === 'string' && ['FAMILIAR', 'PARTIAL', 'UNFAMILIAR'].includes(req.evidence.familiarity)) e.familiarity = req.evidence.familiarity;
   const alts = Array.isArray(req.evidence.alternatives) ? req.evidence.alternatives.slice(0, 3).filter((a) => a && STRATEGIES.includes(a.strategy) && typeof a.feasible === 'boolean')
