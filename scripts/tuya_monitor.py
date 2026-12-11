@@ -98,6 +98,10 @@ def cmd_run(poll):
     for d in br:
         log({"ev": "device_flags", "set_up": getattr(d, "set_up", None), "support_local": getattr(d, "support_local", None),
              "online": d.online, "n_status": len(d.status)})
+    for d in br:  # the SDK subscribes only devices flagged set_up; this breaker is not flagged (F5 finding)
+        if not getattr(d, "set_up", False) and os.environ.get("TUYA_NO_FORCE_SUBSCRIBE") != "1":
+            d.set_up = True
+            log({"ev": "forced_subscribe", "support_local": getattr(d, "support_local", None)})
     m.refresh_mq()
     if m.mq is not None:  # count every raw MQTT message without storing payloads
         orig = m.on_message
