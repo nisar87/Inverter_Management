@@ -197,6 +197,12 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     }
 
     /** Audit item 3: the server's sealed credential vault (ciphertext; healthy controller only). */
+    fun financialBackup(seq:Long?=null,offset:Long=0):LinkResult<FinancialBackupPage>{
+        require(offset>=0 && (seq==null&&offset==0L || seq!=null&&seq>0))
+        val query=if(seq==null) "" else "?seq="+seq+"&offset="+offset
+        return call("GET","/api/device/intensive-backup"+query,null){FinancialBackupPage.parse(it,seq,offset)}
+    }
+
     fun vault(): LinkResult<String> = call("GET", "/api/device/vault", null) { j -> j.optString("vault").takeIf { j.optBoolean("ok") && it.isNotEmpty() } }
 
     /** FINAL-07: the optional AI. Read-only; never a path to equipment or settings. */

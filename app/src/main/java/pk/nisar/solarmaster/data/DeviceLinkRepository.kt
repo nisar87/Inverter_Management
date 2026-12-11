@@ -788,7 +788,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover(); FinancialBackupRepository.tick() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
     }
 
     /**

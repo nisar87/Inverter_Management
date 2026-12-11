@@ -92,7 +92,7 @@ class IntensiveRuntime {
   }
   configurationValid(){
     return this.liveEnabled===true && !this.campaign.archivalOnly && !hasRecoveryHold(this.campaign.file) && this.campaign.checkIntegrity() &&
-      (!this.financialBackup||this.financialBackup.integrity()) && !this.history.reason() && this.history.streamId===this.historyStream &&
+      (!this.financialBackup||(this.financialBackup.integrity()&&(!this.campaign.authorization||this.financialBackup.ready()))) && !this.history.reason() && this.history.streamId===this.historyStream &&
       (!this.campaign.authorization || this.campaign.authorization.binding===this.binding);
   }
   status() {
@@ -189,6 +189,7 @@ class IntensiveRuntime {
       body.inputUsdPerMTok!==this.inputPrice || body.outputUsdPerMTok!==this.outputPrice)
       throw Error('explicit authorization and confirmed credit-only configuration required');
     this.campaign.authorize({...body,binding:this.binding});
+    if(this.financialBackup&&!this.financialBackup.refresh(this.campaign))throw Error('financial checkpoint required');
     return this.status();
   }
   stop(){if(!this.campaign.checkIntegrity())throw Error('campaign unavailable');this.campaign.stop('owner_stopped');return this.status();}
@@ -200,6 +201,8 @@ class IntensiveRuntime {
   }
   async consult(body, context) {
     if(!this.configurationValid())return {status:'reconciliation_required'};
+    try{if(this.financialBackup&&!this.financialBackup.verifiedHead())return {status:'backup_not_configured'};}
+    catch(_){return {status:'reconciliation_required'};}
     this.shared=context.shared;
     const s=this.status();
     if(body?.providerMode==='normal' || (body?.providerMode==='intensive' && body.campaignId!==s.campaignId))

@@ -24,6 +24,7 @@ import pk.nisar.solarmaster.data.DeviceLinkRepository
 fun LearningScreen() {
     var o by remember { mutableStateOf<IntelligenceOverview.Overview?>(null) }
     val link by DeviceLinkRepository.state.collectAsState()
+    val financialBackup by pk.nisar.solarmaster.data.FinancialBackupRepository.status.collectAsState()
     val campaignId=link.ai?.intensive?.campaignId
     val complete=link.ai?.intensive?.state=="complete"
     var reports by remember(campaignId){mutableStateOf<pk.nisar.solarmaster.core.IntensiveReports?>(null)}
@@ -39,6 +40,13 @@ fun LearningScreen() {
             if(fresh==null) Fold("Intensive learning", "Campaign status is not current.") {}
             else {
                 CampaignCard(fresh)
+                if(fresh.campaignId!=null){
+                    val backup=financialBackup.takeIf{it.installation==DeviceLinkRepository.installationScope()}
+                    Fold("Encrypted financial backup",backup?.let{if(it.capturedAt>0) "Verified copy: "+java.time.Instant.ofEpochMilli(it.capturedAt).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDate() else "No verified off-host copy yet."}?:"No verified off-host copy on this phone yet."){
+                        Line("Recovery copies preserve historical spending; they never authorize spending after a restore.")
+                        backup?.problem?.let{Line(it)}
+                    }
+                }
                 reports?.takeIf{it.campaignId==fresh.campaignId}?.let{CampaignReportCards(it)}
             }
         }
