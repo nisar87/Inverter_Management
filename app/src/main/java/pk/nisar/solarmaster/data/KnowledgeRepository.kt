@@ -19,25 +19,28 @@ object KnowledgeRepository {
     private fun epochOf(kind: PrincipleKind, epochs: Map<String, String?>) = kind.epochKind?.let { epochs[it] }
 
     /** The newest usable revision of [kind] for the equipment in force, or null. */
-    fun active(db: HistoryDatabase, kind: PrincipleKind, epochs: Map<String, String?>): Pair<KnowledgeItem, Principle>? {
+    fun active(db: HistoryDatabase, kind: PrincipleKind, epochs: Map<String, String?>, installation:String?=null): Pair<KnowledgeItem, Principle>? {
         val epoch = epochOf(kind, epochs)
         if (kind.epochKind != null && epoch == null) return null
-        return db.experience().knowledgeHistory(kind.key).filter { it.equipmentEpoch == epoch && runCatching { KnowledgeStatus.valueOf(it.status).usable }.getOrDefault(false) }
-            .maxByOrNull { it.revision }?.let { k -> Principle.of(kind, JSONObject(k.parameters))?.let { k to it } }
+        return db.experience().knowledgeHistory(kind.key).asSequence()
+            .filter { it.equipmentEpoch == epoch && (installation==null||it.installation==installation) &&
+                runCatching { KnowledgeStatus.valueOf(it.status).usable }.getOrDefault(false) }
+            .mapNotNull{k->runCatching{Principle.of(kind,JSONObject(k.parameters))?.let{k to it}}.getOrNull()}
+            .maxByOrNull { it.first.revision }
     }
 
     /** Every kind's usable revision for the equipment in force. */
-    fun activeAll(db: HistoryDatabase, epochs: Map<String, String?>): Map<PrincipleKind, Pair<KnowledgeItem, Principle>> =
-        PrincipleKind.values().mapNotNull { k -> active(db, k, epochs)?.let { k to it } }.toMap()
+    fun activeAll(db: HistoryDatabase, epochs: Map<String, String?>, installation:String?=null): Map<PrincipleKind, Pair<KnowledgeItem, Principle>> =
+        PrincipleKind.values().mapNotNull { k -> active(db, k, epochs,installation)?.let { k to it } }.toMap()
 
     /** The newest usable revision for this battery bank, or null (night demand). */
     fun activeHypothesis(db: HistoryDatabase, batteryEpoch: String?): Pair<KnowledgeItem, PlanningHypothesis>? =
         active(db, PrincipleKind.NIGHT_DEMAND, mapOf("battery" to batteryEpoch))?.let { (k, p) -> k to PlanningHypothesis(p["demandMarginFactor"], p["extraReservePct"]) }
 
     /** Was this proposal already tried for this equipment and found wanting? Known mistakes are not proposed again. */
-    fun knownMistake(db: HistoryDatabase, p: Principle, epoch: String?): Boolean =
-        db.experience().knowledgeHistory(p.kind.key).any { k -> k.equipmentEpoch == epoch && k.status in setOf("CONTRADICTED", "REJECTED") &&
-            Principle.of(p.kind, JSONObject(k.parameters))?.near(p) == true }
+    fun knownMistake(db: HistoryDatabase, p: Principle, epoch: String?,installation:String?=null): Boolean =
+        db.experience().knowledgeHistory(p.kind.key).any { k -> k.equipmentEpoch == epoch && (installation==null||k.installation==installation) &&
+            k.status in setOf("CONTRADICTED", "REJECTED") && runCatching{Principle.of(p.kind, JSONObject(k.parameters))?.near(p)==true}.getOrDefault(false) }
     fun knownMistake(db: HistoryDatabase, h: PlanningHypothesis, batteryEpoch: String?): Boolean = knownMistake(db, night(h), batteryEpoch)
     private fun night(h: PlanningHypothesis) = Principle(PrincipleKind.NIGHT_DEMAND, mapOf("demandMarginFactor" to h.demandMarginFactor, "extraReservePct" to h.extraReservePct))
 
@@ -68,8 +71,8 @@ object KnowledgeRepository {
     }
 
     /** Measured outcome of a night that used revision [rev] of [kind]: counters move and the status follows the evidence. */
-    fun recordOutcome(db: HistoryDatabase, kind: PrincipleKind, rev: Int, supported: Boolean, now: Long) {
-        val k = db.experience().knowledgeHistory(kind.key).firstOrNull { it.revision == rev } ?: return
+    fun recordOutcome(db: HistoryDatabase, kind: PrincipleKind, rev: Int, supported: Boolean, now: Long, installation:String?=null) {
+        val k = db.experience().knowledgeHistory(kind.key).firstOrNull { it.revision == rev && (installation==null||it.installation==installation) } ?: return
         val s = k.support + if (supported) 1 else 0; val c = k.contradict + if (supported) 0 else 1
         val next = KnowledgeValidation.afterOutcomes(KnowledgeStatus.valueOf(k.status), s, c)
         db.openHelper.writableDatabase.execSQL("UPDATE knowledge_item SET support = ?, contradict = ?, status = ?, updatedAt = ? WHERE id = ?", arrayOf<Any>(s, c, next.name, now, k.id))
@@ -93,8 +96,8 @@ object KnowledgeRepository {
     fun transfer(db: HistoryDatabase, change: EquipmentChange, oldEpoch: String, newEpoch: String, installation: String, ev: ValidationEvidence, now: Long): List<PrincipleKind> {
         val missing = ArrayList<PrincipleKind>()
         for (kind in PrincipleKind.values().filter { it.epochKind == change.epochKind }) {
-            if (active(db, kind, mapOf(change.epochKind to newEpoch)) != null) continue          // already done (idempotent)
-            val (old, p) = active(db, kind, mapOf(change.epochKind to oldEpoch)) ?: continue
+            if (active(db, kind, mapOf(change.epochKind to newEpoch),installation) != null) continue          // already done (idempotent)
+            val (old, p) = active(db, kind, mapOf(change.epochKind to oldEpoch),installation) ?: continue
             val r = PrincipleTransfer.transfer(p, change)
             val carried = r.principle
             if (carried == null) { missing += kind; continue }
@@ -118,7 +121,7 @@ object KnowledgeRepository {
     fun reassessDrift(db: HistoryDatabase, epochs: Map<String, String?>, installation: String, ev: ValidationEvidence, now: Long): List<PrincipleKind> {
         val drifted = ArrayList<PrincipleKind>()
         val episodes = db.experience().recent("NIGHT_PLAN", installation, 400).sortedBy { it.startedAt }
-        for ((kind, pair) in activeAll(db, epochs)) {
+        for ((kind, pair) in activeAll(db, epochs,installation)) {
             val (k, p) = pair
             val outcomes = episodes.mapNotNull { e -> PrincipleOutcomes.supported(kind, k.revision, e) }
             val v = KnowledgeDrift.assess(outcomes)

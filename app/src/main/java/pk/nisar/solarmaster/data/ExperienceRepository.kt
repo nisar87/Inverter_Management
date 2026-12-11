@@ -44,7 +44,7 @@ object ExperienceRepository {
         // tests ITS prediction (demand band, solar counted on, reserve kept); ranking-only principles are not scored per night.
         for (kind in PrincipleKind.values()) {
             val rev = PrincipleOutcomes.usedRevision(kind, updated) ?: continue
-            PrincipleOutcomes.supported(kind, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, kind, rev, it, now) }
+            PrincipleOutcomes.supported(kind, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, kind, rev, it, now,updated.installation) }
         }
     }
 }

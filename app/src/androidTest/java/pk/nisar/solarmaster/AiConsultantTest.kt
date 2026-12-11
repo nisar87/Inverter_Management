@@ -163,4 +163,52 @@ class AiConsultantTest {
         assertEquals("ACCEPTED_AS_HYPOTHESIS",db.experience().consultation("other|il-receipt|"+id+"|"+key)!!.validation)
         assertTrue(runCatching{IntensiveReceiptPage.parse(json,id,1L)}.isFailure)
     }
+
+    @Test fun completedClaudeCampaignSuppliesOnlyCurrentValidatedKnowledgeToOpenAi(){
+        val now=1_800_000_000_000L
+        val id="12345678-1234-1234-1234-123456789abc"
+        Store.set("server_url","https://solar.example.com");Store.set("device_token_origin","https://solar.example.com");Store.deviceToken="tok"
+        val inst=DeviceLinkRepository.installationScope();val bat="b".repeat(32)
+        val epochs=mapOf("battery" to bat,"array" to "a".repeat(32))
+        val p=Principle(PrincipleKind.NIGHT_DEMAND,mapOf("demandMarginFactor" to 1.2,"extraReservePct" to 3.0))
+        fun seed(principle:Principle,status:KnowledgeStatus,installation:String,epoch:String?,stamp:Long)=
+            KnowledgeRepository.addPrinciple(db,principle,status,"AI",
+                JSONObject().put("provider","anthropic").put("campaignId",id),installation,epoch,"fixture",stamp)
+        val first=seed(p,KnowledgeStatus.SIMULATION_TESTED,inst,bat,now-5000)
+        seed(Principle(PrincipleKind.NIGHT_DEMAND,mapOf("demandMarginFactor" to 1.4,"extraReservePct" to 9.0)),KnowledgeStatus.ESTABLISHED,"different-installation",bat,now-4000)
+        seed(Principle(PrincipleKind.SOLAR_RELIANCE,mapOf("harvestFactor" to 0.7)),KnowledgeStatus.OBSERVED,inst,"c".repeat(32),now-3000)
+        seed(Principle(PrincipleKind.USABLE_CAPACITY,mapOf("capacityFactor" to 0.7)),KnowledgeStatus.REJECTED,inst,bat,now-2000)
+        seed(Principle(PrincipleKind.CHARGE_RECOVERY,mapOf("recoveryReservePct" to 10.0)),KnowledgeStatus.HYPOTHESIS,inst,bat,now-1000)
+        // The cached recall deliberately has no learned principle; only Room is authoritative here.
+        ExperienceRecall.set(null,null)
+        val completed=IntensiveStatus("complete","openai",id,now-25*86_400_000L,now,now+86_400_000L,
+            25,"knowledge_consolidation",100,1200,100_000_000,400_000,0,98_600_000,10,0,true,null,"duration_complete")
+        fun status(){DeviceLinkRepository.state.value=LinkState(ai=AiStatus(true,1_000_000,0,1_000_000,null,completed),aiStatusAtMono=DeviceLinkRepository.monoClock())}
+        status()
+        var provider="openai"
+        AiConsultant.transport={body->
+            calls++
+            assertEquals("normal",body.getString("providerMode"))
+            assertFalse(body.has("campaignId"))
+            val a=body.getJSONObject("evidence").getJSONArray("currentPrinciples")
+            assertEquals(1,a.length());val kept=a.getJSONObject(0)
+            assertEquals("NIGHT_DEMAND",kept.getString("principle"))
+            assertEquals(1.2,kept.getJSONObject("values").getDouble("demandMarginFactor"),0.0)
+            assertFalse(a.toString().contains(id));assertFalse(a.toString().contains(bat))
+            "ok" to JSONObject().put("consultation",JSONObject().put("provider",provider).put("model","fixture")
+                .put("response",reply(1.2,3.0)).put("costMicroUsd",1200))
+        }
+        val ev=ValidationEvidence(days,9600.0,Policy())
+        assertEquals("ACCEPTED_AS_HYPOTHESIS",AiConsultant.consult(db,"UNFAMILIAR",JSONObject(),inst,now,ev,epochs=epochs))
+        assertEquals(1,calls)
+        assertEquals(2,db.experience().knowledgeHistory(PrincipleKind.NIGHT_DEMAND.key).size)
+        assertEquals(first.revision,KnowledgeRepository.active(db,PrincipleKind.NIGHT_DEMAND,epochs,inst)!!.first.revision)
+        val kept=db.experience().knowledgeHistory(PrincipleKind.NIGHT_DEMAND.key).first{it.revision==first.revision}
+        assertEquals("anthropic",JSONObject(kept.provenance).getString("provider"))
+        assertEquals("openai",db.experience().consultations(5).single().provider)
+        provider="anthropic";status()
+        AiConsultant.consult(db,"UNFAMILIAR",JSONObject(),inst,now+86_400_000L,ev,epochs=epochs)
+        assertEquals("REJECTED",db.experience().consultations(5).first().validation)
+        assertEquals(2,db.experience().knowledgeHistory(PrincipleKind.NIGHT_DEMAND.key).size)
+    }
 }

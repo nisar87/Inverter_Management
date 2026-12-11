@@ -92,8 +92,16 @@ object AiConsultant {
             valid, runCatching { EquipmentProfiles.epochs() }.getOrDefault(emptyMap()) + ("battery" to batteryEpoch), expectedCampaign)
     }
 
-    /** The validated principles in force, as evidence for the reply to build on. */
-    fun currentPrinciples(): JSONArray = JSONArray(ExperienceRecall.principles.values.map { (_, p) -> JSONObject().put("principle", p.kind.name).put("values", p.json()) })
+    /** Provider-independent handoff from durable validation, not a possibly stale recall cache.
+     * Installation and equipment epochs must match. Only bounded parameters leave the phone;
+     * rejected/held hypotheses, provenance, equipment IDs and historical replies stay private.
+     */
+    fun currentPrinciples(db:HistoryDatabase?=ExperienceRepository.database(),
+        installation:String=DeviceLinkRepository.installationScope(),
+        epochs:Map<String,String?> = EquipmentProfiles.epochs()):JSONArray =
+        JSONArray(db?.let{KnowledgeRepository.activeAll(it,epochs,installation)}.orEmpty().values.map{(_,p)->
+            JSONObject().put("principle",p.kind.name).put("values",p.json())
+        })
 
     /**
      * One consultation (LAI-03, LAI-FINAL-01), at any time of day. Recorded before it is sent; at most one per trigger per day; the
@@ -123,7 +131,7 @@ object AiConsultant {
             else if(reviewDay!=null) installation+"|il-daily|"+campaign!!.campaignId+"|"+reviewDay
             else if(slot!=null) campaign!!.attemptKey(installation,now)!! else "$installation|$t|$day"
         if(db.experience().consultation(requestKey)!=null)return if(slot!=null) "already-slot" else "already-today"
-        val body=JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger",t).put("evidence",evidence.put("currentPrinciples",currentPrinciples()))
+        val body=JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger",t).put("evidence",evidence.put("currentPrinciples",currentPrinciples(db,installation,epochs)))
         if(linked)body.put("providerMode",if(slot!=null) "intensive" else "normal")
         if(slot!=null)body.put("campaignId",campaign!!.campaignId)
         if(reviewDay!=null)body.put("reviewDay",reviewDay)
@@ -140,10 +148,11 @@ object AiConsultant {
         val answeredAt=maxOf(now+1,System.currentTimeMillis())
         val c=payload?.optJSONObject("consultation")
         val receipt=if(slot!=null) payload?.optString("key")?.takeIf { it.matches(Regex("il:[a-f0-9]{56}")) } else null
-        val matchingCampaign=slot==null || (receipt!=null && c!=null && c.optString("provider")=="anthropic" &&
+        val matchingNormal=slot!=null || campaign?.normalAllowed!=true || c?.optString("provider")=="openai"
+        val matchingCampaign=matchingNormal && (slot==null || (receipt!=null && c!=null && c.optString("provider")=="anthropic" &&
             c.optString("campaignId")==campaign?.campaignId && c.optString("model")==campaign?.model && !c.has("validationHold") &&
             (reviewDay==null||c.optInt("reviewDay",-1)==reviewDay) &&
-            (event==null||(receipt==event.key&&c.optString("eventType")==event.type&&c.optLong("eventAt")==event.atMs)))
+            (event==null||(receipt==event.key&&c.optString("eventType")==event.type&&c.optLong("eventAt")==event.atMs))))
         val reply=if(status in setOf("ok","cached") && matchingCampaign) c?.optJSONObject("response")?.let { ConsultCodec.parse(it, ConsultCodec.SCHEMA2) } else null
         if (reply == null) {
             Diag.warn(DiagCat.AI, "consult.unanswered", ctx = mapOf("status" to status, "validated" to false))
@@ -186,7 +195,8 @@ object AiConsultant {
             val epoch = p.kind.epochKind?.let { epochs[it] }
             when {
                 p.kind.epochKind != null && epoch == null -> "${p.kind.name}: equipment not identified, not tested"
-                KnowledgeRepository.knownMistake(db, p, epoch) -> "${p.kind.name}: tried before and contradicted"
+                KnowledgeRepository.knownMistake(db, p, epoch,installation) -> "${p.kind.name}: tried before and contradicted"
+                KnowledgeRepository.active(db,p.kind,epochs,installation)?.second==p -> "${p.kind.name}: ALREADY_VALIDATED"
                 else -> {
                     val k = KnowledgeRepository.addPrinciple(db, p, KnowledgeStatus.AI_SUGGESTION, "AI",
                         JSONObject().put("consultation", receiptKey ?: requestKey).put("provider", cc.optString("provider")).put("model", cc.optString("model")).put("trigger", t)
@@ -196,7 +206,7 @@ object AiConsultant {
                 }
             }
         }
-        val accepted = results.any { it.endsWith(KnowledgeStatus.SIMULATION_TESTED.name) || it.endsWith(KnowledgeStatus.HYPOTHESIS.name) }
+        val accepted = results.any { it.endsWith(KnowledgeStatus.SIMULATION_TESTED.name) || it.endsWith(KnowledgeStatus.HYPOTHESIS.name) || it.endsWith("ALREADY_VALIDATED") }
         verdict = if (reply.proposals.isEmpty() || accepted) "ACCEPTED_AS_HYPOTHESIS" else "REJECTED"
         val answered=row.copy(evidence=receiptEvidence,provider = cc.optString("provider").ifEmpty { null }, model = cc.optString("model").ifEmpty { null },
             response = cc.optJSONObject("response")?.toString(), validation = verdict,
