@@ -63,7 +63,7 @@ object DaytimeIntelligence {
                 val e = ev()
                 val days = e.days
                 val chance = if (days == null) null else DaytimeSignals.opportunity(PlanReplay.run(days.takeLast(28 + PlanReplay.MIN_HISTORY_NIGHTS), e.bankWh, e.policy,
-                    ExperienceRecall.correction(), ExperienceRecall.adjustments()))
+                    ExperienceRecall.correction(), ExperienceRecall.plannerAdjustments()))
                 if (chance != null && once("opportunity", now))
                     ask("IMPROVEMENT_OPPORTUNITY", JSONObject().put("tooCautiousShare", chance.share).put("unsafeNights", chance.unsafe.toDouble())
                         .put("judgedDays", chance.evaluated.toDouble()).put("nightHighKwh", ctx.nightHighKwh ?: 0.0).put("reserveLowPct", ctx.reserveLowPct ?: 0.0))

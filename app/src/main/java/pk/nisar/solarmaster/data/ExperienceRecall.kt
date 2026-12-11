@@ -28,6 +28,8 @@ object ExperienceRecall {
     val principles: Map<PrincipleKind, Pair<Int, Principle>> get() = if (valid()) principlesRaw else emptyMap()
     /** What the planner changes because of them (neutral when nothing applies). */
     fun adjustments(): PlanAdjustments = PlanAdjustments.of(principles.values.map { it.second })
+    /** What the planner actually uses. Learned (including AI-suggested) adjustments steer the plan only while the owner has switched this on; the default is off. */
+    fun plannerAdjustments(): PlanAdjustments = if (Store.b("ai_plan_adjust", false)) adjustments() else PlanAdjustments()
     @Volatile private var lastAt = 0L
     const val REFRESH_MS = 30 * 60_000L
 

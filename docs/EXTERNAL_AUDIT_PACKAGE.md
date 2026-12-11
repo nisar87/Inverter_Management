@@ -12,7 +12,7 @@ Prepared 11 December 2026 for an independent reviewer. The author of the code is
 
 1. The app reads an inverter (Inverex Yukon 3.2 kW, 24 V) through the Smart Solar API and a Tuya breaker on the local network. It keeps history, a dual-meter budget ledger, forecasts and battery estimates.
 2. It decides, every two minutes, when the grid should be on or off. **This runs as a simulation. No code path sends a switching command** (`NoActuator`; commissioning state `SIMULATION`).
-3. AI features are optional, read-only, off by default, with a spending cap of US$0.50 per month by default. AI never issues commands.
+3. AI features are optional, read-only and off by default. AI never issues commands. There are two separate AI budgets: (a) the normal advisor, default cap US$0.50 per month (`ai-budget.js`); (b) the owner-authorised "intensive learning" period, which uses the Claude API for a window of about 25 days with an allowance of at most US$100, started only by the owner in the server dashboard (`docs/INTENSIVE_LEARNING_SETUP.md`, `INTENSIVE_LEARNING_AUDIT.md`). Intensive learning needs the server, a server-only API key, eligible provider credit and the owner's explicit authorisation. It is not enabled and has never made a live call.
 4. Secrets are not stored in the repository or in the APK.
 5. Release APKs are built by CI and signed in a protected environment. The signing certificate SHA-256 is `109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261`.
 

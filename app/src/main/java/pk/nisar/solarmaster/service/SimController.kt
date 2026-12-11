@@ -119,7 +119,7 @@ object SimController {
                 pk.nisar.solarmaster.data.ExperienceRecall.extraReservePct()),
             demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.correction(),
             // LAI-FINAL-01: the other validated principles for the equipment in force (neutral when none).
-            adjust = pk.nisar.solarmaster.data.ExperienceRecall.adjustments())
+            adjust = pk.nisar.solarmaster.data.ExperienceRecall.plannerAdjustments())
         runCatching { pk.nisar.solarmaster.data.ExperienceRecall.refresh(ctxPlan, now) }
         val intelligence = IntelligenceEngine.plan(ctxPlan)
         pk.nisar.solarmaster.data.PlanOutcomeRepository.context(ctxPlan)

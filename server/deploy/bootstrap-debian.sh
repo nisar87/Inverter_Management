@@ -41,6 +41,8 @@ if [ ! -f "$CONF/server.env" ]; then
 TLS_MODE=local
 HOST_NAMES=${IP:-CHANGE-ME-to-the-public-IP-address}
 PORT=8443
+# Fixed spending ceiling for the normal AI advisor: US\$0.50 a month (500000 micro-dollars). Keeps a client request from raising it.
+AI_CAP_MICRO_USD=500000
 # Not set yet (the owner adds them on the server, never in chat):
 #   SOLAR_API_KEY=...        the Smart Solar provider key
 #   PASSCODE_HASH=...        the output of: node hash.js '<passcode of 6 or more characters>'

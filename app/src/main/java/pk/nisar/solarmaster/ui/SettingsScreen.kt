@@ -242,6 +242,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("History, export and backup", "Open", "Every day the app has seen, CSV export, backup and restore") { data = true }
         }
 
+        Section("Learning")
+        GCard(Modifier.fillMaxWidth()) {
+            SwitchItem("Use learned adjustments in the plan", "Off by default. When on, suggestions the app has tested on your own history (including AI suggestions) can change the night plan. They cannot switch anything.", Store.b("ai_plan_adjust", false)) { Store.set("ai_plan_adjust", it) }
+        }
+
         Section("Automation")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Automation", if (pk.nisar.solarmaster.core.Automation.enabled) (if (pk.nisar.solarmaster.core.Automation.dryRun) "Dry run" else "On") else "Off",
