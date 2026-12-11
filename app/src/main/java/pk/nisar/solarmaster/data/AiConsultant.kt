@@ -59,6 +59,13 @@ object AiConsultant {
         add("familiarity", a?.familiarity?.name); add("similarCases", a?.matches?.size ?: 0); add("demandCorrection", ctx.demandCorrection.coerceIn(1.0, 1.5))
         if (ratios.isNotEmpty()) add("meanRatioActualOverPlanned", ratios.average())
         add("badOutcomes", recent.count { it.reserveConservative == false })
+        // Explicitly estimated planning context, separate from server-derived observed samples.
+        add("planningNightTypicalKwh",ctx.nightTypicalKwh);add("planningNightHours",ctx.nightHours)
+        add("planningForecastLowKwh",ctx.harvestLowKwh);add("planningForecastTypicalKwh",ctx.harvestKwh)
+        add("planningRemainingHarvestKwh",ctx.harvestRemainingTodayKwh)
+        add("planningMeterHeadroomKwh",ctx.activeMeter?.let{ctx.meterRemaining.getOrNull(it)}?.let{it/100.0})
+        add("planningEffectiveBankKwh",ctx.effectiveBankWh?.let{it/1000.0});add("planningEssentialLoadW",ctx.essentialLoadW)
+        add("recoveryActive",ctx.recovery?.active)
         add("alternatives", JSONArray(plan.outcomes.map { JSONObject().put("strategy", it.strategy.name).put("feasible", it.feasible)
             .put("dawnLowPct", it.dawnLowPct ?: JSONObject.NULL).put("gridKwhHigh", it.gridKwhHigh ?: JSONObject.NULL) }))
         return out

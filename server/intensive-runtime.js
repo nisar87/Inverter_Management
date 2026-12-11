@@ -8,6 +8,7 @@ const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
+const { contextEvidence,equipmentBoundary,phoneEvidence }=require('./intensive-evidence');
 const { buildCompletion }=require('./intensive-summary');
 const { FinancialBackup,hasRecoveryHold,backupFile }=require('./intensive-backup');
 const { IntensiveAdvisor } = require('./intensive-advisor');
@@ -66,14 +67,16 @@ function equipmentTag(shared) {
 
 /** Compact measured summaries. Do not extrapolate energy over missing minutes.
  * Only current-generation rows under the current equipment identity; no IDs or raw history leave the server. */
-function observationSummary({history,shared,id,generation,now}) {
-  const minute=Math.floor(now/60000);
-  const from=Math.max(minute-29, Math.ceil(Math.max(0,...['inverter','array','breaker'].map(k=>shared.equipment.get(k)?.atMs??0))/60000));
+function observationSummary({history,shared,id,generation,now,qualifiedAt,startedAt}) {
+  const boundary=equipmentBoundary(shared);
+  if(boundary===null||!Number.isSafeInteger(startedAt)||!Number.isSafeInteger(qualifiedAt))return null;
+  const minute=Math.floor(qualifiedAt/60000);
+  const from=Math.max(minute-29, Math.ceil(Math.max(boundary,startedAt)/60000));
   const values=[];
   if(from>minute)return null;
   for(const r of history.rowsInRange(Math.max(1,from),minute+1)){
     const s=r.sample;
-    if(r.by!==id||r.generation!==generation||s.minute<from||s.minute>minute)continue;
+    if(r.by!==id||r.generation!==generation||s.minute<from||s.minute>minute||r.receivedAt>now||r.receivedAt<s.minute*60000)continue;
     if(number(s.pvW)&&s.pvW>=0&&number(s.loadW)&&s.loadW>=0&&number(s.battV)&&s.battV>0)values.push(s);
   }
   if(!values.length)return null;
@@ -147,7 +150,8 @@ class IntensiveRuntime {
       now-(this.campaign.lastEventAt??-Infinity)<5*60000)return null;
     const epoch=equipmentTag(shared), q=qualifyObservation({...context,now});
     if(!epoch||!q)return null;
-    const fromMs=Math.max(s.startedAt,...['inverter','array','breaker'].map(k=>shared.equipment.get(k)?.atMs??0));
+    const boundary=equipmentBoundary(shared);if(boundary===null)return null;
+    const fromMs=Math.max(s.startedAt,boundary);
     return detectEvents({history,id,generation,now,qualifiedAt:q.atMs,fromMs,campaignId:s.campaignId,equipmentEpoch:epoch})
       .find(e=>!this.campaign.keys.has(e.key))??null;
   }
@@ -232,22 +236,25 @@ class IntensiveRuntime {
       authority.advisoryAuthorityTag(id,generation)===authTag && equipmentTag(shared)===epoch &&
       history.streamId===this.historyStream && !history.reason();
     // Derive the observed fields here, independently of the requesting phone's evidence.
-    const measured=observationSummary({...context,now:this.now()});
-    if(!measured)return {status:'no_qualified_observation'};
+    const window={...context,now:this.now(),qualifiedAt:q.atMs,startedAt:this.campaign.startedAt};
+    const measured=observationSummary(window);
+    const wider=contextEvidence(window);
+    if(!measured||!wider)return {status:'no_qualified_observation'};
+    const observed={...measured,...wider};
     let reviewDay=null,event=null;
-    let evidence={...body?.evidence,...measured};
+    let evidence={...phoneEvidence(body?.evidence),...observed};
     if(body?.trigger==='CAMPAIGN_DAILY_REVIEW'){
       reviewDay=s.daysCompleted;
       if(s.state!=='active'||reviewDay<1||body.reviewDay!==reviewDay)return {status:'invalid_review_day'};
       const review=this.campaign.dailyReviews?.get(reviewDay);
       if(!review||review.pairedMinutes*2<review.expectedMinutes)return {status:'insufficient_coverage'};
       // The day, all measured aggregates and comparison counts are derived here. No phone can fabricate them.
-      evidence={currentPrinciples:body?.evidence?.currentPrinciples,...measured,...reviewEvidence(review)};
+      evidence={currentPrinciples:body?.evidence?.currentPrinciples,...observed,...reviewEvidence(review)};
     }
     if(body?.trigger==='CAMPAIGN_EVENT'){
       event=this.eventOpportunity(context,this.status());
       if(!event||body.eventKey!==event.key)return {status:'event_not_qualified'};
-      evidence={currentPrinciples:body?.evidence?.currentPrinciples,...measured,
+      evidence={currentPrinciples:body?.evidence?.currentPrinciples,...observed,
         eventType:event.type,eventBefore:event.before,eventAfter:event.after};
     }else if(body?.eventKey!==undefined)return {status:'invalid_request'};
     // The phone can request the current opportunity, never grant itself event-rate privilege.

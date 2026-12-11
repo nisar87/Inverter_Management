@@ -109,3 +109,11 @@ test('an essential trigger is not automatically a newly qualified event',async t
   assert.equal((await f.consult({...request,evidence:{...request.evidence,nightHighKwh:4}})).status,'routine_cooldown');
   assert.equal(f.calls,1);
 });
+
+
+test('a different campaign phase receives a fresh phase-specific interpretation of otherwise identical evidence',async t=>{
+  const f=fixture(t);f.observe();assert.equal((await f.consult()).status,'ok');
+  f.advance(5*DAY);f.observe();
+  assert.equal((await f.consult()).status,'ok');assert.equal(f.calls,2);
+  f.advance(SLOT);f.observe();assert.equal((await f.consult()).status,'cached');assert.equal(f.calls,2);
+});

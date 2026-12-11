@@ -303,3 +303,23 @@ test('campaign stopped before first observation has a truthful empty report',t=>
   assert.equal(r.coverage.loadSampleKwh,null);assert.equal(r.financial.attempts,0);
   assert.deepEqual(f.calls,[0,0]);
 });
+
+
+test('campaign evidence contains bounded observed context, never phone-fabricated missing fields',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record({reading:{acV:0,dischargeA:12}});f.rt.observe(f.context);
+  f.advance(60000);f.record({reading:{acV:0,dischargeA:12}});
+  f.advance(120000);f.record({reading:{acV:230,chargeA:20}});
+  const campaignId=f.rt.status().campaignId;
+  const r=await f.rt.consult({schema:'consult-2',trigger:'CAMPAIGN_DISCOVERY',providerMode:'intensive',campaignId,
+    evidence:{contextChargeSampleAh:999,contextGridPresentMinutes:300,contextGridAbsentDischargeSampleAh:999,
+      observedLoadMeanW:99999,reviewDay:9,eventBefore:123,planningForecastLowKwh:4.5,privateAddress:'not-sent'}},f.context);
+  assert.equal(r.status,'ok');const e=r.consultation.evidence;
+  assert.equal(e.contextWindowMinutes,4);assert.equal(e.contextLoadMinutes,3);
+  assert.equal(e.contextGridPresentMinutes,1);assert.equal(e.contextGridAbsentMinutes,2);
+  assert.equal(e.contextLongestGridAbsentRunMinutes,2);assert.equal(e.contextGridIndeterminateMinutes,0);
+  assert.equal(e.contextChargeMinutes,1);assert.equal(e.contextChargeSampleAh,0.333);
+  assert.equal(e.contextGridAbsentDischargeSampleAh,0.4);assert.equal(e.contextLoadSampleKwh,0.035);
+  assert.equal(e.contextPvBelowLoadMinutes,3);assert.equal(e.planningForecastLowKwh,4.5);
+  assert.equal(e.observedLoadMeanW,700);assert.equal(e.reviewDay,undefined);assert.equal(e.eventBefore,undefined);
+  assert.equal(e.privateAddress,undefined);
+});

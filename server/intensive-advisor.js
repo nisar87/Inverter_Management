@@ -17,14 +17,14 @@ function canonical(v) {
   if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])]));
   return v;
 }
-function fingerprint(clean, equipmentEpoch) {
+function fingerprint(clean, equipmentEpoch, phase = null) {
   // These two arrays are sets of alternatives and current principles, not historical time series.
   const sort = xs => xs.map(canonical).sort((a,b) => {
     const x=JSON.stringify(a), y=JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0;
   });
   const evidence = { ...clean.evidence, alternatives: sort(clean.evidence.alternatives),
     currentPrinciples: sort(clean.evidence.currentPrinciples) };
-  return 'il:' + createHash('sha256').update(JSON.stringify(canonical({ trigger:clean.trigger, evidence, equipmentEpoch }))).digest('hex').slice(0, 56);
+  return 'il:' + createHash('sha256').update(JSON.stringify(canonical({ trigger:clean.trigger, evidence, equipmentEpoch, phase }))).digest('hex').slice(0, 56);
 }
 function isCurrent(check) { try { return typeof check === 'function' && check() === true; } catch (_) { return false; } }
 const deny = status => ({ status });
@@ -50,12 +50,14 @@ class IntensiveAdvisor {
     if(daily && (!Number.isInteger(reviewDay)||reviewDay<1||reviewDay!==status.daysCompleted||clean.evidence.reviewDay!==reviewDay))return deny('invalid_review_day');
     const observedEvent=clean.trigger==='CAMPAIGN_EVENT';
     if(observedEvent&&(!validEvent(event)||event.type!==clean.evidence.eventType||event.before!==clean.evidence.eventBefore||event.after!==clean.evidence.eventAfter))return deny('event_not_qualified');
-    const key=observedEvent?event.key:daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch);
+    const key=observedEvent?event.key:daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch,status.phase);
     const focus = PHASE_FOCUS[status.phase];
     if (!focus) return deny('invalid_campaign_phase');
     const system = CONSULT2_SYSTEM + ' Campaign priority: ' + focus +
       ' Significant anomalies take precedence regardless of phase. Distinguish measured observations from hypotheses and unresolved uncertainty. ' +
-      'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts.'+
+      'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts. '+
+      'observed* fields summarize up to 30 accepted minutes; context* fields summarize up to six hours of current-generation, current-equipment samples. WindowMinutes is the number of possible minute buckets, and per-field counts are coverage. SampleKwh/SampleAh are integrals of recorded minute samples only, not extrapolated totals. Grid present means reported AC voltage at least 80 V, absent means exactly zero, and other or missing readings are uncertain; this is not evidence of a safe switching condition. GridPresentCharge and GridAbsentDischarge describe coincident readings, not proof of energy source or battery capacity. planning* fields are controller forecast/plan estimates, not measured outcomes. Compare forecasts and simulated alternatives only as estimates unless actual comparable evidence is supplied. '+
+      'Use the phase to choose relevant questions. Keep existing validated principles unless new evidence justifies a different hypothesis; do not treat lack of data as a failure.'+
       (observedEvent?' A consecutive measured change was observed: grid voltage in V, load and PV in W, or battery voltage in V depending on eventType. The before and after values are two-minute means. This is a learning opportunity, not a confirmed fault, forecast error, battery charge estimate or permission to change electrical settings. Discuss causes only as hypotheses and request missing evidence.':'')+
       (daily?' Review this completed campaign day: compare measured coverage, sampled load and generation, battery behavior, plan comparisons, knowledge revisions and unresolved measurements. Sample energy is NOT a complete-day or whole-house total. Discuss missed opportunities only if supported; distinguish simulation, hypothesis and measured outcomes. Suggest the next evidence to collect.':'');
     const user = JSON.stringify(clean);
