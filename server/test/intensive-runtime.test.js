@@ -374,3 +374,83 @@ test('post-return continued net discharge is a distinct qualified consultation a
   assert.equal((await f.rt.consult(body,f.context)).status,'event_not_qualified');
   assert.deepEqual(f.calls,[1,0]);
 });
+
+
+test('sparse 25-day clock-driven campaign exercises all phases, durable reports and normal provider handoff',async t=>{
+  const f=setup(t);f.rt.authorize({...f.auth,returnOpenAi:true});
+  const id=f.rt.status().campaignId;
+  const body={schema:'consult-2',trigger:'CAMPAIGN_DISCOVERY',providerMode:'intensive',campaignId:id,evidence:{}};
+  const phases=['household_discovery','battery_and_charging','energy_and_finance','advanced_decisions','knowledge_consolidation'];
+  const keys=new Set();
+  for(let i=0;i<5;i++){
+    if(i){
+      f.advance(5*DAY);
+      f.restart();
+      assert.equal((await f.rt.consult(body,f.context)).status,'not_controller');
+    }
+    f.record();f.rt.observe(f.context);
+    const s=f.rt.status();
+    assert.equal(s.day,i*5+1);assert.equal(s.phase,phases[i]);
+    assert.equal(s.provider,'anthropic');assert.equal(s.normalAllowed,false);
+    const response=await f.rt.consult(body,f.context);
+    assert.equal(response.status,'ok');assert.equal(response.consultation.phase,phases[i]);
+    keys.add(response.key);
+    assert.equal((await f.rt.consult(body,f.context)).status,'cached');
+    assert.deepEqual(f.calls,[i+1,0]);
+  }
+  assert.equal(keys.size,5);
+  f.advance(5*DAY);
+  const end=f.rt.status();
+  assert.equal(end.state,'complete');assert.equal(end.daysCompleted,25);
+  assert.equal(end.completionReason,'duration_complete');assert.equal(end.provider,'openai');
+  assert.equal(end.observedSlots,5);assert.equal(end.possibleSlots,1200);
+  assert.equal(end.consumedMicroUsd,10000);assert.equal(end.reservedMicroUsd,0);
+  const snapshot=f.rt.summary();assert.equal(snapshot.status,'ok');
+  assert.equal(snapshot.report.coverage.expectedMinutes,36000);
+  assert.equal(snapshot.report.coverage.pairedMinutes,5);
+  assert.equal(snapshot.report.dailyReviews,25);assert.equal(snapshot.report.dailyAnalyses,0);
+  assert.equal(snapshot.report.financial.recordedResponses,5);
+  assert.equal(f.rt.reviews().reviews.length,25);
+  assert.equal(f.rt.reviews().reviews.filter(x=>x.review.pairedMinutes===0).length,20);
+  f.restart();
+  assert.deepEqual(f.rt.summary(),snapshot);
+  const {server}=create({apiKey:null,passcodeHash:hashPasscode('abcdef'),ai:f.ai,authority:f.authority,shared:f.shared,history:f.history,intensive:f.rt});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  f.record();
+  const post=async payload=>{
+    const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/device/ai/consult',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Device-Token':f.a.token},body:JSON.stringify(payload)});
+    return {code:r.status,body:await r.json()};
+  };
+  assert.equal((await post(body)).body.status,'campaign_changed');
+  assert.deepEqual(f.calls,[5,0]);
+  const normal=await post({...req,providerMode:'normal'});assert.equal(normal.code,200);
+  assert.deepEqual(f.calls,[5,1]);
+  assert.throws(()=>f.rt.authorize(f.auth));
+});
+
+test('daily and completion reviews exclude foreign or unbound synchronized knowledge',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  const reply=await f.rt.consult(req,f.context);assert.equal(reply.status,'ok');
+  const id=f.rt.status().campaignId,own='test-installation';
+  function row(table,key,data){
+    // Simulate legacy upserts already present on the shared server before the new scope checks.
+    f.shared.upserts.set('knowledge.row|'+table+'|'+key,{rev:1,c:JSON.stringify({table,key,updatedAt:T+1,row:data})});
+  }
+  for(const [i,installation] of [own,'foreign-installation',undefined].entries()){
+    row('experience_episode','night-'+i,{installation,kind:'NIGHT_PLAN',endedAt:T+1,outcomeStatus:'OBSERVED',
+      outcome:JSON.stringify({demandWithinBand:false,reserveComparable:true})});
+    row('knowledge_item','revision-'+i,{installation,origin:'AI',status:'OBSERVED',createdAt:T+1,updatedAt:T+1,
+      provenance:JSON.stringify({campaignId:id,receipt:reply.key,provider:'anthropic'})});
+  }
+  const canonical=own+'|il-receipt|'+id+'|'+reply.key;
+  row('ai_consultation','foreign-receipt',{installation:'foreign-installation',requestKey:canonical,validation:'ACCEPTED_AS_HYPOTHESIS'});
+  row('ai_consultation','wrong-prefix',{installation:own,requestKey:'another|il-receipt|'+id+'|'+reply.key,validation:'ACCEPTED_AS_HYPOTHESIS'});
+  f.advance(DAY);f.record();f.rt.observe(f.context);
+  const r=f.rt.reviews().reviews[0].review;
+  assert.equal(r.plansJudged,1);assert.equal(r.demandAboveBand,1);assert.equal(r.knowledgeNew,1);assert.equal(r.knowledgeReviewed,1);
+  f.rt.stop();const k=f.rt.summary().report.knowledge;
+  assert.equal(k.revisions,1);assert.equal(k.byStatus.OBSERVED,1);assert.equal(k.adjudicatedReceipts,0);
+  assert.equal(k.recoveredOnly,0);assert.deepEqual(f.calls,[1,0]);
+});

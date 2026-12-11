@@ -47,7 +47,7 @@ function buildReview({campaign,history,shared,day,now}){
   for(const [k,v] of shared?.upserts??[]){
     if(!k.startsWith('knowledge.row|'))continue;
     let p;try{p=JSON.parse(v.c);}catch(_){continue;}
-    const row=p.row;if(!row||typeof row!=='object')continue;
+    const row=p.row;if(!row||typeof row!=='object'||row.installation!==campaign.installation)continue;
     if(p.table==='experience_episode'&&row.kind==='NIGHT_PLAN'&&inDay(row.endedAt)&&['OBSERVED','VERIFIED'].includes(row.outcomeStatus)){
       let o;try{o=typeof row.outcome==='string'?JSON.parse(row.outcome):null;}catch(_){continue;}
       if(!o)continue;r.plansJudged++;

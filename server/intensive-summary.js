@@ -72,7 +72,7 @@ function knowledgeSummary(c,shared){
   for(const [key,value] of shared.upserts){
     if(!key.startsWith('knowledge.row|'))continue;
     let p;try{p=JSON.parse(value.c);}catch(_){return null;}
-    const row=p.row;if(!row)continue;
+    const row=p.row;if(!row||row.installation!==c.installation)continue;
     if(p.table==='knowledge_item'&&row.origin==='AI'){
       let prov;try{prov=JSON.parse(row.provenance);}catch(_){continue;}
       if(prov.campaignId===c.authorization.campaignId&&prov.provider==='anthropic'&&c.reports.has(prov.receipt)&&
@@ -83,8 +83,8 @@ function knowledgeSummary(c,shared){
       if(index<0)continue;
       const receipt=row.requestKey.slice(index+suffix.length),prefix=row.requestKey.slice(0,index);
       if(!c.reports.has(receipt))continue;
-      if(prefix.endsWith('|il-receipt')&&['ACCEPTED_AS_HYPOTHESIS','REJECTED'].includes(row.validation))canonical.add(receipt);
-      if(prefix.endsWith('|il-recovered')||row.validation==='RECOVERED_REVIEW')recovered.add(receipt);
+      if(prefix===c.installation+'|il-receipt'&&['ACCEPTED_AS_HYPOTHESIS','REJECTED'].includes(row.validation))canonical.add(receipt);
+      if(prefix===c.installation+'|il-recovered'&&row.validation==='RECOVERED_REVIEW')recovered.add(receipt);
     }
   }
   adjudicatedReceipts=canonical.size;recoveredOnly=[...recovered].filter(k=>!canonical.has(k)).length;
