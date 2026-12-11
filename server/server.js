@@ -73,7 +73,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       spentMicroUsd:s.consumedMicroUsd+s.reservedMicroUsd, remainingMicroUsd:s.remainingMicroUsd, suspended:null, intensive:s };
     return {...normal,intensive:s};
   };
-  const intensiveContext = (id,credential) => ({authority,shared,history,id,credential,generation:authority?.generation});
+  const intensiveContext = (id,credential) => ({authority,shared,history,financeProjection,id,credential,generation:authority?.generation});
   const observeIntensive = (id,credential) => {
     try { intensive?.observe(intensiveContext(id,credential)); } catch (_) { /* campaign fault must not interrupt monitoring */ }
   };

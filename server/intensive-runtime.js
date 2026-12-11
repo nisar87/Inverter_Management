@@ -10,6 +10,7 @@ const { buildReview,reviewEvidence } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
 const { detectOutcomes,OUTCOME_TYPES }=require('./intensive-outcomes');
 const { detectRecovery,TYPE:RECOVERY_TYPE }=require('./intensive-recovery');
+const {financeContext,sameFinance}=require('./intensive-finance');
 const { contextEvidence,equipmentBoundary,phoneEvidence }=require('./intensive-evidence');
 const { buildCompletion }=require('./intensive-summary');
 const { FinancialBackup,hasRecoveryHold,backupFile }=require('./intensive-backup');
@@ -239,15 +240,17 @@ class IntensiveRuntime {
     const q=qualifyObservation({...context,now:this.now()});
     if(!q)return {status:'no_qualified_observation'};
     this.observe(context);
+    const finance=financeContext({...context,now:this.now()});
     const current=()=>this.configurationValid() && authority.authenticate(credential)===id &&
       authority.advisoryAuthorityTag(id,generation)===authTag && equipmentTag(shared)===epoch &&
-      history.streamId===this.historyStream && !history.reason();
+      history.streamId===this.historyStream && !history.reason() &&
+      sameFinance(finance,financeContext({...context,now:this.now()}));
     // Derive the observed fields here, independently of the requesting phone's evidence.
     const window={...context,now:this.now(),qualifiedAt:q.atMs,startedAt:this.campaign.startedAt};
     const measured=observationSummary(window);
     const wider=contextEvidence(window);
     if(!measured||!wider)return {status:'no_qualified_observation'};
-    const observed={...measured,...wider};
+    const observed={...measured,...wider,...finance};
     let reviewDay=null,event=null;
     let evidence={...phoneEvidence(body?.evidence),...observed};
     if(body?.trigger==='CAMPAIGN_DAILY_REVIEW'){

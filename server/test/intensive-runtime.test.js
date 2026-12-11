@@ -454,3 +454,27 @@ test('daily and completion reviews exclude foreign or unbound synchronized knowl
   assert.equal(k.revisions,1);assert.equal(k.byStatus.OBSERVED,1);assert.equal(k.adjudicatedReceipts,0);
   assert.equal(k.recoveredOnly,0);assert.deepEqual(f.calls,[1,0]);
 });
+
+test('finance context cannot be forged by a consultation body and stays advisory',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  const id=f.rt.status().campaignId;
+  const body={schema:'consult-2',trigger:'CAMPAIGN_DISCOVERY',providerMode:'intensive',campaignId:id,
+    evidence:{financeHighKwh:999,financeTypicalBasePkr:1}};
+  const first=await f.rt.consult(body,f.context);
+  assert.equal(first.status,'ok');
+  assert.equal(first.consultation.evidence.financeHighKwh,undefined);
+  f.advance(30*60000);f.record();f.rt.observe(f.context);
+  const amount=(units)=>({unitsHundredths:units,energyChargePaisa:units*10,
+    fixedChargePaisa:null,minimumMonthlyPaisa:null,modelledBasePaisa:null});
+  const context={...f.context,financeProjection:{read:()=>({ok:true,snapshot:{schema:1,model:'CONDITIONAL_BASE_ONLY',
+    currency:'PKR',generation:f.context.generation,issuedAt:T+30*60000,ageMs:0,
+    fence:{reading:'2026-12-28',accountEpoch:'not-for-provider'},
+    projection:{qualifiedDays:7,usedHundredths:1000,low:amount(1500),typical:amount(1600),high:amount(1700)}}})}};
+  const second=await f.rt.consult(body,context);
+  assert.equal(second.status,'ok');
+  const e=second.consultation.evidence;
+  assert.equal(e.financeHighKwh,17);assert.equal(e.financeTypicalBasePkr,undefined);
+  assert.equal(e.financeTypicalEnergyPkr,160);
+  assert.ok(!JSON.stringify(e).includes('not-for-provider'));
+  assert.deepEqual(f.calls,[2,0]);
+});

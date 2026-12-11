@@ -35,3 +35,7 @@ test('battery replacement clamps context and malformed equipment metadata fails 
 test('server owns all observed, event and review evidence namespaces',()=>{
   assert.deepEqual(phoneEvidence({contextChargeSampleAh:2,observedMinutes:1,eventType:'GRID_RETURN',reviewDay:1,planningForecastLowKwh:2}),{planningForecastLowKwh:2});
 });
+
+test('finance projection namespace is also server-owned',()=>{
+  assert.deepEqual(phoneEvidence({financeHighKwh:1,financeTypicalBasePkr:0,planningNightHours:4}),{planningNightHours:4});
+});

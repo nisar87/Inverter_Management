@@ -300,7 +300,8 @@ function sanitizeConsultation(req, intensive = false) {
   for (const [k, r] of Object.entries(CONSULT_RANGES)) { const v = req.evidence[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= r[0] && v <= r[1]) e[k] = Math.round(v * 1000) / 1000; }
   if (intensive) {
     const {ranges,planningRanges}=require('./intensive-evidence');
-    const bounds = { ...ranges,...planningRanges,observedMinutes:[1,30], observedLoadMeanW:[0,150000], observedPvMeanW:[0,150000],
+    const {ranges:financeRanges}=require('./intensive-finance');
+    const bounds = { ...ranges,...planningRanges,...financeRanges,observedMinutes:[1,30], observedLoadMeanW:[0,150000], observedPvMeanW:[0,150000],
       observedBatteryMinV:[0.000001,500], observedBatteryMaxV:[0.000001,500] };
     for (const [k,r] of Object.entries(bounds)) {
       const v=req.evidence[k];
