@@ -224,8 +224,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 Store.set("live", it)
                 if (it) Engine.startService(ctx) else Engine.stopService(ctx)
             }
-            RowItem("Check every", "${Store.pollSec} s", "30 to 600 seconds. The provider allows 30 requests a minute; this app never sends more than ${SolarApi.MAX_PER_MIN}.") {
-                int("Check every (seconds)", "poll_sec", Store.pollSec, min = 30, max = 600)
+            RowItem("Check every", "${Store.pollSec} s", "5 to 600 seconds. The provider allows 30 requests a minute and blocks the key for an hour above that; this app never sends more than ${SolarApi.MAX_PER_MIN}.") {
+                int("Check every (seconds)", "poll_sec", Store.pollSec, min = 5, max = 600)
             }
             RowItem("Requests in the last minute", "${SolarApi.requestsLastMinute}")
         }

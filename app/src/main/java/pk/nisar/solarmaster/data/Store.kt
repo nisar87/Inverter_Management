@@ -297,7 +297,7 @@ object Store {
     }
 
     // ---- general config
-    val pollSec: Int get() = i("poll_sec", 60).coerceIn(30, 600)
+    val pollSec: Int get() = i("poll_sec", 5).coerceIn(5, 600)
     val liveEnabled: Boolean get() = b("live", true)
     val rate: Float get() = f("rate", 30f)
     val capacityW: Float get() = f("capacity_w", 3200f)

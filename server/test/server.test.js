@@ -45,7 +45,7 @@ test('a 403 pauses the poller for 65 minutes', async () => {
 
 test('helpers', () => {
   assert.strictEqual(num("1200 W"), 1200);
-  assert.strictEqual(num(null), 0);
+  assert.strictEqual(num(null), null); assert.strictEqual(num("n/a"), null); assert.strictEqual(num(""), null);
   assert.strictEqual(summary([{ pv: 60000, load: 30000 }], 5).solarKwh, 1);
 });
 

@@ -105,7 +105,7 @@ object IntelligenceEngine {
         val recoveryExtra = c.adjust.recoveryReservePct.takeIf { it.isFinite() }?.coerceIn(0.0, 15.0) ?: 0.0
         if (c.recovery?.active == true && recoveryExtra > 0) { pct += recoveryExtra; reasons += "RECOVERY_LEARNED" }
         if ((c.reserveUncertaintyPct ?: Double.POSITIVE_INFINITY) > p.maxReserveUncertaintyPct) reasons += "RESERVE_UNCERTAIN"
-        return pct.coerceIn(p.reservePct, MAX_RESERVE_PCT) to reasons
+        return maxOf(p.reservePct, pct.coerceAtMost(MAX_RESERVE_PCT)) to reasons   // never throws; never below the approved minimum (audit A13)
     }
 
     private fun dawnLow(c: PlanningContext): Double? {
