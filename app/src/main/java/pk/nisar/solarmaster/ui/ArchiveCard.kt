@@ -73,7 +73,11 @@ fun ArchiveCard() {
     GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         Text("Encrypted on this phone before upload; Google sees only unreadable files in a SolarMaster folder. Only files this app creates are " +
             "accessible to it. Keys, passwords and approvals are never backed up.", color = C.dim, fontSize = 13.sp)
+        if (busy) Text("Working with Google Drive. This can take up to a minute. Please keep the app open and do not close it.", color = C.text, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
         if (st.configured) {
+            if (Store.b("archive_key_unconfirmed", false) && recoveryShown == null) {
+                Text("You have not confirmed your recovery key. Without it you cannot restore on a new phone. Make a new one and write it down.", color = C.warn, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            }
             Text(st.lastVerifiedAt?.let { "Last verified backup: " + java.time.Instant.ofEpochMilli(it).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDateTime().toString().replace('T', ' ').take(16) }
                 ?: "No verified backup yet.", color = C.text, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             st.pendingSince?.let { Text("Changes waiting since ${java.time.Instant.ofEpochMilli(it).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDate()}", color = C.dim, fontSize = 13.sp) }
@@ -89,6 +93,17 @@ fun ArchiveCard() {
                     note = "Google access removed. The archive already on Drive stays there; nothing on this phone was deleted."; busy = false
                 }
             }, contentPadding = PaddingValues(0.dp)) { Text("Disconnect Google Drive") }
+            OutlinedButton(enabled = !busy && Store.b("archive_drive_authorised", false), onClick = {
+                val svc = ArchiveRepository.service()
+                if (svc == null) { note = "Google Drive is not connected. Tap Reconnect Google Drive first." } else {
+                    busy = true
+                    scope.launch {
+                        val key = withContext(Dispatchers.IO) { runCatching { ArchiveRepository.newRecoveryKey(svc) }.getOrNull() }
+                        if (key == null) note = "A new recovery key could not be made. Nothing changed; your old key still works. Try again later." else recoveryShown = key
+                        busy = false
+                    }
+                }
+            }, modifier = Modifier.padding(top = 6.dp)) { Text("Make a new recovery key") }
         } else Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy, onClick = { authorise("setup") }) { Text("Set up backups") }
             OutlinedButton(enabled = !busy, onClick = { authorise("recover") }) { Text("Recover from Drive") }
@@ -100,7 +115,7 @@ fun ArchiveCard() {
             Text("You need this key to restore on a new phone. It is shown only now and is not stored anywhere by the app.", fontSize = 13.sp)
             Text(key, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(top = 10.dp))
         } },
-        confirmButton = { TextButton(onClick = { recoveryShown = null; note = "Backups are set up. They run on their own once a day." }) { Text("I have written it down") } }) }
+        confirmButton = { TextButton(onClick = { recoveryShown = null; Store.set("archive_key_unconfirmed", false); note = "Backups are set up. They run on their own once a day." }) { Text("I have written it down") } }) }
     if (wantRecover && archives.isNotEmpty()) AlertDialog(onDismissRequest = { wantRecover = false }, title = { Text("Recover from Google Drive") },
         text = { Column {
             Text("${archives.size} archive(s) found. Enter the recovery key you wrote down when backups were set up.", fontSize = 13.sp)
