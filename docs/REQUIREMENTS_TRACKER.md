@@ -177,3 +177,4 @@ Extends G01–G08 and T01–T07. Nothing previously approved is dropped. Status 
 - ON: Tuya accepted in 142 ms; MQTT push (switch) 677 ms after sending; REST showed ON at 1772 ms; fault stayed 0.
 - Result: remote switching through the SDK works for the owner's breaker, VERIFIED once in each direction. Owner's physical confirmation of restored power is pending in chat. Limits not yet measured: failure behaviour, repeated use, behaviour when the breaker is offline, token expiry during a command, command ledger and fencing. This does not enable cloud switching in the product; it stays disabled (P15) until separately approved.
 - F5 resolved: after the monitor forced the missing MQTT subscription, push events arrive (initial burst plus switch changes).
+- Owner confirmed physically that electricity was restored after the ON command (12 December 2026). Test complete; no further switch commands were sent.
