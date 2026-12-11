@@ -13,6 +13,13 @@ class EnergyDecisionEngineTest {
         Snapshot(inv, tuya, closed, solar, load, reserve, ext, remaining, baseline, fault, prepaidLow, sustained, sinceSwitch, perHour, mode, deficit,
             discharge, shortfall, low, unc, required, pump, cause)
 
+    @Test fun lowPvVoltageMeansTheSunIsNotRealSoTheGridStaysOn() {
+        assertEquals(Action.REQUEST_OFF, run(snap().copy(pvVolt = 380.0)).action)
+        val low = run(snap().copy(pvVolt = 60.0))
+        assertEquals(Action.HOLD, low.action); assertFalse(low.actuate)
+        assertEquals(Action.REQUEST_OFF, run(snap().copy(pvVolt = null)).action)  // unknown voltage does not add a veto
+    }
+
     private fun run(s: Snapshot, i: Intent = Intent.AUTO) = EnergyDecisionEngine.evaluate(s, i)
 
     // --- Why the breaker is open decides whether closing it is even a candidate (AUD-02, GAP-02) ---
