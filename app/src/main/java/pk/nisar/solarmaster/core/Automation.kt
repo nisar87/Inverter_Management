@@ -1,7 +1,6 @@
 package pk.nisar.solarmaster.core
 
 import android.content.Context
-import kotlinx.coroutines.delay
 import pk.nisar.solarmaster.data.SolarApi
 import pk.nisar.solarmaster.data.Status
 import pk.nisar.solarmaster.data.Store
@@ -9,16 +8,15 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 /**
- * Runs the automation templates. Everything is off until the owner turns on the master switch and a template,
- * and it starts in dry-run mode (it only writes what it WOULD do). Every action is written to the action log.
+ * Legacy inverter templates are observation-only during commissioning. Old saved preferences cannot enable writes.
  */
 object Automation {
     var enabled: Boolean
         get() = Store.b("auto_on", false)
         set(v) = Store.set("auto_on", v)
     var dryRun: Boolean
-        get() = Store.b("auto_dry", true)
-        set(v) = Store.set("auto_dry", v)
+        get() = true
+        set(v) = Store.set("auto_dry", true)
     val maxPerDay: Int get() = Store.i("auto_max_day", 4)
     val minGapMin: Int get() = Store.i("auto_gap_min", 30)
 
@@ -47,7 +45,6 @@ object Automation {
             val saved = Store.s("auto_prev_${t.id}", "").ifEmpty { null }
             if (!AutoLogic.mayAct(t, st, saved != null)) continue
             val now = System.currentTimeMillis()
-            if (!dryRun && !AutoLogic.allowed(now, changesToday(), Store.l("auto_last_change", 0), maxPerDay, minGapMin)) continue
             // Reading the current value costs one request. Whenever a rule's trigger holds, the settings are read
             // at most once every 30 minutes, whether or not the inverter already has the target value.
             if (now - Store.l("auto_checked_${t.id}", 0) < 30 * 60_000L) continue
@@ -56,34 +53,11 @@ object Automation {
             val setting = settings.firstOrNull { it.key == t.key } ?: continue
             val action = AutoLogic.decide(t, st, setting.options, setting.value, saved) ?: continue
             val (to, from) = when (action) { is AutoAction.Apply -> action.value to setting.value; is AutoAction.Restore -> action.value to setting.value }
-            if (dryRun) {
-                val k = "${t.id}|$from|$to"
-                if (Store.s("auto_dry_last", "") != k) {
-                    Store.quiet("auto_dry_last", k)
-                    log("DRY RUN: would change ${setting.label} from $from to $to (${t.title}). Nothing was sent.")
-                }
-                continue
+            val k = "${t.id}|$from|$to"
+            if (Store.s("auto_dry_last", "") != k) {
+                Store.quiet("auto_dry_last", k)
+                log("DRY RUN: would change ${setting.label} from $from to $to (${t.title}). Nothing was sent.")
             }
-            try {
-                SolarApi.setSetting(t.key, to)
-            } catch (e: Exception) {
-                log("${t.title}: change was not sent (${e.message}). Automation turned off for safety.")
-                enabled = false
-                return
-            }
-            // The change is on the inverter now: remember the old value and count it before anything else can fail.
-            if (action is AutoAction.Apply) Store.quiet("auto_prev_${t.id}", action.previous) else Store.quiet("auto_prev_${t.id}", "")
-            if (Store.s("auto_day", "") != today()) { Store.quiet("auto_day", today()); Store.quiet("auto_count", 0) }
-            Store.quiet("auto_count", Store.i("auto_count", 0) + 1)
-            Store.quiet("auto_last_change", System.currentTimeMillis())
-            // A failed read-back means "not confirmed", not "failed".
-            var shown: String? = null
-            try { delay(4000); shown = SolarApi.settings().firstOrNull { it.key == t.key }?.value } catch (e: Exception) { }
-            val ok = shown == to
-            ChangeLog.add(Change(System.currentTimeMillis(), t.key, setting.label + " (automation)", from, to, ok))
-            log("${t.title}: ${setting.label} $from → $to. " + if (ok) "Confirmed by the inverter." else "Not confirmed yet (inverter shows ${shown ?: "nothing"}).")
-            Notifier.show(ctx, 70, Notifier.CH_ALERT, "auto", "Automation changed ${setting.label}", "$from → $to (${t.title}).", log = true)
-            return   // one change per round
         }
     }
 }

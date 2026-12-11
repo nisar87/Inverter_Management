@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.BuildConfigLite
 import pk.nisar.solarmaster.data.UpdateState
 import pk.nisar.solarmaster.data.Updater
@@ -40,11 +41,13 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
     var diag by remember { mutableStateOf(false) }
     var auto by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf(false) }
+    var ctl by remember { mutableStateOf(false) }
     var pickType by remember { mutableStateOf(false) }
     var pickGoal by remember { mutableStateOf(false) }
     val gate = rememberGate()
     val scope = rememberCoroutineScope()
     val upd by Updater.state.collectAsState()
+    if (ctl) { Column(Modifier.fillMaxSize()) { Row(Modifier.padding(start = 20.dp, top = 12.dp)) { Pill("Back", C.dim, onClick = { ctl = false }) }; Box(Modifier.weight(1f)) { ControlScreen(v) } }; return }
     if (diag) { DiagnosticsScreen(v) { diag = false }; return }
     if (auto) { AutomationScreen(v) { auto = false }; return }
     if (data) { DataScreen { data = false }; return }
@@ -56,7 +59,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         if (pk.nisar.solarmaster.core.SystemProfile.current().goal == "units") "Fewest grid units first" else "Battery health first",
         onDismiss = { pickGoal = false }) { o -> Store.set("sp_goal", if (o.startsWith("Fewest")) "units" else "health"); pickGoal = false }
 
-    Screen("Settings", "Everything here stays on this phone", action = { Pill("Close", C.dim, onClick = onBack) }) {
+    Screen("Settings", "Local settings and optional connected services", action = { Pill("Close", C.dim, onClick = onBack) }) {
         Section("App updates")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Installed version", BuildConfigLite.version(ctx))
@@ -94,6 +97,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         val sp = pk.nisar.solarmaster.core.SystemProfile.current()
         fun n0(x: Double) = if (x % 1.0 == 0.0) x.toInt().toString() else x.toString()
         fun maker(x: Double) = if (x > 0) n0(x) else "Not entered"
+        Section("Inverter")
+        GCard(Modifier.fillMaxWidth()) {
+            RowItem("Inverter controls", "Open", "Output and charging settings, profiles, advice and the tuning report") { ctl = true }
+        }
+
         Section("Battery")
         GCard(Modifier.fillMaxWidth()) {
             if (Store.b("sp_confirm_needed", false)) {
@@ -110,6 +118,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Maker's bulk voltage", maker(sp.makerBulk), "While empty, the app never suggests or changes this voltage") { num("Maker's bulk voltage (V), 0 = not entered", "sp_m_bulk", sp.makerBulk.toFloat(), min = 0f, max = 80f) }
             RowItem("Maker's float voltage", maker(sp.makerFloat)) { num("Maker's float voltage (V), 0 = not entered", "sp_m_float", sp.makerFloat.toFloat(), min = 0f, max = 80f) }
             RowItem("Maker's equalization voltage", maker(sp.makerEqual)) { num("Maker's equalization voltage (V), 0 = not entered", "sp_m_equal", sp.makerEqual.toFloat(), min = 0f, max = 80f) }
+            RowItem("Maker's end-of-discharge voltage", maker(sp.makerLowV), "Battery health analysis is provisional until bulk, float and this voltage are entered and confirmed") {
+                num("Maker's end-of-discharge voltage for the bank (V), 0 = not entered", "sp_m_low", sp.makerLowV.toFloat(), min = 0f, max = 80f) }
             RowItem("Largest charging current the maker allows", if (sp.makerMaxChgA > 0) "${n0(sp.makerMaxChgA)} A" else "Not entered",
                 "Until entered: ceiling ${sp.chargeCeilingA.toInt()} A (20% of capacity), normal ${sp.chargeTargetA.toInt()} A (10%)") {
                 num("Largest charging current (A), 0 = not entered", "sp_m_maxchg", sp.makerMaxChgA.toFloat(), min = 0f, max = 500f)
@@ -139,24 +149,40 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
 
         Section("Meters")
         GCard(Modifier.fillMaxWidth()) {
-            RowItem("Unit limit per meter", "${Store.limit.toInt()}") { num("Unit limit per meter", "limit", Store.limit, min = 1f) }
-            RowItem("Warning levels", Store.warnLevels, "Units at which you are notified") {
-                text("Warning levels", "warn_levels", Store.warnLevels, "Comma separated, for example 120,140,150")
-            }
-            RowItem("Meter reading day", "${Store.readingDay}", "Counters reset on this day of the month") {
-                int("Meter reading day", "reading_day", Store.readingDay, min = 1, max = 31)
-            }
-            RowItem("${Store.meterName(0)} starts on day", "${Store.switchDayA}") { int("${Store.meterName(0)} starts on day", "switch_a", Store.switchDayA, min = 1, max = 31) }
-            RowItem("${Store.meterName(1)} starts on day", "${Store.switchDayB}") { int("${Store.meterName(1)} starts on day", "switch_b", Store.switchDayB, min = 1, max = 31) }
-            RowItem("Reminder times", Store.reminderTimes, "When a meter change is due") {
-                text("Reminder times", "reminder_times", Store.reminderTimes, "24-hour times, comma separated, for example 17:00,21:00,01:00")
-            }
-            RowItem("Water pump estimate", "${Store.pumpPerMonth.toInt()} units / month", "Not measured by the inverter") {
-                num("Water pump units per month", "pump_month", Store.pumpPerMonth)
-            }
+            RowItem("Operational allowance", "170 kWh each", "200 kWh desired billing ceiling")
+            Text("Meter changes and actual readings are confirmed in Energy. No fixed schedule changes the physical meter.", color = C.dim, fontSize = T.cap)
             RowItem("Name of first meter", Store.meterName(0)) { text("Name of first meter", "meter_name_0", Store.meterName(0)) }
             RowItem("Name of second meter", Store.meterName(1)) { text("Name of second meter", "meter_name_1", Store.meterName(1)) }
-            RowItem("Meter in use now", Store.meterName(MeterEngine.activeMeter()), "Change it from the Meters tab")
+            val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
+            RowItem("Meter in use now", meters.active?.let { Store.meterName(it) } ?: "Not confirmed", "Confirm from Energy")
+        }
+
+        Section("Whole-house breaker (read only)")
+        GCard(Modifier.fillMaxWidth()) {
+            val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
+            Text("Reads the energy counter of the Tuya breaker over your home Wi-Fi. This build cannot switch it.", color = C.dim, fontSize = T.cap)
+            SwitchItem("Read the breaker", "Once a minute while the app checks the inverter", Store.b("tuya_on", false)) { Store.set("tuya_on", it) }
+            RowItem("Device ID", if (Store.tuyaId.isEmpty()) "Not set" else "Saved", "Kept in encrypted storage") {
+                edit = Edit("Device ID", "", "Paste the device ID", KeyboardType.Text) { if (it.length > 8) Store.tuyaId = it }
+            }
+            RowItem("Local key", if (Store.tuyaKey.length == 16) "Saved" else "Not set", "16 characters. Kept in encrypted storage, never backed up.") {
+                edit = Edit("Local key", "", "Paste the 16-character local key", KeyboardType.Password) { if (it.length == 16) Store.tuyaKey = it }
+            }
+            RowItem("Address", Store.s("tuya_ip", "").ifEmpty { "Not set" }, "Changes by itself if the router gives it a new one") {
+                edit = Edit("Breaker address", Store.s("tuya_ip", ""), "For example 192.168.1.107", KeyboardType.Text) { Store.set("tuya_ip", it) }
+            }
+            RowItem("Find it again", "Search", "Looks on this Wi-Fi for a device that accepts your key") {
+                scope.launch {
+                    val ip = withContext(kotlinx.coroutines.Dispatchers.IO) { pk.nisar.solarmaster.service.TuyaMonitor.findAgain() }
+                    Store.set("tuya_search", if (ip != null) "Found $ip" else "Not found on this network")
+                }
+            }
+            val found = Store.s("tuya_search", ""); if (found.isNotEmpty()) Text(found, color = C.dim, fontSize = T.cap)
+            val r = br.reading
+            RowItem("Last reading", if (r == null) "None yet" else br.freshness.name.lowercase().replaceFirstChar { it.uppercase() },
+                r?.let { "${it.importKwh?.f2() ?: "-"} kWh total · ${it.watts?.toInt() ?: "-"} W · breaker " + (if (it.closed == true) "closed" else if (it.closed == false) "open" else "unknown") }
+                    ?: br.error)
+            br.error?.let { Text(it, color = C.warn, fontSize = T.cap) }
         }
 
         Section("Monitoring")
@@ -176,12 +202,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Electricity rate", "Rs ${Store.rate.toInt()} / unit") { num("Electricity rate (Rs per unit)", "rate", Store.rate) }
             RowItem("Inverter capacity", "${Store.capacityW.toInt()} W") { num("Inverter capacity (W)", "capacity_w", Store.capacityW, min = 100f) }
             RowItem("Solar panels (good weather)", "${Store.panelW.toInt()} W") { num("Solar panel output (W)", "panel_w", Store.panelW, min = 100f) }
-            RowItem("Location", "${Store.lat}, ${Store.lon}", "Used for sunrise and sunset") {
-                edit = Edit("Latitude, longitude", "${Store.lat}, ${Store.lon}", "For example 33.57, 72.64", KeyboardType.Text) {
-                    val p = it.split(",").mapNotNull { x -> x.trim().toFloatOrNull() }
-                    if (p.size == 2) { Store.set("lat", p[0]); Store.set("lon", p[1]) }
-                }
-            }
+            RowItem("Weather installation site", if (pk.nisar.solarmaster.data.WeatherRepository.site() != null) "Confirmed" else "Not confirmed", "Set or change the fixed site in Energy → Forecast.")
         }
 
         Section("Data")
@@ -212,7 +233,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             }
             RowItem("API key", "Replace", "Use this after you regenerate the key in iSetting") {
                 edit = Edit("New API key", "", "Paste the new key", KeyboardType.Password) {
-                    if (it.length > 8) { Store.apiKey = it; Store.set("paused_until", 0L) }
+                    if (it.length > 8) { Store.apiKey = it }
                 }
             }
         }

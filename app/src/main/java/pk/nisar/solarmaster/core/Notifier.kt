@@ -15,6 +15,7 @@ object Notifier {
     const val CH_ALERT = "alerts"
     const val CH_METER = "meter"
     const val CH_LIVE = "live"
+    const val CH_MAINTENANCE = "maintenance"
     const val ID_LIVE = 1
     const val ID_METER_CHANGE = 50
 
@@ -26,6 +27,8 @@ object Notifier {
             .apply { description = "Grid failure, overload, battery, temperature and fault warnings" })
         m.createNotificationChannel(NotificationChannel(CH_METER, "Meter and units", NotificationManager.IMPORTANCE_DEFAULT)
             .apply { description = "Unit limit warnings and meter change reminders" })
+        m.createNotificationChannel(NotificationChannel(CH_MAINTENANCE, "Equipment maintenance", NotificationManager.IMPORTANCE_DEFAULT)
+            .apply { description = "Inspection, cleaning and equipment maintenance reminders" })
         m.createNotificationChannel(NotificationChannel(CH_LIVE, "Live monitoring", NotificationManager.IMPORTANCE_LOW)
             .apply { description = "Permanent status notification"; setShowBadge(false) })
     }
@@ -38,10 +41,10 @@ object Notifier {
     /** Shows a normal notification (respects the phone's silent / do-not-disturb mode) and records it in the log. */
     fun show(
         ctx: Context, id: Int, channel: String, rule: String, title: String, text: String,
-        actionLabel: String? = null, action: PendingIntent? = null, log: Boolean = true
+        actionLabel: String? = null, action: PendingIntent? = null, log: Boolean = true, notify: Boolean = true
     ) {
         if (log) Store.addAlert(AlertEntry(System.currentTimeMillis(), rule, title, text))
-        if (Snooze.isSnoozed(rule)) return   // still written to the log, only the notification is held back
+        if (!notify || Snooze.isSnoozed(rule)) return   // still written to the log, only the notification is held back
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title).setContentText(text)

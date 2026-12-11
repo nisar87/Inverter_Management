@@ -13,31 +13,42 @@ android {
 
     defaultConfig {
         applicationId = "pk.nisar.solarmaster"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
+        // M02: the maintenance intake's PUBLIC key (GitHub variable DIAG_PUBLIC_KEY). Public by nature; without it uploads stay off.
+        resValue("string", "diag_public_key", (System.getenv("DIAG_PUBLIC_KEY") ?: "").trim())
     }
     signingConfigs {
         create("app") {
-            // The release key comes from GitHub secrets (the workflow exports these variables).
-            // Without them the build stops: there is no fallback key.
+            // The release key is only used by a local build that sets these variables; CI signs in its separate signing job.
+            // There is no fallback key.
             val ksPath = System.getenv("KEYSTORE_FILE")
             if (ksPath != null && file(ksPath).exists()) {
                 storeFile = file(ksPath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
-            } else {
-                throw GradleException("Signing key missing: set the KEYSTORE_* secrets (see the workflow).")
             }
         }
     }
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("app") }
+        // Debug and instrumentation use the Android debug key.
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("app")
+            // Audit item 1: CI builds and tests the release UNSIGNED; only the separate signing job (protected "release" environment,
+            // main and the integration branch only) signs exactly that tested file. A local build with the keystore variables signs.
+            if (System.getenv("KEYSTORE_FILE") != null) signingConfig = signingConfigs.getByName("app")
+        }
+        // LAI-FINAL-07: the release configuration (not debuggable, same code and options) signed with the debug key, only for
+        // measuring performance on the emulator. Never distributed: the installable artifact is the signed release build.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
         }
     }
     compileOptions {
@@ -48,6 +59,10 @@ android {
     buildFeatures { compose = true }
     lint { abortOnError = false; checkReleaseBuilds = false }
     testOptions { unitTests.isReturnDefaultValues = true }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -68,6 +83,18 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.zxing:core:3.5.3") // Local QR encoding
+    // Bundled on-device Latin text recognition: no paid service or model download at first scan.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // LAI-08: Google authorisation (drive.file only) for the optional encrypted archive. No Drive SDK: the REST calls are ours.
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // the Android stub returns nothing on the JVM, so parsing tests need the real library
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -7,8 +7,8 @@ import kotlin.math.*
 
 /** Approximate sunrise / sunset (good to a few minutes), used to judge solar production. */
 object SunTimes {
-    fun of(date: LocalDate, lat: Double, lon: Double): Pair<LocalTime, LocalTime> {
-        val offset = ZoneId.systemDefault().rules.getOffset(date.atStartOfDay()).totalSeconds / 3600.0
+    fun of(date: LocalDate, lat: Double, lon: Double, zone: ZoneId = ZoneId.systemDefault()): Pair<LocalTime, LocalTime> {
+        val offset = zone.rules.getOffset(date.atStartOfDay()).totalSeconds / 3600.0
         fun rad(d: Double) = Math.toRadians(d)
         fun deg(r: Double) = Math.toDegrees(r)
         fun norm(x: Double, m: Double) = ((x % m) + m) % m

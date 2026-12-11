@@ -1,0 +1,201 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "74c212315728160f7b34c9e1d87785b3",
+    "entities": [
+      {
+        "tableName": "minute_cursor",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`scope` TEXT NOT NULL, `streamId` TEXT NOT NULL, `rev` INTEGER NOT NULL, `writeIssue` TEXT, PRIMARY KEY(`scope`))",
+        "fields": [
+          {
+            "fieldPath": "scope",
+            "columnName": "scope",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "streamId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rev",
+            "columnName": "rev",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "writeIssue",
+            "columnName": "writeIssue",
+            "affinity": "TEXT",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "scope"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "minute_inbox",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`scope` TEXT NOT NULL, `streamId` TEXT NOT NULL, `rev` INTEGER NOT NULL, `minute` INTEGER NOT NULL, `by` TEXT NOT NULL, `generation` INTEGER NOT NULL, `receivedAt` INTEGER NOT NULL, `evidence` TEXT NOT NULL, PRIMARY KEY(`scope`, `streamId`, `rev`))",
+        "fields": [
+          {
+            "fieldPath": "scope",
+            "columnName": "scope",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "streamId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rev",
+            "columnName": "rev",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minute",
+            "columnName": "minute",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "by",
+            "columnName": "by",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "generation",
+            "columnName": "generation",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "receivedAt",
+            "columnName": "receivedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evidence",
+            "columnName": "evidence",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "scope",
+            "streamId",
+            "rev"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_minute_inbox_scope_streamId_minute",
+            "unique": true,
+            "columnNames": [
+              "scope",
+              "streamId",
+              "minute"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_minute_inbox_scope_streamId_minute` ON `${TABLE_NAME}` (`scope`, `streamId`, `minute`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "minute_outbox",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`scope` TEXT NOT NULL, `streamId` TEXT NOT NULL, `minute` INTEGER NOT NULL, `generation` INTEGER NOT NULL, `owner` TEXT NOT NULL, `loadGeneration` TEXT NOT NULL, `evidence` TEXT NOT NULL, PRIMARY KEY(`scope`, `streamId`, `minute`))",
+        "fields": [
+          {
+            "fieldPath": "scope",
+            "columnName": "scope",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "streamId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minute",
+            "columnName": "minute",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "generation",
+            "columnName": "generation",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "owner",
+            "columnName": "owner",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "loadGeneration",
+            "columnName": "loadGeneration",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evidence",
+            "columnName": "evidence",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "scope",
+            "streamId",
+            "minute"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_minute_outbox_scope_streamId_generation_owner_loadGeneration_minute",
+            "unique": false,
+            "columnNames": [
+              "scope",
+              "streamId",
+              "generation",
+              "owner",
+              "loadGeneration",
+              "minute"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_minute_outbox_scope_streamId_generation_owner_loadGeneration_minute` ON `${TABLE_NAME}` (`scope`, `streamId`, `generation`, `owner`, `loadGeneration`, `minute`)"
+          }
+        ],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '74c212315728160f7b34c9e1d87785b3')"
+    ]
+  }
+}

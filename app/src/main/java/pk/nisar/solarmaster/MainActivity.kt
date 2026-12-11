@@ -13,34 +13,53 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.service.Engine
 import pk.nisar.solarmaster.ui.*
 
 class MainActivity : androidx.fragment.app.FragmentActivity() {
+    /** A `solarmaster://pair?...` link is only remembered; the owner confirms it on screen before anything is sent. */
+    private fun handlePairingIntent(i: android.content.Intent?) {
+        val data = i?.data?.toString() ?: return
+        pk.nisar.solarmaster.core.PairingLinks.parse(data)?.let { pk.nisar.solarmaster.data.DeviceLinkRepository.incomingPairing.value = it }
+    }
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); handlePairingIntent(intent) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
-        setContent { SolarTheme { Root() } }
+        val demo = intent?.getBooleanExtra("demo", false) == true
+        if (demo) Demo.enter()
+        val dark = if (intent?.hasExtra("dark") == true) intent.getBooleanExtra("dark", true) else null
+        val start = intent?.getIntExtra("tab", 0) ?: 0
+        handlePairingIntent(intent)
+        setContent { if (dark != null) SolarTheme(dark) { Root(start) } else SolarTheme { Root(start) } }
     }
 }
 
 @Composable
-fun Root() {
+fun Root(startTab: Int = 0) {
     val ctx = LocalContext.current
     val v by Store.version.collectAsState()
-    var tab by remember { mutableIntStateOf(0) }
+    val liveStatus by Engine.status.collectAsState()
+    var tab by remember { mutableIntStateOf(startTab) }
+    var activityStart by remember { mutableIntStateOf(0) }
+    var energyStart by remember { mutableIntStateOf(0) }
     var settingsOpen by remember { mutableStateOf(false) }
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
+    val paired = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.configured }
+    val shown = hasKey || Demo.on || paired
 
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33) perm.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
-    LaunchedEffect(hasKey) {
-        if (!hasKey) return@LaunchedEffect
+    LaunchedEffect(hasKey || paired) {
+        if (!hasKey && !paired) return@LaunchedEffect
         Engine.startService(ctx)
         pk.nisar.solarmaster.data.Updater.autoCheck(ctx)
         Engine.pollStatus(ctx)
@@ -52,16 +71,32 @@ fun Root() {
     }
 
     Surface(Modifier.fillMaxSize(), color = C.bg) {
-        if (!hasKey) { Onboarding(); return@Surface }
+        if (!Store.secureOk) {
+            val scope = rememberCoroutineScope()
+            var retrying by remember { mutableStateOf(false) }
+            Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.Center) {
+                Text("Secure storage unavailable",style=MaterialTheme.typography.titleLarge)
+                Text("Unlock your phone and retry to access saved connections. Solar Master has paused credential access.")
+                Button(enabled=!retrying,onClick={
+                    retrying=true
+                    scope.launch {
+                        try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Store.openSecureStorage(ctx) } }
+                        finally { retrying=false }
+                    }
+                }) { Text(if (retrying) "Checking…" else "Retry secure storage") }
+            }
+            return@Surface
+        }
+        if (!shown) { Onboarding(); return@Surface }
         Scaffold(
             containerColor = C.bg,
             bottomBar = {
-                NavigationBar(containerColor = C.card) {
-                    listOf(Ic.Home to "Home", Ic.Meters to "Meters", Ic.Energy to "Energy", Ic.Alerts to "Alerts", Ic.Control to "Control")
+                NavigationBar(containerColor = C.card, tonalElevation = 0.dp) {
+                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
-                                onClick = { tab = i; settingsOpen = false },
+                                onClick = { if (i != tab) { activityStart = 0; energyStart = 0 }; tab = i; settingsOpen = false },
                                 icon = { AppIcon(icon, if (tab == i && !settingsOpen) C.text else C.dim, 24) },
                                 label = { Text(label, fontSize = T.cap) },
                                 colors = NavigationBarItemDefaults.colors(indicatorColor = C.accent.copy(alpha = 0.35f))
@@ -71,14 +106,12 @@ fun Root() {
             }
         ) { pad ->
             CompositionLocalProvider(LocalOpenSettings provides { settingsOpen = true }) {
-            AppBackground(glow = Engine.status.value?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
+            AppBackground(glow = liveStatus?.let { if (!it.gridOn) C.warn else null }) { Box(Modifier.padding(pad).fillMaxSize()) {
                 if (settingsOpen) SettingsScreen(v) { settingsOpen = false }
                 else when (tab) {
-                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { tab = 1 })
-                    1 -> MetersScreen(v)
-                    2 -> HistoryScreen(v)
-                    3 -> AlertsScreen(v)
-                    else -> ControlScreen(v)
+                    0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 4; tab = 2 }, onForecast = { energyStart = 2; tab = 1 }, onBattery = { energyStart = 3; tab = 1 })
+                    1 -> EnergyArea(v, onGear = { settingsOpen = true }, startTab = energyStart)
+                    else -> ActivityArea(v, onGear = { settingsOpen = true }, startTab = activityStart)
                 }
             } }
             }

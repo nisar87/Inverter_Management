@@ -1,1 +1,1 @@
-{ "name": "solar-master-server", "version": "1.0.0", "private": true, "scripts": { "start": "node server.js", "test": "node --test test/server.test.js" } }
+{ "name": "solar-master-server", "version": "1.0.0", "private": true, "scripts": { "start": "node server.js", "test": "node --test test/*.test.js" } }

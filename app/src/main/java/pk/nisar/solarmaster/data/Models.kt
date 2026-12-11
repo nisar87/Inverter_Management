@@ -11,10 +11,23 @@ data class Status(
     val mode: String, val error: String, val chargeMode: String,
     val lastUpdate: String, val updateAgeMin: Long, val fetchedAt: Long,
     /** false when the provider sent no grid voltage at all: then the grid state is not guessed from a missing 0. */
-    val acKnown: Boolean = true
+    val acKnown: Boolean = true,
+    /** Provider fields that were blank. Automatic actions are refused while any of these is missing. */
+    val missing: List<String> = emptyList(),
+    /** Valid numeric current received from the provider, distinct from a missing field. */
+    val observedChargeA: Double? = null,
+    val observedDischargeA: Double? = null,
+    val observedBattV: Double? = null,
+    val observedSoc: Double? = null,
+    val observedPvW: Double? = null,
+    val observedLoadW: Double? = null,
+    val observedTempsC: List<Double> = emptyList(),
+    val observedAcW: Double? = null,
+    /** Optional raw diagnostics without validated evidence. Null = legacy/unknown metadata. */
+    val alertMissing: List<String>? = null
 ) {
     /** The WiFi module has not reported for 5 minutes or more: everything shown is old. */
-    val stale: Boolean get() = updateAgeMin >= 5
+    val stale: Boolean get() = updateAgeMin < 0 || updateAgeMin >= 5
 
     /** Follows the inverter's own grid limits and its "AC Input Range" setting (see GridDetector). */
     val gridOn: Boolean get() = if (!acKnown) (!Store.ready || Store.b("grid_on", true)) else pk.nisar.solarmaster.core.GridDetector.isOn(
@@ -40,7 +53,7 @@ data class Fault(val date: String, val start: String, val end: String, val text:
     val isGridFail: Boolean get() = text.contains("Grid Line Fail", true)
 }
 
-data class Setting(val key: String, val label: String, val value: String, val options: List<String>)
+data class Setting(val key: String, val label: String, val value: String, val options: List<String>, val generation: String = "")
 
 data class ChartPoint(val time: String, val loadW: Float, val pvW: Float, val battV: Float, val acVolt: Float)
 

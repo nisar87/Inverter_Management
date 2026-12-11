@@ -10,9 +10,19 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
-        MeterEngine.ensureInit()
+        // M01: diagnostics first, so a failure anywhere below is recorded.
+        pk.nisar.solarmaster.data.DiagnosticsRepository.init(this, getString(R.string.diag_public_key))
+        pk.nisar.solarmaster.data.SharedAlerts.appContext = this
+        pk.nisar.solarmaster.data.ArchiveRepository.cacheDir = { java.io.File(cacheDir, "archive").apply { mkdirs() } }
+        // LAI-08: the Drive service exists only once the owner has authorised it; a missing token pauses backups, nothing else.
+        val app = this
+        pk.nisar.solarmaster.data.ArchiveRepository.service = { if (Store.b("archive_drive_authorised", false)) pk.nisar.solarmaster.data.GoogleDriveRest({ pk.nisar.solarmaster.data.GoogleAuth.tokenOrNull(app) }, invalidate = { t -> pk.nisar.solarmaster.data.GoogleAuth.clearToken(app, t) }) else null }
+        runCatching { pk.nisar.solarmaster.data.ArchiveRepository.refreshStatus() }.onFailure { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.BACKUP, "archive.status", it) }
         Notifier.channels(this)
         Engine.schedule(this)
+        pk.nisar.solarmaster.data.DiagnosticsRepository.schedule(this)
+        pk.nisar.solarmaster.data.DeviceLinkRepository.defaultServer = getString(R.string.default_server_url)
+        pk.nisar.solarmaster.data.DeviceLinkRepository.startLoop()
         pk.nisar.solarmaster.data.Updater.cleanup(this)
     }
 }

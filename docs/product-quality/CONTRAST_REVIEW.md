@@ -1,0 +1,13 @@
+# Palette contrast review — 9 December 2026
+
+Scope: normal text, semantic chart/metric foregrounds, the shared Pill component, selected/unselected SegmentedTabs. Source inspected at 2629cb2a984b1d2c8f39918e46ab467e236d10e4. This is a numeric sRGB audit of owned colors, not an assertion of complete WCAG conformance.
+
+Relative luminance uses the sRGB transfer function, weights 0.2126 / 0.7152 / 0.0722, then (Llighter+0.05)/(Ldarker+0.05). Translucent colors are composited over opaque palette backgrounds before measuring. Checked base backgrounds, white glass (alpha 15/255 night, 179/255 day), own-color glow (7%) and own-color pill fill (15%). Targets: 4.5:1 for normal text, 3:1 for required non-text interactive boundaries. Use full precision for assertions; rounded numbers below are reporting only.
+
+Before: on the light card2 background, solar text measured 3.90:1, battery 4.46:1 and load 4.42:1. On night card2, accent fill measured 2.58:1 (white selected text still 5.33:1). Same-color pill labels lose additional contrast against their own tint, so opaque-background ratios alone do not verify a pill. Dark danger also fell below 4.5 on a glass overlay of card2.
+
+Changes: modestly deepen light amber/green/rose/red/warning ink and brighten night load/danger ink; preserve semantic families and unchanged accent fill, white selected label, status meaning and all command/interaction callbacks. Pills keep a tinted fill and semantic border, with neutral text; interactive pills use a solid dim outline. Selected tabs get a visible outline while retaining fill and selected semantics. No warning threshold, icon meaning, navigation, data or settings change. Existing selected-tab layout and 48 dp action height unchanged.
+
+Automated guard: PaletteContrastTest uses actual C palette and Compose color compositing/luminance, three independent JVM tests covering opaque/glass/own glow, nested tinted pill labels and boundaries, and selected tab text/outline. CI execution pending for this new test. Independent arithmetic predicts minimum ordinary/own-glow text contrast above 4.5 on the enumerated surfaces; exact Compose assertions determine the build outcome. Unmodeled backgrounds, disabled controls, gradients, anti-aliasing, nested unrelated tints, chart stroke visibility at subpixel widths, font rendering and actual TalkBack focus remain separate visual/device verification items. No assertion of physical accessibility acceptance.
+
+Protected hosts inherit these common presentation colors, but no protected host file or control behavior is edited. Review exact-head screenshots for unintended visual changes before handback.

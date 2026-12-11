@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,12 +31,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,25 +53,42 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import pk.nisar.solarmaster.R
 
-/** Colours. Each one keeps one meaning everywhere: charts, icons, notifications and the widget. */
+/**
+ * Colours. Each one keeps one meaning everywhere: charts, icons, notifications and the widget.
+ * Two palettes: a deep navy and jade night theme, and a warm off-white and forest day theme. [dark] follows the phone.
+ */
 object C {
-    val bg = Color(0xFF070B16)
-    val bgTop = Color(0xFF0E1630)
-    val sheet = Color(0xFF111A33)
-    val card = Color(0xFF111A33)
-    val card2 = Color(0xFF172043)
-    val line = Color(0x1AFFFFFF)
-    val glass = Color(0x0FFFFFFF)
-    val text = Color(0xFFF2F5FF)
-    val dim = Color(0xFF9AA6C8)
-    val solar = Color(0xFFFFC542)
-    val grid = Color(0xFF5B8DEF)
-    val batt = Color(0xFF3DDC97)
-    val load = Color(0xFFFF7A9A)
-    val danger = Color(0xFFFF5470)
-    val warn = Color(0xFFFFA23A)
-    val accent = Color(0xFF7C5CFF)
-    val accentSoft = Color(0xFFB3A2FF)
+    @Volatile var dark = true
+    private class Pal(val bg: Color, val bgTop: Color, val sheet: Color, val card: Color, val card2: Color, val line: Color, val glass: Color,
+                      val text: Color, val dim: Color, val solar: Color, val grid: Color, val batt: Color, val load: Color,
+                      val danger: Color, val warn: Color, val accent: Color, val accentSoft: Color)
+    // Midnight/jade/champagne: a distinct dark counterpart to the warm light palette.
+    private val night = Pal(Color(0xFF0A121C), Color(0xFF10212A), Color(0xFF14242D), Color(0xFF14242D), Color(0xFF1B3039), Color(0x24D5E7E1), Color(0x0FFFFFFF),
+        Color(0xFFF0F6F3), Color(0xFFA8BDB8), Color(0xFFF4C775), Color(0xFF8CAFF5), Color(0xFF63D9AA), Color(0xFFF593AD),
+        Color(0xFFFF899B), Color(0xFFFFBC72), Color(0xFF087A59), Color(0xFF79E1B2))
+    private val day = Pal(Color(0xFFF7F4EC), Color(0xFFFFFDF7), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFEFEADC), Color(0x1F10271C), Color(0xB3FFFFFF),
+        Color(0xFF13271D), Color(0xFF52625A), Color(0xFF875800), Color(0xFF2B5CC8), Color(0xFF096D47), Color(0xFFB3254F),
+        Color(0xFFB91D36), Color(0xFF8D4D00), Color(0xFF0E7C57), Color(0xFF0B6B49))
+    private val p: Pal get() = if (dark) night else day
+    val bg get() = p.bg
+    val bgTop get() = p.bgTop
+    val sheet get() = p.sheet
+    val card get() = p.card
+    val card2 get() = p.card2
+    val line get() = p.line
+    val glass get() = p.glass
+    val text get() = p.text
+    val dim get() = p.dim
+    val solar get() = p.solar
+    val grid get() = p.grid
+    val batt get() = p.batt
+    val load get() = p.load
+    val danger get() = p.danger
+    val warn get() = p.warn
+    val accent get() = p.accent
+    val accentSoft get() = p.accentSoft
+    /** Text on top of the accent colour. */
+    val onAccent get() = Color.White
 }
 
 /** The one font family, bundled with the app, with equal-width digits so numbers do not jump. */
@@ -80,8 +105,16 @@ object T {
     val cap = 12.sp
 }
 
-private val scheme = darkColorScheme(
-    primary = C.accent, onPrimary = Color.White, secondary = C.batt, tertiary = C.solar,
+private fun scheme() = (if (C.dark) darkColorScheme() else lightColorScheme()).copy(
+    // Material text and outlined controls use a high-contrast foreground primary.
+    // Keep the darker manual-control fill C.accent with its white label separately.
+    primary = C.accentSoft, onPrimary = if (C.dark) C.bg else Color.White,
+    secondary = C.batt, onSecondary = if (C.dark) C.bg else Color.White,
+    tertiary = C.solar, onTertiary = if (C.dark) C.bg else Color.White,
+    primaryContainer = C.card2, onPrimaryContainer = C.text,
+    secondaryContainer = C.card2, onSecondaryContainer = C.text,
+    tertiaryContainer = C.card2, onTertiaryContainer = C.text,
+    surfaceTint = C.accentSoft,
     background = C.bg, surface = C.card, surfaceVariant = C.card2, onBackground = C.text,
     onSurface = C.text, onSurfaceVariant = C.dim, outline = C.line, error = C.danger,
     surfaceContainer = C.card, surfaceContainerHigh = C.card2, surfaceContainerHighest = C.card2,
@@ -104,13 +137,21 @@ private fun typography(): Typography {
 val LocalReduceMotion = compositionLocalOf { false }
 
 @Composable
-fun SolarTheme(content: @Composable () -> Unit) {
+fun SolarTheme(dark: Boolean = androidx.compose.foundation.isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    C.dark = dark
     val ctx = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    SideEffect {
+        (view.context as? android.app.Activity)?.window?.let { w ->
+            w.statusBarColor = C.bg.toArgb(); w.navigationBarColor = C.bg.toArgb()
+            androidx.core.view.WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+        }
+    }
     val reduce = remember {
         try { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f } catch (e: Exception) { false }
     }
     CompositionLocalProvider(LocalReduceMotion provides reduce) {
-        MaterialTheme(colorScheme = scheme, typography = typography(), content = content)
+        key(dark) { MaterialTheme(colorScheme = scheme(), typography = typography(), content = content) }
     }
 }
 
@@ -135,8 +176,11 @@ fun AppBackground(glow: Color? = null, content: @Composable BoxScope.() -> Unit)
 @Composable
 fun GCard(modifier: Modifier = Modifier, glow: Color? = null, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(24.dp)
+    // LAI-FINAL-07: the rounded background and border are drawn with the shape itself; a clip (an extra clip path on every frame of
+    // every card) is applied only where it is needed — to keep a clickable card's touch ripple inside its corners.
     Column(
-        modifier.clip(shape).background(if (glow != null) glow.copy(alpha = 0.07f) else C.glass)
+        modifier.then(if (onClick != null) Modifier.clip(shape) else Modifier)
+            .background(if (glow != null) glow.copy(alpha = 0.07f) else C.glass, shape)
             .border(BorderStroke(1.dp, if (glow != null) glow.copy(alpha = 0.45f) else C.line), shape)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(20.dp),
@@ -154,6 +198,9 @@ fun Page(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** True when a page sits inside an area with tabs; it then has no title row of its own. */
+val LocalEmbedded = compositionLocalOf { false }
+
 /** Set by the main screen so every area header shows the gear that opens app settings. */
 val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
 
@@ -161,12 +208,16 @@ val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
 @Composable
 fun Screen(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
-                if (subtitle != null) Text(subtitle, color = C.dim, fontSize = T.cap)
+        if (LocalEmbedded.current) {
+            Spacer(Modifier.height(4.dp))
+        } else {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold)
+                    if (subtitle != null) Text(subtitle, color = C.dim, fontSize = T.cap)
+                }
+                if (action != null) action() else LocalOpenSettings.current?.let { GearButton(it) }
             }
-            if (action != null) action() else LocalOpenSettings.current?.let { GearButton(it) }
         }
         content()
         Spacer(Modifier.height(24.dp))
@@ -193,25 +244,61 @@ fun AppIcon(icon: ImageVector, tint: Color = C.text, size: Int = 24, desc: Strin
 /** A tappable chip. At least 48 dp high so it is easy to hit. */
 @Composable
 fun Pill(text: String, color: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    Box(modifier.heightIn(min = if (onClick != null) 48.dp else 28.dp).clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.15f))
+    val shape = RoundedCornerShape(50)
+    // Tinted surfaces reduce the contrast of same-hue text. Keep the semantic
+    // tint and boundary, but use the readable neutral foreground for the label.
+    Box(modifier.heightIn(min = if (onClick != null) 48.dp else 28.dp).clip(shape)
+        .background(color.copy(alpha = 0.15f))
+        .border(1.dp, if (onClick != null) C.dim else color.copy(alpha = 0.65f), shape)
         .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
         .padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = color, fontSize = T.cap, fontWeight = FontWeight.SemiBold)
+        Text(text, color = C.text, fontSize = T.cap, fontWeight = FontWeight.SemiBold)
     }
 }
 
-/** A settings row: title, one line of help, and the value on the right. */
+/** Adaptive evidence row. Preserve the device-verified stacked/two-column
+ * presentation; prefer ordinary Compose layout over a custom measure pass
+ * after the latter failed the enlarged-font actual text overflow regression. */
 @Composable
 fun RowItem(label: String, value: String, sub: String? = null, onClick: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, color = C.text, fontSize = T.body)
-            if (sub != null) Text(sub, color = C.dim, fontSize = T.cap)
+    val valueColor = if (onClick != null) C.accentSoft else C.dim
+    // Explicit, internally consistent font size and line height. Give each
+    // wrapping paragraph its allocated full width instead of relying on a
+    // shrink-wrapped Text node's fractional font measurement.
+    val labelStyle = TextStyle(fontFamily = Inter, fontSize = T.body,
+        lineHeight = 22.sp, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
+    val valueStyle = labelStyle.copy(fontWeight = FontWeight.SemiBold)
+    val evidenceStyle = labelStyle.copy(fontSize = T.cap, lineHeight = 18.sp)
+    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .padding(vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth.value / LocalDensity.current.fontScale.coerceAtLeast(1f) < 280f
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (compact) {
+                    Text(label, modifier = Modifier.fillMaxWidth(), color = C.text, style = labelStyle)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(value, modifier = Modifier.weight(1f), color = valueColor, style = valueStyle)
+                        if (onClick != null) {
+                            Spacer(Modifier.width(4.dp))
+                            AppIcon(Ic.Chevron, C.dim, 18)
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, modifier = Modifier.weight(1.2f), color = C.text, style = labelStyle)
+                        Spacer(Modifier.width(12.dp))
+                        Text(value, modifier = Modifier.weight(1f), color = valueColor,
+                            style = valueStyle.copy(textAlign = TextAlign.End))
+                        if (onClick != null) {
+                            Spacer(Modifier.width(4.dp))
+                            AppIcon(Ic.Chevron, C.dim, 18)
+                        }
+                    }
+                }
+                if (sub != null) Text(sub, modifier = Modifier.fillMaxWidth(), color = C.dim, style = evidenceStyle)
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Text(value, color = if (onClick != null) C.accentSoft else C.dim, fontSize = T.body, fontWeight = FontWeight.Medium)
-        if (onClick != null) { Spacer(Modifier.width(4.dp)); AppIcon(Ic.Chevron, C.dim, 18) }
     }
 }
 
@@ -282,14 +369,42 @@ fun RingGauge(fraction: Float, color: Color, big: String, small: String, size: I
 /** Swipeable tabs under an area title. The tab row scrolls when there are many. */
 @Composable
 fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.unit.Dp = 20.dp, onSelect: (Int) -> Unit) {
-    Row(Modifier.padding(horizontal = edge).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)
-        .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        tabs.forEachIndexed { i, t ->
-            val on = i == selected
-            Box(Modifier.heightIn(min = 48.dp).then(if (tabs.size <= 4) Modifier.weight(1f, fill = true).widthIn(min = 72.dp) else Modifier)
-                .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
-                .clickable { onSelect(i) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                Text(t, color = if (on) Color.White else C.dim, fontSize = T.cap, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    // Use the exact same explicit style for measurement and rendering. A natural
+    // wrap-content size alone did not prevent overflow at large font scales.
+    val regular = TextStyle(fontFamily = Inter, fontSize = T.cap, fontWeight = FontWeight.Medium,
+        lineHeight = 18.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center)
+    val chosen = regular.copy(fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.padding(horizontal = edge).fillMaxWidth()
+        .clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)) {
+        val spacing = 4.dp
+        val minimum = if (tabs.size in 1..3)
+            ((maxWidth - spacing * (tabs.size - 1)) / tabs.size).coerceAtLeast(72.dp)
+        else 72.dp
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            tabs.forEachIndexed { i, t ->
+                val on = i == selected
+                // Size for both weights so selecting a tab cannot resize/clip it.
+                // Allow extra pixels for font rasterization/rounding at large scale.
+                val normalLayout = textMeasurer.measure(AnnotatedString(t), style = regular,
+                    softWrap = false, maxLines = 1)
+                val selectedLayout = textMeasurer.measure(AnnotatedString(t), style = chosen,
+                    softWrap = false, maxLines = 1)
+                val labelWidth = with(density) { maxOf(normalLayout.size.width, selectedLayout.size.width).toDp() } + 4.dp
+                val labelHeight = with(density) { maxOf(normalLayout.size.height, selectedLayout.size.height).toDp() } + 4.dp
+                val tabWidth = maxOf(minimum, labelWidth + 32.dp)
+                Box(Modifier.width(tabWidth).heightIn(min = maxOf(48.dp, labelHeight + 12.dp))
+                    .clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else Color.Transparent)
+                    .then(if (on) Modifier.border(1.dp, if (C.dark) C.accentSoft else C.accent,
+                        RoundedCornerShape(12.dp)) else Modifier)
+                    .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
+                    .padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                    Text(t, modifier = Modifier.width(labelWidth).heightIn(min = labelHeight),
+                        color = if (on) Color.White else C.dim, style = if (on) chosen else regular,
+                        softWrap = false, maxLines = 1)
+                }
             }
         }
     }
@@ -307,7 +422,7 @@ fun AreaScaffold(title: String, tabs: List<String>, onGear: () -> Unit, startTab
         }
         if (tabs.size > 1) { Spacer(Modifier.height(8.dp)); SegmentedTabs(tabs, pager.currentPage, 20.dp) { scope.launch { pager.animateScrollToPage(it) } } }
         Spacer(Modifier.height(8.dp))
-        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { i -> page(i) }
+        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { i -> CompositionLocalProvider(LocalEmbedded provides true) { page(i) } }
     }
 }
 

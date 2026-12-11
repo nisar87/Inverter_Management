@@ -1,0 +1,13 @@
+# Triaged lint warnings (CP1-08). Gate: zero Error/Fatal; any Warning whose (id, file) is not listed here fails CI.
+# id	file suffix	decision
+GradleDependency	app/build.gradle.kts	DEFER: library upgrades are a separate, tested change; versions are pinned deliberately
+OldTargetApi	app/build.gradle.kts	DEFER: targetSdk raise needs behaviour review (foreground service, exact alarms); tracked in traceability
+GetInstance	core/TuyaProtocol.kt	ACCEPT: Tuya local protocol 3.3 mandates AES-ECB with the device key; not used for app data
+BatteryLife	ui/DiagnosticsScreen.kt	ACCEPT: owner-initiated request so monitoring keeps running; explained on screen
+ExifInterface	data/BillScanner.kt	FIX-LATER: move to androidx ExifInterface with the bill-scan rework (step 12)
+HardcodedText	res/layout/widget_status.xml	FIX-LATER: widget strings move to resources with the UI step (14)
+Overdraw	res/layout/widget_status.xml	FIX-LATER: UI step (14)
+ModifierParameter	ui/Components.kt	FIX-LATER: UI step (14)
+ObsoleteSdkInt	res/mipmap-anydpi-v26	ACCEPT: harmless resource qualifier
+UnusedResources	res/values/strings.xml	FIX-LATER: UI step (14)
+CustomX509TrustManager	core/LocalTls.kt	ACCEPT: the approved local-HTTPS design pins exactly one SPKI and checks validity dates; it never consults or widens the platform store; OkHttp hostname verification stays on; covered by LocalHttpsTest against the real host

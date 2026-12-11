@@ -1,0 +1,2 @@
+# Shell scripts keep Unix line endings on every computer (Git for Windows would otherwise add \r and bash fails).
+*.sh text eol=lf

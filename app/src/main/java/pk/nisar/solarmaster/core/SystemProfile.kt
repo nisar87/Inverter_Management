@@ -18,6 +18,8 @@ data class SystemProfile(
     val battType: String = "Tubular flooded", val capAh: Double = 230.0, val battV: Double = 12.0, val series: Int = 2,
     val installed: String = "2026-08", val reservePct: Double = 45.0,
     val makerBulk: Double = 0.0, val makerFloat: Double = 0.0, val makerEqual: Double = 0.0, val makerMaxChgA: Double = 0.0,
+    /** The maker's end-of-discharge (low-voltage) point for the bank, V; 0 = not entered. */
+    val makerLowV: Double = 0.0,
     // inverter
     val ratedW: Double = 3200.0, val overloadPct: Double = 110.0, val overloadSec: Double = 10.0,
     val overload2Pct: Double = 150.0, val overload2Sec: Double = 5.0,
@@ -51,7 +53,7 @@ data class SystemProfile(
                 battType = gets("sp_batt_type", d.battType), capAh = f("cap_ah", d.capAh, get), battV = f("batt_v", d.battV, get),
                 series = f("series", d.series.toDouble(), get).toInt().coerceAtLeast(1), installed = gets("sp_installed", d.installed),
                 reservePct = f("reserve", d.reservePct, get),
-                makerBulk = f("m_bulk", 0.0, get), makerFloat = f("m_float", 0.0, get), makerEqual = f("m_equal", 0.0, get), makerMaxChgA = f("m_maxchg", 0.0, get),
+                makerBulk = f("m_bulk", 0.0, get), makerFloat = f("m_float", 0.0, get), makerEqual = f("m_equal", 0.0, get), makerMaxChgA = f("m_maxchg", 0.0, get), makerLowV = f("m_low", 0.0, get),
                 ratedW = get("capacity_w", d.ratedW.toFloat()).toDouble(),
                 overloadPct = f("ov_pct", d.overloadPct, get), overloadSec = f("ov_sec", d.overloadSec, get),
                 overload2Pct = f("ov2_pct", d.overload2Pct, get), overload2Sec = f("ov2_sec", d.overload2Sec, get),

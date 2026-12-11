@@ -82,13 +82,16 @@ object Updater {
                 }
             }
         } catch (e: Exception) {
+            pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.UPDATE, "check.failed", error = e)
             if (manual) state.value = UpdateState.Failed(e.message ?: "Could not check for updates")
         }
     }
 
     /** Checks once a day without bothering the user when nothing is new. */
     suspend fun autoCheck(ctx: Context) {
-        if (System.currentTimeMillis() - Store.l("update_checked", 0) > 24 * 3600_000L) check(ctx, manual = false)
+        // M04 recovery: while the installed build is crash-looping, look for the corrected release every hour instead of daily.
+        val every = if (DiagnosticsRepository.crashLooping(installedBuild(ctx))) 3600_000L else 24 * 3600_000L
+        if (System.currentTimeMillis() - Store.l("update_checked", 0) > every) check(ctx, manual = false)
     }
 
     suspend fun download(ctx: Context, rel: ReleaseInfo) = withContext(Dispatchers.IO) {
@@ -120,10 +123,36 @@ object Updater {
                 out.delete()
                 throw Exception("The downloaded file does not match its checksum. It was deleted.")
             }
+            // IMP-10: the checksum only shows the download is intact. Authenticity: the file must be this app, a newer build, and
+            // signed by exactly the certificate the installed app is signed with; anything else is deleted before it is offered.
+            signerProblem(ctx, out, rel.build)?.let { out.delete(); throw Exception(it) }
             state.value = UpdateState.Ready(rel, out)
         } catch (e: Exception) {
+            pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.UPDATE, "download.failed", error = e)
             state.value = UpdateState.Failed(e.message ?: "Download failed")
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signers(info: android.content.pm.PackageInfo?): Set<String> {
+        val raw = if (android.os.Build.VERSION.SDK_INT >= 28) info?.signingInfo?.let { if (it.hasMultipleSigners()) it.apkContentsSigners else it.signingCertificateHistory }
+            else info?.signatures
+        return raw.orEmpty().map { java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }.toSet()
+    }
+
+    /** Null when [file] is this app, a newer build, signed by the installed app's certificate; otherwise why not. */
+    @Suppress("DEPRECATION")
+    fun signerProblem(ctx: Context, file: File, expectedBuild: Int): String? {
+        val pm = ctx.packageManager
+        val flags = if (android.os.Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES else android.content.pm.PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(file.path, flags) ?: return "The downloaded file is not an app package. It was deleted."
+        if (archive.packageName != ctx.packageName) return "The downloaded file is a different app. It was deleted."
+        val code = if (android.os.Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        if (code != expectedBuild.toLong() || code <= installedBuild(ctx)) return "The downloaded file is not the expected newer build. It was deleted."
+        val mine = signers(pm.getPackageInfo(ctx.packageName, flags))
+        val theirs = signers(archive)
+        if (mine.isEmpty() || theirs.isEmpty() || !theirs.any { it in mine }) return "The downloaded file is not signed by this app's publisher. It was deleted."
+        return null
     }
 
     fun canInstall(ctx: Context): Boolean = ctx.packageManager.canRequestPackageInstalls()

@@ -23,10 +23,10 @@ fun AutomationScreen(v: Int, onBack: () -> Unit) {
     val gate = rememberGate()
     val fmt = SimpleDateFormat("d MMM HH:mm", Locale.US)
     key(tick, v) {
-        Screen("Automation", "Off until you switch it on", action = { Pill("Back", C.dim, onClick = onBack) }) {
+        Screen("Automation", "Observation only during commissioning", action = { Pill("Back", C.dim, onClick = onBack) }) {
             GCard(Modifier.fillMaxWidth()) {
                 SwitchItem("Automation", "Master switch. Everything below stays idle while this is off.", Automation.enabled) { on -> if (on) gate(true) { Automation.enabled = true; tick++ } else { Automation.enabled = false; tick++ } }
-                SwitchItem("Dry run", "Only write what it would do. Nothing is sent to the inverter. Turn off only after the log looks right.", Automation.dryRun) { dry -> if (!dry) gate(true) { Automation.dryRun = false; tick++ } else { Automation.dryRun = true; tick++ } }
+                Text("Simulation only. Legacy inverter rules record suggestions but cannot send setting changes.", color = C.dim, fontSize = 13.sp)
             }
             Section("Templates")
             GCard(Modifier.fillMaxWidth()) {
@@ -39,7 +39,7 @@ fun AutomationScreen(v: Int, onBack: () -> Unit) {
             GCard(Modifier.fillMaxWidth()) {
                 RowItem("Most changes per day", "${Automation.maxPerDay}", "Today: ${Automation.changesToday()}") { edit = "max" }
                 RowItem("Shortest gap between changes", "${Automation.minGapMin} min") { edit = "gap" }
-                Text("If a change fails, automation turns itself off.", color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("These limits will apply when a validated controller is commissioned.", color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             }
             Section("Action log")
             GCard(Modifier.fillMaxWidth()) {

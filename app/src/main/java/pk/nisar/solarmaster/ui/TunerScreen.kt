@@ -16,7 +16,7 @@ import pk.nisar.solarmaster.core.Change
 import pk.nisar.solarmaster.core.ChangeLog
 import pk.nisar.solarmaster.core.Tuner
 import pk.nisar.solarmaster.core.TunerRun
-import pk.nisar.solarmaster.data.SolarApi
+import pk.nisar.solarmaster.data.Store
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,15 +34,8 @@ fun TunerScreen(v: Int, onBack: () -> Unit) {
         Screen("Tuning report", "Checked on the 1st and 15th of each month", action = { Pill("Back", C.dim, onClick = onBack) }) {
             msg?.let { GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.solar) { Text(it, color = C.text, fontSize = 14.sp) } }
             GCard(Modifier.fillMaxWidth()) {
-                val may = Tuner.mayEnableApply(reports)
-                SwitchItem("Let the tuner change safe settings",
-                    if (may) "Off by default. It may change only five settings, three at most per run, one step each."
-                    else "Locked. It unlocks after two reports with enough data. For now it only writes reports.",
-                    TunerRun.applyOn) { on ->
-                    if (on) { if (may) gate(true) { TunerRun.applyOn = true; tick++ } } else { TunerRun.applyOn = false; tick++ }
-                }
-                Text("It never changes charging voltages, battery type, AC input range or output voltage. Other suggestions need your approval.",
-                    color = C.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("Report only", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text("The tuner analyzes performance and recommends changes. It cannot apply or restore settings automatically.", color = C.dim, fontSize = 13.sp)
             }
             if (reports.isEmpty()) {
                 Section("Reports")
@@ -68,22 +61,18 @@ fun TunerScreen(v: Int, onBack: () -> Unit) {
                             if (d.data.isNotBlank()) Text(d.data, color = C.dim, fontSize = 12.sp)
                             if (d.status == Tuner.STATUS_APPLIED || d.status == Tuner.STATUS_KEPT) {
                                 Spacer(Modifier.height(4.dp))
-                                Pill("Undo", C.warn) {
+                                Pill("Review and undo", C.warn) {
                                     gate(true) {
                                         scope.launch {
                                             msg = try {
                                                 withContext(Dispatchers.IO) {
-                                                    val now = SolarApi.settings().firstOrNull { it.key == d.key }
-                                                    if (now == null || now.value != d.to) "${d.label} is now ${now?.value ?: "unknown"}, so it was not changed."
-                                                    else {
-                                                        SolarApi.setSetting(d.key, d.from)
-                                                        kotlinx.coroutines.delay(4000)
-                                                        val shown = SolarApi.settings().firstOrNull { it.key == d.key }?.value
-                                                        ChangeLog.add(Change(System.currentTimeMillis(), d.key, "${d.label} (undo)", d.to, d.from, shown == d.from))
-                                                        if (shown == d.from) "${d.label} is back to ${d.from}." else "Sent, but the inverter shows ${shown ?: "nothing"}."
-                                                    }
+                                                    val receipt = pk.nisar.solarmaster.core.Commands.execute(pk.nisar.solarmaster.core.Source.RESTORE,
+                                                        d.key,d.to,d.from,Store.loadGeneration())
+                                                    ChangeLog.add(Change(System.currentTimeMillis(), d.key, "${d.label} (undo)", d.to, d.from, receipt.confirmed))
+                                                    if (receipt.confirmed) "${d.label} is back to ${d.from}." else "The inverter has not confirmed the change."
+
                                                 }
-                                            } catch (e: Exception) { "Not changed: ${e.message}" }
+                                            } catch (e: Exception) { "Change unconfirmed. ${e.message.orEmpty()}" }
                                             tick++
                                         }
                                     }

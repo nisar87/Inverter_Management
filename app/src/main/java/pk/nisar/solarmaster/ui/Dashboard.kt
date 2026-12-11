@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -17,6 +18,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -64,125 +67,98 @@ fun Onboarding() {
             }
         }) { Text(if (busy) "Checking…" else "Connect") }
         if (msg != null) Text(msg!!, color = C.danger, modifier = Modifier.padding(top = 12.dp))
+        JoinInstallation()
     }
 }
 
+/**
+ * Another phone of the same household: one code from the master phone and nothing else. No inverter key, Tuya key or OpenAI key
+ * is asked for; the phone then receives the installation's settings, history and live readings from the server.
+ */
 @Composable
-fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit) {
-    val s by Engine.status.collectAsState()
-    val err by Engine.error.collectAsState()
-    val st = s
-    Screen("Solar Master", if (st != null) "Updated ${st.lastUpdate}" else "Connecting…",
-        action = { GearButton(onSettings) }) {
-        val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
-        if (upd is pk.nisar.solarmaster.data.UpdateState.Available || upd is pk.nisar.solarmaster.data.UpdateState.Ready)
-            Pill("Update available", C.accent, Modifier.padding(bottom = 12.dp), onClick = onSettings)
-        if (err != null) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
-            Text(err ?: "", color = C.warn, fontSize = 13.sp)
+fun JoinInstallation() {
+    val scope = rememberCoroutineScope()
+    val incoming by pk.nisar.solarmaster.data.DeviceLinkRepository.incomingPairing.collectAsState()
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(incoming) { incoming?.let { code = it.toUri() } }
+    Text("Already set up on another phone?", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 28.dp))
+    Text("On the master phone open Activity → Phones → Add a phone, then open the link or paste the code here. No keys are needed on this phone.",
+        color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+    OutlinedTextField(value = code, onValueChange = { code = it.take(400) }, label = { Text("Pairing code or link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    // Local HTTPS: the owner compares the host's complete fingerprint with the one the host shows before this phone trusts it.
+    val parsed = remember(code) { pk.nisar.solarmaster.core.PairingLinks.parse(code) }
+    var fingerprintChecked by remember(code) { mutableStateOf(false) }
+    val needsFingerprint = parsed?.pin != null
+    if (needsFingerprint) {
+        Text("Host fingerprint", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+        Text(pk.nisar.solarmaster.core.TlsPins.fingerprint(parsed!!.pin!!), color = C.text, fontSize = 13.sp,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.semantics { contentDescription = "Host fingerprint" })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = fingerprintChecked, onCheckedChange = { fingerprintChecked = it })
+            Text("Every group matches the fingerprint the host shows", color = C.dim, fontSize = 13.sp)
         }
-        if (st == null) {
-            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = C.accent) }
+    }
+    Button(enabled = code.isNotBlank() && !busy && (!needsFingerprint || fingerprintChecked), modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 8.dp), onClick = {
+        busy = true; msg = null
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.pair(code, name) }
+            msg = r ?: "Joined."; busy = false
+            if (r == null) { code = ""; Store.bump() }
+        }
+    }) { Text(if (busy) "Joining…" else "Join") }
+    msg?.let { Text(it, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
+}
+
+@Composable
+fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMaintenance: () -> Unit = {}, onForecast: () -> Unit = {}, onBattery: () -> Unit = {}) {
+    val status by Engine.status.collectAsState()
+    val err by Engine.error.collectAsState()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while(true){now=System.currentTimeMillis();kotlinx.coroutines.delay(15_000)} }
+    val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}
+        .getOrDefault(pk.nisar.solarmaster.core.MeterAccounting.zone)
+    val power=pk.nisar.solarmaster.core.HomePowerEvidence.fromStatus(status,now,zone,Demo.on)
+    val date=pk.nisar.solarmaster.core.MeterAccounting.date(now)
+    Screen("Solar Master",date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM",Locale.ENGLISH)),
+        action={GearButton(onSettings)}){
+        if(Demo.on){
+            StatusBanner(Kind.Info,"Demo mode","Example energy readings only. Live records and controls are not opened.",
+                modifier=Modifier.padding(bottom=8.dp))
+            HomeEnergyCard(power)
             return@Screen
         }
-        if (st.stale) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.warn) {
-            Text("No fresh data", color = C.warn, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Text("The inverter's WiFi module last reported ${st.updateAgeMin} minutes ago (${st.lastUpdate}). The numbers below are old.", color = C.text, fontSize = 13.sp)
-        }
-        if (!st.gridOn) {
-            val since = Store.l("grid_changed", 0)
-            GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.danger) {
-                Text("GRID IS OFF", color = C.danger, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text("Running on ${if (st.pvWatt > 50) "solar + battery" else "battery"}" +
-                        (if (since > 0) " since " + java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(since)) else ""),
-                    color = C.text, fontSize = 13.sp)
+        val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
+        if(upd is pk.nisar.solarmaster.data.UpdateState.Available || upd is pk.nisar.solarmaster.data.UpdateState.Ready)
+            Pill("Update available",C.accent,Modifier.padding(bottom=8.dp),onClick=onSettings)
+        if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
+            "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
+        ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
+        // LAI-13: the attention centre also says when backups need the owner (for example, Drive access was withdrawn).
+        val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
+        archive.problem?.let { StatusBanner(Kind.Warning, "Backup needs attention", it, modifier = Modifier.padding(bottom = 8.dp)) }
+        HomeEnergyCard(power,onBattery)
+        DecisionCard()
+        // Keep the existing shared intent / simulation component untouched. No new actuator path.
+        GridControl()
+        val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
+        HomeMeterPanel((0..1).map{Store.meterName(it)},meters.active,
+            (0..1).map{meters.current(it,now)},onMeters)
+        HomeOutlookCard(now,onForecast,onBattery)
+        MaintenanceSummary(onMaintenance)
+        val today=remember(v,date){Store.days[date.toString()]}
+        if(today!=null){
+            Section("Today · inverter totals")
+            GCard(Modifier.fillMaxWidth()){
+                fun kwh(x:Double)=x.takeIf{it.isFinite() && it>=0}?.let{"${it.f1()} kWh"} ?: "Unavailable"
+                RowItem("Solar generated",kwh(today.pv))
+                RowItem("Inverter grid energy",kwh(today.gridUnits))
+                RowItem("Inverter output",kwh(today.outLoad))
+                Text("Provider totals, not whole-house grid import or verified bill savings.",color=C.dim,fontSize=T.cap)
             }
-        }
-        if (MeterEngine.pendingSwitch()) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), glow = C.solar, onClick = onMeters) {
-            Text("Time to change to ${Store.meterName(MeterEngine.scheduledMeter(LocalDate.now()))}", color = C.solar, fontWeight = FontWeight.Bold)
-            Text("Tap to open Meters and confirm after switching.", color = C.text, fontSize = 13.sp)
-        }
-
-        val sentence = when {
-            !st.gridOn && st.battPct < 30 -> "Grid is off and the battery is at ${st.battPct.f0()}%."
-            !st.gridOn -> "Grid is off. The house runs on " + (if (st.pvWatt > 50) "solar and battery." else "battery.")
-            st.pvWatt > 50 && st.chgW > 5 -> "The sun is charging the battery."
-            st.pvWatt > 50 -> "The sun is powering the house."
-            else -> "The house runs on the grid."
-        }
-        Text(sentence, color = C.text, fontSize = T.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
-        Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GCard(Modifier.weight(1f)) { Text("Battery", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.battPct).f0()}%", color = C.batt, fontSize = T.title, fontWeight = FontWeight.Bold) }
-            GCard(Modifier.weight(1f)) { Text("Solar", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.pvWatt).f0()} W", color = C.solar, fontSize = T.title, fontWeight = FontWeight.Bold) }
-            GCard(Modifier.weight(1f)) { Text("Home", color = C.dim, fontSize = T.cap); Text("${animatedValue(st.loadW).f0()} W", color = C.load, fontSize = T.title, fontWeight = FontWeight.Bold) }
-        }
-        GCard(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Pill(st.mode.ifBlank { "—" }, if (st.gridOn) C.grid else C.batt)
-                Spacer(Modifier.width(8.dp))
-                if (st.chargeMode.isNotBlank()) Pill(st.chargeMode, C.batt)
-                Spacer(Modifier.weight(1f))
-                Text("${st.maxTemp.f0()}°C · fan ${st.fan.f0()}%", color = C.dim, fontSize = 12.sp)
-            }
-            PowerFlow(st)
-        }
-
-        var details by remember { mutableStateOf(false) }
-        Section("Details")
-        Pill(if (details) "Hide details" else "Show details", C.accentSoft) { details = !details }
-        if (details) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GCard(Modifier.weight(1f)) {
-                Stat("Grid", if (st.gridOn) "${st.acVolt.f0()} V" else "OFF", if (st.gridOn) C.grid else C.danger)
-                Text("${st.acFreq.f1()} Hz · ${st.acAmp.f1()} A", color = C.dim, fontSize = 12.sp)
-            }
-            GCard(Modifier.weight(1f)) {
-                Stat("Output", "${st.outVolt.f0()} V", C.load)
-                Text("${st.outFreq.f1()} Hz · ${st.loadA.f1()} A", color = C.dim, fontSize = 12.sp)
-            }
-        }
-        if (details) Spacer(Modifier.height(10.dp))
-        if (details) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GCard(Modifier.weight(1f)) {
-                Stat("Solar panels", "${st.pvVolt.f0()} V", C.solar)
-                Text("${st.pvAmp.f1()} A · ${(st.pvWatt / Store.panelW * 100).coerceIn(0.0, 999.0).f0()}% of panels", color = C.dim, fontSize = 12.sp)
-            }
-            GCard(Modifier.weight(1f)) {
-                Stat("Load used", "${st.loadPct.f0()} %", if (st.loadW >= Store.capacityW * 0.9) C.danger else C.text)
-                Text("${st.loadVA.f0()} VA of ${Store.capacityW.toInt()} W", color = C.dim, fontSize = 12.sp)
-            }
-        }
-
-        val today = Store.days[LocalDate.now().toString()]
-        if (today != null) {
-            Section("Today")
-            GCard(Modifier.fillMaxWidth()) {
-                Row {
-                    Stat("Solar", "${today.pv.f1()} kWh", C.solar, Modifier.weight(1f))
-                    Stat("Grid units", today.gridUnits.f1(), C.grid, Modifier.weight(1f))
-                    Stat("Used", "${today.outLoad.f1()} kWh", C.load, Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(10.dp))
-                Row {
-                    Stat("Grid cost", "Rs ${(today.gridUnits * Store.rate).f0()}", C.text, Modifier.weight(1f))
-                    Stat("Solar saved", "Rs ${(today.pv * Store.rate).f0()}", C.batt, Modifier.weight(1f))
-                    Stat("Peak load", "${today.peakLoad.f0()} W", C.text, Modifier.weight(1f))
-                }
-            }
-        }
-
-        Section("Meters")
-        val m = MeterEngine.activeMeter()
-        val u = MeterEngine.units(m)
-        GCard(Modifier.fillMaxWidth(), onClick = onMeters) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("${Store.meterName(m)} (in use)", color = C.dim, fontSize = 12.sp)
-                    Text("${u.f1()} / ${Store.limit.toInt()} units", color = unitColor(u), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-                AppIcon(Ic.Chevron, C.dim, 24)
-            }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(progress = { (u / Store.limit).toFloat().coerceIn(0f, 1f) }, color = unitColor(u),
-                trackColor = C.line, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(8.dp)))
         }
     }
 }
@@ -192,47 +168,164 @@ fun unitColor(u: Double): Color {
     return if (r >= 1) C.danger else if (r >= 0.8) C.warn else C.batt
 }
 
+/** Auto / Keep ON / Keep OFF. The choice is kept until you change it. In this version it is recorded and explained; the breaker is not switched. */
 @Composable
-private fun PowerFlow(s: Status) {
-    val tr = rememberInfiniteTransition(label = "flow")
-    val ph by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "phase")
-    Box(Modifier.fillMaxWidth().height(340.dp).padding(top = 10.dp)) {
-        Canvas(Modifier.matchParentSize()) {
-            val w = size.width; val h = size.height
-            val c = Offset(w / 2, h / 2)
-            val solar = Offset(w * 0.17f, h * 0.16f); val grid = Offset(w * 0.83f, h * 0.16f)
-            val batt = Offset(w * 0.17f, h * 0.84f); val home = Offset(w * 0.83f, h * 0.84f)
-            fun flow(a: Offset, b: Offset, color: Color, active: Boolean) {
-                drawLine(color.copy(alpha = if (active) 0.45f else 0.12f), a, b, strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-                if (active) for (i in 0..2) {
-                    val t = (ph + i / 3f) % 1f
-                    val p = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-                    drawCircle(color.copy(alpha = 0.25f), 9.dp.toPx(), p)
-                    drawCircle(color, 4.5.dp.toPx(), p)
+fun GridControl() {
+    val scope = rememberCoroutineScope()
+    var intent by remember { mutableStateOf(pk.nisar.solarmaster.service.SimController.intent) }
+    val d by pk.nisar.solarmaster.service.SimController.latest.collectAsState()
+    val link by pk.nisar.solarmaster.data.DeviceLinkRepository.state.collectAsState()
+    // With a server link the shared instruction is shown, so every phone agrees on what the owner chose.
+    LaunchedEffect(link.status?.intentGen, link.lastOkMono) {
+        pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent()?.let { shared ->
+            if (shared != intent) intent = shared
+        }
+    }
+    val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
+    GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Grid", color = C.dim, fontSize = T.cap, modifier = Modifier.weight(1f))
+            Pill("Simulation", C.accentSoft)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(pk.nisar.solarmaster.core.Intent.AUTO to "Auto", pk.nisar.solarmaster.core.Intent.KEEP_ON to "Keep ON", pk.nisar.solarmaster.core.Intent.KEEP_OFF to "Keep OFF").forEach { (i, label) ->
+                val on = i == intent
+                Box(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(if (on) C.accent else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            if (pk.nisar.solarmaster.data.DeviceLinkRepository.member) {
+                                // Linked: the choice takes effect only once the server confirms it; the screen then follows the shared state.
+                                pk.nisar.solarmaster.data.DeviceLinkRepository.pushIntent(i)
+                                pk.nisar.solarmaster.data.DeviceLinkRepository.sharedIntent()?.let { intent = it }
+                            } else { intent = i; pk.nisar.solarmaster.service.SimController.intent = i }
+                            pk.nisar.solarmaster.service.SimController.evaluate(force = true)
+                        }
+                    }, contentAlignment = Alignment.Center) {
+                    Text(label, color = if (on) C.onAccent else C.dim, fontSize = T.body, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
                 }
             }
-            flow(solar, c, C.solar, s.pvWatt > 5)
-            flow(grid, c, C.grid, s.gridOn && s.acWatt > 5)
-            if (s.disW > 5) flow(batt, c, C.batt, true) else flow(c, batt, C.batt, s.chgW > 5)
-            flow(c, home, C.load, s.loadW > 5)
         }
-        Node(Modifier.align(Alignment.TopStart), Ic.Sun, "Solar", "${s.pvWatt.f0()} W", C.solar)
-        Node(Modifier.align(Alignment.TopEnd), if (s.gridOn) Ic.GridOn else Ic.GridOff, "Grid", if (s.gridOn) "${s.acWatt.f0()} W" else "OFF", if (s.gridOn) C.grid else C.danger)
-        Node(Modifier.align(Alignment.BottomStart), Ic.Battery, "${s.battPct.f0()}% · ${s.battVolt.f1()} V",
-            if (s.disW > 5) "-${s.disW.f0()} W" else if (s.chgW > 5) "+${s.chgW.f0()} W" else "idle", C.batt)
-        Node(Modifier.align(Alignment.BottomEnd), Ic.House, "Home", "${s.loadW.f0()} W", C.load)
-        Box(Modifier.align(Alignment.Center).size(74.dp).clip(CircleShape).background(C.card2).border(2.dp, C.accent, CircleShape),
-            contentAlignment = Alignment.Center) { AppIcon(Ic.Bolt, C.accentSoft, 30) }
+        Text(when (intent) {
+            pk.nisar.solarmaster.core.Intent.AUTO -> "Automatic decisions are simulated using sun, battery and meter evidence."
+            pk.nisar.solarmaster.core.Intent.KEEP_ON -> "Requested mode: keep grid on. Switching is not enabled."
+            pk.nisar.solarmaster.core.Intent.KEEP_OFF -> "Requested mode: keep grid off. Switching is not enabled."
+        }, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 10.dp))
+        if (intent == pk.nisar.solarmaster.core.Intent.KEEP_ON) BudgetExceptionRow()
+        val member = pk.nisar.solarmaster.data.DeviceLinkRepository.member
+        val localAuthority = pk.nisar.solarmaster.data.ProductAnalysis.allowed()
+        val r = br.reading.takeIf { localAuthority }
+        val sb by pk.nisar.solarmaster.data.SharedSync.liveBreaker.collectAsState()
+        // A phone that cannot reach the breaker shows the master phone's reading, and says so.
+        Text("Breaker: " + when {
+            member && !localAuthority && sb != null -> when { !sb!!.fresh || System.currentTimeMillis()-sb!!.readAtMs !in 0..180_000L -> "no fresh reading from the master phone"; sb!!.closed == true -> "on (from the master phone)"; sb!!.closed == false -> "off (from the master phone)"; else -> "position unknown" }
+            r == null -> "no confirmed reading"; br.freshness !in setOf(pk.nisar.solarmaster.core.TuyaDecode.Freshness.FRESH,pk.nisar.solarmaster.core.TuyaDecode.Freshness.UNCHANGED) || System.currentTimeMillis()-br.readAt !in 0..180_000L -> "no fresh reading"
+            r.closed == true -> "on"; r.closed == false -> "off"; else -> "position unknown" }, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        if (link.linked) {
+            var asked by remember { mutableStateOf<String?>(null) }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Request grid ON", C.accentSoft) { scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(true) } }
+                Pill("Request grid OFF", C.accentSoft) { scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(false) } }
+            }
+            asked?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        }
+        d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull { it != "INTERLOCK" }?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
+            color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        link.notice?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
+        if (link.linked) Text(roleText(link.role(pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock())), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        if (link.linked) SharedIntelligenceView()
     }
 }
 
+fun roleText(r: pk.nisar.solarmaster.core.DeviceRole) = when (r) {
+    pk.nisar.solarmaster.core.DeviceRole.CONTROLLER -> "This phone is the controller."
+    pk.nisar.solarmaster.core.DeviceRole.VIEWER -> "This phone is a viewer. Another phone is the controller."
+    pk.nisar.solarmaster.core.DeviceRole.NO_CONTROLLER -> "No phone is the controller right now, so nothing runs automatically."
+    pk.nisar.solarmaster.core.DeviceRole.OFFLINE -> "The server cannot be reached. This phone is not acting as the controller."
+    pk.nisar.solarmaster.core.DeviceRole.UNLINKED -> "Not linked to a server."
+}
+
+
+/**
+ * GAP-07: the owner's audited budget exception for Keep ON on the active meter. Shown only with Keep ON; it lifts nothing but the
+ * meter budget, up to its ceiling (at most 200 kWh) and until it expires, and is recorded for every phone.
+ */
 @Composable
-private fun Node(modifier: Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, color: Color) {
-    Column(modifier.width(124.dp).clip(RoundedCornerShape(18.dp)).background(C.bg.copy(alpha = 0.85f))
-        .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(18.dp)).padding(vertical = 10.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        AppIcon(icon, color, 24)
-        Text(value, color = color, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(label, color = C.dim, fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
+private fun BudgetExceptionRow() {
+    val scope = rememberCoroutineScope()
+    val version by Store.version.collectAsState()
+    val meter = pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState().value.active
+    val current = remember(version, meter) { meter?.let { pk.nisar.solarmaster.data.BudgetExceptionRepository.inForce(it) } }
+    var ask by remember { mutableStateOf(false) }
+    var reason by remember { mutableStateOf("") }
+    var ceiling by remember { mutableStateOf("190") }
+    var hours by remember { mutableStateOf("4") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    if (meter == null) return
+    Column(Modifier.padding(top = 8.dp)) {
+        if (current != null) {
+            Text("Budget exception in force: up to ${current.upToHundredths / 100} kWh on ${Store.meterName(meter)} until " +
+                java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.ENGLISH).format(java.util.Date(current.expiresAtMs)) + ". Reason: ${current.reason}",
+                color = C.warn, fontSize = T.cap)
+            TextButton(onClick = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { msg = pk.nisar.solarmaster.data.BudgetExceptionRepository.close(current.id) } }) { Text("End the exception now") }
+        } else TextButton(onClick = { ask = true }) { Text("Allow use beyond the meter budget…") }
+        msg?.let { Text(it, color = C.dim, fontSize = T.cap) }
+    }
+    if (ask) AlertDialog(onDismissRequest = { ask = false },
+        title = { Text("Budget exception for ${Store.meterName(meter)}") },
+        text = { Column {
+            Text("Keep ON may then use this meter beyond the 170 kWh plan, up to the ceiling you set (200 kWh at most), until it expires. " +
+                "Every other safety check still applies. The exception and your reason are recorded for every phone.", fontSize = T.cap)
+            OutlinedTextField(reason, { reason = it.take(200) }, label = { Text("Reason") }, singleLine = true)
+            OutlinedTextField(ceiling, { ceiling = it.filter(Char::isDigit).take(3) }, label = { Text("Ceiling, kWh (171 to 200)") }, singleLine = true)
+            OutlinedTextField(hours, { hours = it.filter(Char::isDigit).take(2) }, label = { Text("Hours (1 to 48)") }, singleLine = true)
+        } },
+        confirmButton = { TextButton(onClick = {
+            ask = false
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                msg = pk.nisar.solarmaster.data.BudgetExceptionRepository.open(meter, ceiling.toIntOrNull() ?: 0, reason, hours.toIntOrNull() ?: 0)
+                    ?: "Exception recorded."
+            }
+        }) { Text("Open the exception") } },
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancel") } })
+}
+
+
+/** GAP-09: the one decision of this tick, why, and what would change it, from the same evidence the engine used. */
+@Composable
+private fun DecisionCard() {
+    val b by pk.nisar.solarmaster.service.SimController.brief.collectAsState()
+    val brief = b ?: return
+    GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp).semantics(mergeDescendants = true) { }) {
+        Text("Decision", color = C.dim, fontSize = T.cap)
+        Text(brief.action, color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+        Text("Why: " + brief.reason, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+        Text("What would change it: " + brief.whatWouldChange, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        brief.plan?.let { Text(it, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp)) }
+    }
+}
+
+
+/** FINAL-02: what the controller phone has learned and decided, shown on a viewer phone instead of learning it again. */
+@Composable fun SharedIntelligenceView() {
+    val received by pk.nisar.solarmaster.data.SharedIntelligenceRepository.state.collectAsState()
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); tick++ } }
+    val shared = remember(received, tick) { pk.nisar.solarmaster.data.SharedIntelligenceRepository.current(received) } ?: return
+    SharedIntelligencePanel(shared)
+}
+
+@Composable fun SharedIntelligencePanel(shared: pk.nisar.solarmaster.core.SharedIntelligence) {
+    Column(Modifier.padding(top = 10.dp).semantics(mergeDescendants = true) {}) {
+        Text("From the controller phone", color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold)
+        shared.decision?.let { Text("Would do: ${it.reason}", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp)) }
+        shared.plan?.let { Text(it.why, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp)) }
+        Text("Safe reserve tonight: ${shared.reserve.requiredPct.toInt()} %" + (shared.reserve.lowPct?.let { " · battery at least ${it.toInt()} %" } ?: ""),
+            color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
+        shared.night?.let { Text("Tonight's learned demand: ${"%.1f".format(it.lowKwh)}–${"%.1f".format(it.highKwh)} kWh (${it.nights} nights)", color = C.dim, fontSize = T.cap) }
+        shared.forecastDays?.firstOrNull { it.kwh != null }?.let { Text("Learned solar ${runCatching { java.time.LocalDate.parse(it.date).format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)) }.getOrDefault(it.date)}: ${"%.1f".format(it.lowKwh ?: it.kwh)}–${"%.1f".format(it.kwh)} kWh", color = C.dim, fontSize = T.cap) }
+        shared.maintenance.filter { it.status != "OK" }.take(3).forEach { Text("Maintenance: ${it.title} — ${if (it.status == "DUE") "due" else "needs attention"}", color = C.warn, fontSize = T.cap) }
+        shared.pump.abnormal.take(2).forEach { Text(it, color = C.warn, fontSize = T.cap) }
     }
 }

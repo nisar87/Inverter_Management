@@ -44,18 +44,21 @@ fun HistoryScreen(v: Int) {
         Spacer(Modifier.height(12.dp))
         GCard(Modifier.fillMaxWidth()) {
             Row {
-                Stat("Grid units", days.sumOf { it.gridUnits }.f1(), C.grid, Modifier.weight(1f))
+                Stat("Inverter grid", days.sumOf { it.gridUnits }.f1(), C.grid, Modifier.weight(1f))
                 Stat("Solar kWh", days.sumOf { it.pv }.f1(), C.solar, Modifier.weight(1f))
                 Stat("Used kWh", days.sumOf { it.outLoad }.f1(), C.load, Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
             Row {
-                Stat("Grid cost", "Rs ${(days.sumOf { it.gridUnits } * Store.rate).f0()}", C.text, Modifier.weight(1f))
-                Stat("Solar saved", "Rs ${(days.sumOf { it.pv } * Store.rate).f0()}", C.batt, Modifier.weight(1f))
+                Stat("Grid estimate", "Rs ${(days.sumOf { it.gridUnits } * Store.rate).f0()}", C.text, Modifier.weight(1f))
+                Stat("Days recorded", days.size.toString(), C.batt, Modifier.weight(1f))
                 Stat("Peak load", "${(days.maxOfOrNull { it.peakLoad } ?: 0.0).f0()} W", C.text, Modifier.weight(1f))
             }
+            Text("Provider inverter totals and rate estimate, not whole-house import or actual bill cost.", color = C.dim, fontSize = T.cap)
         }
         InsightsCard()
+        HistoricalPerformanceCard()
+        HistoricalReplayCard()
 
         Section("Per day  ·  blue = grid units, yellow = solar")
         GCard(Modifier.fillMaxWidth()) {
@@ -67,7 +70,7 @@ fun HistoryScreen(v: Int) {
         GCard(Modifier.fillMaxWidth()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(60 to "1 hour", 360 to "6 hours", 1440 to "24 hours").forEach { (min, label) ->
-                    Pill(label, C.accent.let { Color(0xFFB3A2FF) }) {
+                    Pill(label, C.accentSoft) {
                         if (!busy) {
                             busy = true; chartMsg = null
                             scope.launch {
@@ -84,7 +87,7 @@ fun HistoryScreen(v: Int) {
             chartMsg?.let { Text(it, color = C.danger, fontSize = 13.sp) }
             if (chart.size > 1) {
                 LineChart(chart)
-                Text("pink = load, yellow = solar  ·  peak load ${chart.maxOf { it.loadW }.toInt()} W", color = C.dim, fontSize = 12.sp)
+                Text("pink = load, yellow = solar  ·  peak load ${chart.map { it.loadW }.filter { it.isFinite() }.maxOrNull()?.toInt()?.toString() ?: "—"} W", color = C.dim, fontSize = 12.sp)
             } else if (!busy) Text("Choose a period to load the curve.", color = C.dim, fontSize = 13.sp)
         }
 
@@ -130,15 +133,20 @@ private fun DayBars(days: List<DayUsage>) {
 
 @Composable
 private fun LineChart(pts: List<ChartPoint>) {
-    val max = (pts.maxOf { maxOf(it.loadW, it.pvW) }).coerceAtLeast(100f)
+    // Missing values are NaN gaps: they are skipped, never drawn as zero.
+    val max = (pts.flatMap { listOf(it.loadW, it.pvW) }.filter { it.isFinite() }.maxOrNull() ?: 0f).coerceAtLeast(100f)
     Canvas(Modifier.fillMaxWidth().height(170.dp)) {
         for (i in 1..3) drawLine(C.line, Offset(0f, size.height * i / 4f), Offset(size.width, size.height * i / 4f), 1f)
         fun line(sel: (ChartPoint) -> Float, color: Color) {
             val p = Path()
+            var pen = false
             pts.forEachIndexed { i, c ->
+                val v = sel(c)
+                if (!v.isFinite()) { pen = false; return@forEachIndexed }
                 val x = size.width * i / (pts.size - 1)
-                val y = size.height - sel(c) / max * size.height
-                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                val y = size.height - v / max * size.height
+                if (!pen) p.moveTo(x, y) else p.lineTo(x, y)
+                pen = true
             }
             drawPath(p, color, style = Stroke(2.dp.toPx()))
         }

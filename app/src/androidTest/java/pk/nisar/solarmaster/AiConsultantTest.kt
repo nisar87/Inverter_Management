@@ -1,0 +1,102 @@
+package pk.nisar.solarmaster
+
+import androidx.room.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import pk.nisar.solarmaster.core.*
+import pk.nisar.solarmaster.data.*
+import pk.nisar.solarmaster.data.db.*
+import java.time.LocalDate
+
+/**
+ * LAI-03 acceptance on real Room with a fake AI: an unfamiliar situation starts a consultation by itself; an incorrect reply is
+ * rejected with its evidence kept; AI being unavailable changes nothing; a known mistake is not adopted again; simulation decides
+ * promotion; contradicting outcomes retire a hypothesis and the previous one is used again.
+ */
+class AiConsultantTest {
+    private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var db: HistoryDatabase
+    private val pc = PlanningContext(1L, null, null, null, 11.0, 8.0, 10.0, 0.0, 85.0, 8.0, 9600.0, listOf(9_000L, 5_000L), 0, null, PumpEvidence.CLEAR, 600.0, Intent.AUTO, null)
+    private val plan get() = IntelligenceEngine.plan(pc)
+    private val days = (0 until 40).map { ReplayDay(LocalDate.of(2026, 9, 1).plusDays(it.toLong()), 2.6 + (it % 4) * 0.2, 12.0, 80.0) }
+    private var calls = 0
+    private fun respond(r: JSONObject?, status: String = "ok", provider: String = "fake", model: String = "fake-1") { AiConsultant.transport = { calls++; status to r?.let { JSONObject().put("status", status).put("consultation", JSONObject()
+        .put("response", it).put("provider", provider).put("model", model).put("costMicroUsd", 1200)) } } }
+    private fun reply(f: Double, x: Double, schema: String = "consult-2") = JSONObject().put("schema", schema).put("interpretation", "Unfamiliar winter night.")
+        .put("missingInformation", JSONArray()).put("proposals", JSONArray().put(JSONObject().put("principle", "NIGHT_DEMAND")
+            .put("values", JSONObject().put("demandMarginFactor", f).put("extraReservePct", x)).put("appliesWhen", "Winter nights")))
+        .put("conditions", JSONArray()).put("benefits", JSONArray()).put("drawbacks", JSONArray()).put("assumptions", JSONArray())
+        .put("principles", JSONArray()).put("measurements", JSONArray()).put("confidence", "low")
+    private fun consider(now: Long) = AiConsultant.consider(db, pc, plan, "standalone", "b".repeat(32), now, { days }, 9600.0, Policy())
+
+    @Before fun setUp() {
+        Store.init(ctx); DeviceLinkRepository.stopLoop(); Store.set("install_member", ""); Store.set("server_url", "")
+        AiRepository.optedIn = true
+        db = Room.inMemoryDatabaseBuilder(ctx, HistoryDatabase::class.java).allowMainThreadQueries().build()
+        ExperienceRepository.database = { db }; ExperienceRecall.set(CaseBasedReasoning.assess(CaseFeatures(null, null, null, null, "winter", null, null, null, null), emptyList()), null)
+    }
+    @After fun tearDown() { AiRepository.optedIn = false; db.close(); ExperienceRepository.database = { History.meterDatabase() }; ExperienceRecall.set(null, null) }
+
+    @Test fun anUnfamiliarSituationConsultsOnceAndTheReplyIsOnlyASuggestionUntilSimulated() {
+        respond(reply(1.2, 3.0))
+        val v = consider(1_000L)
+        assertEquals(1, calls); assertTrue(v, v in setOf("ACCEPTED_AS_HYPOTHESIS", "REJECTED"))
+        val c = db.experience().consultations(5).single()
+        assertEquals("UNFAMILIAR", c.trigger); assertEquals("fake-1", c.model); assertTrue(c.validationReason.startsWith("Simulation"))
+        assertEquals("already-today", consider(2_000L)); assertEquals(1, calls)
+        val k = db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).single()
+        assertEquals("AI", k.origin); assertTrue(k.status in setOf("SIMULATION_TESTED", "REJECTED", "HYPOTHESIS"))
+    }
+
+    @Test fun anIncorrectReplyIsRejectedAndItsEvidenceKept() {
+        respond(reply(1.2, 3.0, schema = "consult-0"))
+        assertEquals("ok", consider(1_000L))
+        val c = db.experience().consultations(5).single()
+        assertEquals("REJECTED", c.validation); assertTrue(JSONObject(c.evidence).has("evidence"))
+        assertTrue(db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).isEmpty())
+    }
+
+    @Test fun whenAiIsUnavailableNothingChangesAndThatIsRecorded() {
+        respond(null, "unreachable")
+        consider(1_000L)
+        assertEquals("UNAVAILABLE", db.experience().consultations(5).single().validation)
+        assertNull(KnowledgeRepository.activeHypothesis(db, "b".repeat(32)))
+        assertEquals(1.0, ExperienceRecall.correction(), 0.0)
+    }
+
+    @Test fun aKnownMistakeIsNotAdoptedAgainAndContradictionFallsBackToThePreviousRevision() {
+        val bat = "b".repeat(32)
+        val good = KnowledgeRepository.addRevision(db, PlanningHypothesis(1.1, 0.0), KnowledgeStatus.SIMULATION_TESTED, "LOCAL", JSONObject(), "standalone", bat, "good", 1L)
+        val bad = KnowledgeRepository.addRevision(db, PlanningHypothesis(1.4, 10.0), KnowledgeStatus.SIMULATION_TESTED, "AI", JSONObject(), "standalone", bat, "bad", 2L)
+        assertEquals(bad.revision, KnowledgeRepository.activeHypothesis(db, bat)!!.first.revision)
+        repeat(3) { KnowledgeRepository.recordOutcome(db, bad.revision, false, 3L) }
+        assertEquals("CONTRADICTED", db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).first { it.revision == bad.revision }.status)
+        assertEquals("the previous validated revision is used again", good.revision, KnowledgeRepository.activeHypothesis(db, bat)!!.first.revision)
+        respond(reply(1.4, 10.0))
+        assertEquals("REJECTED", consider(5_000L))
+        assertTrue(db.experience().consultations(5).first().validationReason.contains("tried before and contradicted"))
+        assertNull("another battery bank never uses it", KnowledgeRepository.activeHypothesis(db, "c".repeat(32)))
+    }
+
+    /** LAI acceptance: changing the AI provider keeps portable knowledge and the provenance of every earlier revision. */
+    @Test fun aChangedProviderKeepsEarlierKnowledgeAndItsProvenance() {
+        respond(reply(1.2, 3.0))
+        consider(1_000L)
+        val first = db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).single()
+        respond(reply(1.3, 2.0), provider = "other", model = "other-2")
+        consider(1_000L + 2 * 86_400_000L)
+        assertEquals(2, calls)
+        assertEquals(setOf("fake-1", "other-2"), db.experience().consultations(5).map { it.model }.toSet())
+        val history = db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS)
+        assertEquals(2, history.size)
+        val kept = history.first { it.revision == first.revision }
+        assertEquals("fake-1", JSONObject(kept.provenance).getString("model"))
+        assertEquals(first.parameters, kept.parameters)
+        assertEquals("other-2", JSONObject(history.first { it.revision != first.revision }.provenance).getString("model"))
+    }
+}

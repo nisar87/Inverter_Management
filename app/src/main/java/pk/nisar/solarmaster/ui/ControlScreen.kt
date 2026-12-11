@@ -114,23 +114,22 @@ fun ControlScreen(v: Int) {
 
     /** Sends one change, waits, reads the settings back and records what the inverter really shows. */
     suspend fun sendOne(s: Setting, value: String): Boolean {
-        val r = withContext(Dispatchers.IO) { SolarApi.setSetting(s.key, value) }
-        delay(4000)
-        val now = withContext(Dispatchers.IO) { try { SolarApi.settings() } catch (e: Exception) { emptyList() } }
-        if (now.isNotEmpty()) settings = now
-        val shown = now.firstOrNull { it.key == s.key }?.value
-        val ok = shown == value
+        val receipt = pk.nisar.solarmaster.core.Commands.execute(pk.nisar.solarmaster.core.Source.MANUAL,
+            s.key,s.value,value,s.generation)
+        settings = receipt.settings
+        val shown = settings.firstOrNull { it.key == s.key }?.value
+        val ok = receipt.confirmed
         ChangeLog.add(Change(System.currentTimeMillis(), s.key, s.label, s.value, value, ok))
         history = ChangeLog.all()
-        msg = if (ok) "${s.label} is now $value (confirmed by the inverter). $r"
+        msg = if (ok) "${s.label} is now $value (confirmed by the inverter)."
         else "${s.label}: sent $value, but the inverter shows ${shown ?: "nothing"}. Check again in a minute."
         msgOk = ok
         return ok
     }
 
     val advice = remember(settings, faults, v) {
-        val m = pk.nisar.solarmaster.core.MeterEngine.activeMeter()
-        val over = try { pk.nisar.solarmaster.core.MeterEngine.forecast(m).let { it.crossDate != null } } catch (e: Exception) { null }
+        val meters = pk.nisar.solarmaster.data.db.MeterRepository.state.value
+        val over = meters.active?.let { meters.current(it)?.let { left -> left == 0L } }
         Advisor.advise(AdviceInput(settings, SystemProfile.current(), DayStats.all(), FaultLog.all(), java.time.LocalDate.now().toString(), over))
     }
 
@@ -315,7 +314,7 @@ fun ControlScreen(v: Int) {
                     pending = null; busy = true; msg = null
                     scope.launch {
                         try { sendOne(s, value) }
-                        catch (e: Exception) { msg = "${s.label} not changed: ${e.message}"; msgOk = false }
+                        catch (e: Exception) { msg = "${s.label}: change unconfirmed. ${e.message}"; msgOk = false }
                         busy = false
                     }
                 }) { Text("Send") }

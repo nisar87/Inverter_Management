@@ -1,0 +1,39 @@
+# M04 / audit item 1: publishes authorized ROUTINE maintenance fixes after their complete CI passed, and reconsiders every hour the
+# ones the one-release-a-day limit delayed. Off until the owner approves the maintenance policy by setting the repository variable
+# MAINTENANCE_AUTOPUBLISH to true. Everything outside the gate's allowlist waits for the owner. The decision code is main's.
+name: Maintenance release
+on:
+  workflow_run:
+    workflows: ["Build APK"]
+    types: [completed]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  checks: read
+concurrency: maintenance-release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Owner policy
+        id: policy
+        run: |
+          if [ "${{ vars.MAINTENANCE_AUTOPUBLISH }}" = "true" ]; then echo "go=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Unattended publication is off. Maintenance pull requests wait for the owner."; echo "go=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.policy.outputs.go == 'true'
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge the oldest eligible fix and start the release build
+        if: steps.policy.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAINTENANCE_AUTOPUBLISH: ${{ vars.MAINTENANCE_AUTOPUBLISH }}
+        run: |
+          git config user.name "maintenance-release"; git config user.email "maintenance@users.noreply.github.com"
+          cd tools/maintenance && python3 -m maint.release
