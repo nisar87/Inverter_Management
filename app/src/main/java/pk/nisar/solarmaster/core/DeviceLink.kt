@@ -272,6 +272,11 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         }
     }
 
+    fun intensiveReviews(campaignId:String):LinkResult<List<IntensiveDayReview>> =
+        call("GET","/api/device/ai/intensive/reviews",null){IntensiveDayReview.parse(it,campaignId)}
+    fun intensiveSummary(campaignId:String):LinkResult<IntensiveCompletion> =
+        call("GET","/api/device/ai/intensive/summary",null){IntensiveCompletion.parse(it,campaignId)}
+
     fun aiReports(): LinkResult<List<AiReport>> = call("GET", "/api/device/ai/reports", null) { j ->
         val a = j.getJSONArray("reports"); (0 until a.length()).mapNotNull { parseReport(a.getJSONObject(it).getJSONObject("report")) }
     }

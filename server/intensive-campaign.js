@@ -7,6 +7,7 @@ const { randomUUID, createHash } = require('crypto');
 const fs = require('fs');
 const { writeAtomic } = require('./vault');
 const { validReview } = require('./intensive-review');
+const { validCompletion } = require('./intensive-summary');
 const DAY = 86400000, SLOT = 30 * 60000, FRESH = 120000, DURATION = 25 * DAY;
 const PHASES = ['household_discovery', 'battery_and_charging', 'energy_and_finance', 'advanced_decisions', 'knowledge_consolidation'];
 const KINDS = new Set(['routine', 'event', 'daily']);
@@ -112,6 +113,8 @@ class IntensiveCampaign extends AiBudget {
         return a && this.startedAt!==undefined && validReview(e.review) && e.review.from===this.startedAt+(e.review.day-1)*DAY &&
           e.review.to<=Math.min(this.deadline(),this.stopReasonAt??e.at) && e.review.asOf===e.at &&
           !this.dailyReviews.has(e.review.day) ? null : 'invalid daily review';
+      case 'final_summary':
+        return !this.finalSummary && validCompletion(e.summary,this,e.at) ? null : 'invalid completion summary';
       case 'stop':
         return a && !this.stopReason && REASONS.has(e.reason) ? null : 'invalid campaign stop';
       case 'finish':
@@ -152,6 +155,7 @@ class IntensiveCampaign extends AiBudget {
     } else if (e.t === 'observe') {
       this.slots.add(e.slot); this.lastQualifiedAt = Math.max(this.lastQualifiedAt ?? 0, e.observedAt);
     } else if(e.t==='review') this.dailyReviews.set(e.review.day,e.review);
+    else if(e.t==='final_summary')this.finalSummary=e.summary;
     else if (e.t === 'stop') { this.stopReason = e.reason; this.stopReasonAt = e.at; }
     else if (e.t === 'finish') this.completedAt = e.at;
     else if (e.t === 'interrupted') {
@@ -219,6 +223,11 @@ class IntensiveCampaign extends AiBudget {
   recordReview(review) {
     if(this.dailyReviews?.has(review.day))return this.dailyReviews.get(review.day);
     this._append({t:'review',at:review.asOf,review});return review;
+  }
+
+  recordFinalSummary(summary){
+    if(this.finalSummary)return this.finalSummary;
+    this._append({t:'final_summary',at:summary.asOf,summary});return summary;
   }
 
   stop(reason) {

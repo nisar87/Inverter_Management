@@ -267,3 +267,32 @@ test('read-only receipt pages recover after interruption, completion and restart
   assert.equal((await fetch(url+'&after=0&after=1',{headers:{'X-Device-Token':f.a.token}})).status,400);
   assert.deepEqual(f.calls,[2,0]);
 });
+
+
+test('completion report includes partial-day coverage, reconciled spending and immutable evidence across restart',async t=>{
+  const f=setup(t);f.rt.authorize({...f.auth,returnOpenAi:true});f.record();f.rt.observe(f.context);
+  assert.equal(f.rt.summary().status,'not_complete');
+  const reply=await f.rt.consult(req,f.context);assert.equal(reply.status,'ok');
+  f.advance(120000);f.record();f.rt.observe(f.context);
+  f.advance(60000);f.rt.stop();
+  const final=f.rt.summary();assert.equal(final.status,'ok');
+  const r=final.report;
+  assert.equal(r.elapsedMs,180000);assert.equal(r.daysCompleted,0);
+  assert.equal(r.coverage.expectedMinutes,3);assert.equal(r.coverage.pairedMinutes,2);
+  assert.equal(r.coverage.loadSampleKwh,0.023);
+  assert.equal(r.coverage.pvSampleKwh,0);assert.equal(r.coverage.chargeSampleAh,null);
+  assert.equal(r.financial.reconciledMicroUsd,2000);assert.equal(r.financial.recordedResponses,1);
+  assert.equal(r.financial.estimatedMicroUsd,0);assert.equal(r.financial.outstandingMicroUsd,0);
+  assert.equal(r.financial.reportedTokens.inputTokens,500);
+  assert.equal(f.rt.status().normalAllowed,true);
+  f.advance(DAY);f.restart();assert.deepEqual(f.rt.summary(),final);
+  assert.deepEqual(f.calls,[1,0]);
+});
+
+test('campaign stopped before first observation has a truthful empty report',t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.rt.stop();
+  const r=f.rt.summary().report;
+  assert.equal(r.from,null);assert.equal(r.to,null);assert.equal(r.coverage.expectedMinutes,0);
+  assert.equal(r.coverage.loadSampleKwh,null);assert.equal(r.financial.attempts,0);
+  assert.deepEqual(f.calls,[0,0]);
+});

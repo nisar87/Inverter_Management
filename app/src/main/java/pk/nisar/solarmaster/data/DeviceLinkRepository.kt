@@ -902,6 +902,16 @@ object DeviceLinkRepository {
         }
     }
 
+    /** Free, read-only report detail, fenced to the same live credential for the entire load. */
+    fun loadIntensiveReports(campaignId:String,complete:Boolean):IntensiveReports?{
+        val session=liveSession() ?:return null
+        val days=session.link.intensiveReviews(campaignId).let{it.value.takeIf{_->it.ok}}
+        val final=if(complete)session.link.intensiveSummary(campaignId).let{it.value.takeIf{_->it.ok}} else null
+        if(!session.current()||currentAiStatus()?.intensive?.campaignId!=campaignId)return null
+        if(days==null&&final==null)return null
+        return IntensiveReports(campaignId,days,final)
+    }
+
     fun refreshAi() {
         val id = identity() ?: return
         if (pk.nisar.solarmaster.ui.Demo.on) return

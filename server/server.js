@@ -122,6 +122,9 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           const r=intensive?.receiptPage({campaignId:q.get('campaignId'),after:num('after',0),limit:num('limit',4)});
           return send(res,r?.status==='ok'?200:r?.status==='invalid_request'?400:r?409:404,r??{status:'not_configured'});
         }
+        if(req.method==='GET'&&req.url==='/api/device/ai/intensive/summary'){
+          const r=intensive?.summary();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
+        }
         if (req.method === 'GET' && req.url === '/api/device/ai/intensive/reviews') {
           const r=intensive?.reviews();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
         }

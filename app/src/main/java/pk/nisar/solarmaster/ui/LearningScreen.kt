@@ -24,13 +24,23 @@ import pk.nisar.solarmaster.data.DeviceLinkRepository
 fun LearningScreen() {
     var o by remember { mutableStateOf<IntelligenceOverview.Overview?>(null) }
     val link by DeviceLinkRepository.state.collectAsState()
+    val campaignId=link.ai?.intensive?.campaignId
+    val complete=link.ai?.intensive?.state=="complete"
+    var reports by remember(campaignId){mutableStateOf<pk.nisar.solarmaster.core.IntensiveReports?>(null)}
+    LaunchedEffect(campaignId,complete){
+        val id=campaignId ?:return@LaunchedEffect
+        while(true){reports=withContext(Dispatchers.IO){runCatching{DeviceLinkRepository.loadIntensiveReports(id,complete)}.getOrNull()};delay(60_000)}
+    }
     LaunchedEffect(Unit) { while (true) { o = withContext(Dispatchers.IO) { runCatching { IntelligenceOverview.load() }.getOrNull() }; delay(60_000) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
         val campaign=link.ai?.intensive
         if(campaign!=null) {
             val fresh=DeviceLinkRepository.currentAiStatus()?.intensive
             if(fresh==null) Fold("Intensive learning", "Campaign status is not current.") {}
-            else CampaignCard(fresh)
+            else {
+                CampaignCard(fresh)
+                reports?.takeIf{it.campaignId==fresh.campaignId}?.let{CampaignReportCards(it)}
+            }
         }
         val v = o ?: run { Text("Loading what the app has learned…", color = C.dim, fontSize = 13.sp); return@Column }
         Fold("Household pattern", v.nightBand?.let { (l, t, h) -> "Nights use ${"%.1f".format(l)}–${"%.1f".format(h)} kWh (typically ${"%.1f".format(t)}), from ${v.nights} complete nights." }
@@ -115,5 +125,51 @@ fun LearningScreen() {
             Line("Remaining safe allowance: "+money(c.remainingMicroUsd)+" of "+money(c.allowanceMicroUsd)+". This is not the provider's credit balance.")
         }
         c.completionReason?.let{Line("Completion reason: "+it.replace('_',' '))}
+    }
+}
+
+
+@Composable private fun CampaignReportCards(r:pk.nisar.solarmaster.core.IntensiveReports){
+    fun num(v:Double)=String.format(java.util.Locale.US,"%.2f",v)
+    fun money(v:Long)="US$ "+String.format(java.util.Locale.US,"%.4f",v/1_000_000.0)
+    r.completion?.let{c->
+        Fold("Campaign completion",c.daysCompleted.toString()+" complete days · "+c.recordedResponses+" recorded AI responses") {
+            Line("Completed: "+c.reason.replace('_',' ')+". Snapshot at "+java.time.Instant.ofEpochMilli(c.asOf).atZone(pk.nisar.solarmaster.core.MeterAccounting.zone).toLocalDate()+".")
+            Line("Observation coverage: "+c.coverage.paired+" of "+c.coverage.expected+" eligible minutes with load, solar and battery measurements.")
+            c.coverage.loadKwh?.let{Line("Sampled inverter load: "+num(it)+" kWh across "+c.coverage.loadMinutes+" minutes.")}
+            c.coverage.pvKwh?.let{Line("Sampled solar production: "+num(it)+" kWh across "+c.coverage.pvMinutes+" minutes.")}
+            Line("Sample energy is not a whole-house or billing total. Missing periods are not estimated.")
+            Line("Reconciled cost: "+money(c.reconciledMicroUsd)+"; estimated cost: "+money(c.estimatedMicroUsd)+"; outstanding reservations: "+money(c.outstandingMicroUsd)+".")
+            Line("Remaining safe allowance: "+money(c.remainingMicroUsd)+". Provider balance is not verified by this report.")
+            Line(c.attempts.toString()+" attempts; "+c.eventResponses+" measured-event responses; "+c.heldResponses+" responses held; "+c.dailyAnalyses+" AI day reviews.")
+            Line("Reported tokens: "+c.inputTokens+" input, "+c.outputTokens+" output (missing counters excluded).")
+            if(c.knowledge==null)Line("Synchronized knowledge counts were unavailable when this report was recorded.")
+            else{
+                val k=c.knowledge
+                Line("At completion: "+(k["SIMULATION_TESTED"]?:0)+" simulation-tested revisions; "+(k["OBSERVED"]?:0)+" observed; "+(k["ESTABLISHED"]?:0)+" established.")
+                Line("Unvalidated ideas: "+((k["AI_SUGGESTION"]?:0)+(k["HYPOTHESIS"]?:0))+"; contradicted/rejected: "+((k["CONTRADICTED"]?:0)+(k["REJECTED"]?:0))+".")
+                Line((c.adjudicated?:0).toString()+" original receipts adjudicated in synchronized knowledge at snapshot time. Later measured outcomes continue in the permanent knowledge history.")
+            }
+            if(c.suggestedMeasurements.isNotEmpty()){
+                Line("Suggested measurements to investigate (not validated conclusions):")
+                c.suggestedMeasurements.forEach{Line("• "+it)}
+            }
+        }
+    }
+    r.reviews?.takeIf{it.isNotEmpty()}?.let{days->
+        Fold("Daily learning reviews",days.size.toString()+" completed day snapshots · "+days.count{it.interpretation!=null}+" with AI analysis") {
+            days.asReversed().forEach{d->
+                Text("Day "+d.day,color=C.text,fontSize=13.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(top=12.dp))
+                Line(d.coverage.paired.toString()+" / "+d.coverage.expected+" paired measurement minutes")
+                d.coverage.loadKwh?.let{Line("Sampled load "+num(it)+" kWh")}
+                d.coverage.pvKwh?.let{Line("Sampled solar "+num(it)+" kWh")}
+                if(d.demandCompared>0)Line(d.demandAboveBand.toString()+" of "+d.demandCompared+" compared plans had demand outside the recorded band.")
+                if(d.interpretation==null)Line("Local review only; no accepted AI interpretation.")
+                else{
+                    Line("AI interpretation (hypothesis, "+d.confidence+" confidence): "+d.interpretation)
+                    d.questions.forEach{Line("Missing: "+it)}
+                }
+            }
+        }
     }
 }

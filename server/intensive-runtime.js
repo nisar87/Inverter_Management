@@ -8,6 +8,7 @@ const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
+const { buildCompletion }=require('./intensive-summary');
 const { IntensiveAdvisor } = require('./intensive-advisor');
 const { createClaudeProvider } = require('./ai-claude');
 const { createClaudePricing } = require('./ai-claude-pricing');
@@ -93,12 +94,21 @@ class IntensiveRuntime {
       (!this.campaign.authorization || this.campaign.authorization.binding===this.binding);
   }
   status() {
-    const configured=this.configurationValid();
-    const s=this.campaign.status();
-    if(configured)this.captureReviews(s);
-    s.dailyReviews=this.campaign.dailyReviews?.size??0;
+    let configured=this.configurationValid();
+    let s=this.campaign.status();
+    if(configured){
+      try{
+        this.captureReviews(s);
+        if(s.state==='complete'&&!this.campaign.finalSummary){
+          const summary=buildCompletion({campaign:this.campaign,history:this.history,shared:this.shared,now:this.now()});
+          if(summary)this.campaign.recordFinalSummary(summary);
+        }
+      }catch(_){/* An incomplete report cannot enable a different paid provider. */}
+      configured=this.configurationValid();s=this.campaign.status();
+    }
+    s.finalReportReady=!!this.campaign.finalSummary;
     const healthy=configured && s.state!=='reconciliation_required';
-    const normalAllowed=healthy && s.state==='complete' && !stoppedUnsafely.has(s.completionReason) &&
+    const normalAllowed=healthy && s.state==='complete' && s.finalReportReady && !stoppedUnsafely.has(s.completionReason) &&
       this.campaign.authorization?.returnOpenAi===true && this.openAiConfigured===true;
     const state=!configured ? 'reconciliation_required' : s.state;
     return {...s,state,configured,normalAllowed,
@@ -120,6 +130,12 @@ class IntensiveRuntime {
       return {review,analysis:analysis&&!analysis.validationHold?{interpretation:analysis.response.interpretation,missingInformation:analysis.response.missingInformation,measurements:analysis.response.measurements,confidence:analysis.response.confidence,model:analysis.model}:null};
     });
     return {status:'ok',campaignId:s.campaignId,reviews};
+  }
+  summary(){
+    const s=this.status();
+    if(s.state==='reconciliation_required')return {status:s.state};
+    if(!this.campaign.finalSummary)return {status:'not_complete'};
+    return {status:'ok',report:this.campaign.finalSummary};
   }
   eventOpportunity(context,s=this.status()){
     if(s.state!=='active'||!this.configurationValid()||!context)return null;
@@ -218,7 +234,7 @@ class IntensiveRuntime {
   close(){this.campaign.close();}
 }
 function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
-  normalAllowed:()=>false,eventOpportunity:()=>null,receiptPage:()=>({status:'reconciliation_required'}),reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
+  normalAllowed:()=>false,eventOpportunity:()=>null,summary:()=>({status:'reconciliation_required'}),receiptPage:()=>({status:'reconciliation_required'}),reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
   observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
 
 /** Startup never authorizes or dispatches. An existing ledger, restored Claude configuration,
