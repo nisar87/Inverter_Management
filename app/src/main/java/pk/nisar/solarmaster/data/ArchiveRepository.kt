@@ -88,18 +88,53 @@ object ArchiveRepository {
      * Sets the archive up: a new archive key, its keyring wrapped under a fresh recovery key, and an opaque archive id. Returns the
      * recovery key, to be shown to the owner ONCE; it is not stored anywhere by the app (only the wrapped keyring is).
      */
-    fun setUp(svc: DriveService, now: Long): String {
+    fun setUp(svc: DriveService, now: Long): String = Diag.correlate("backup-setup") {
+        val t0 = System.currentTimeMillis()
+        fun step(code: String) = Diag.info(DiagCat.BACKUP, "archive.setup.$code", ctx = mapOf("ms" to System.currentTimeMillis() - t0))
+        step("start")
         val key = ArchiveKeys.newArchiveKey(); val recovery = ArchiveKeys.newRecoveryKey()
         val ring = ArchiveKeys.wrap(key, recovery).json().toString()
         val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        step("keys-made")
         val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
+        step("folder-ready")
         ResumableUpload.upload(svc, folder, "keyring.json", ring.toByteArray(), null, { })
+        step("keyring-uploaded")
         Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
         STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
         Store.quiet(k("id"), id); Store.quiet(k("keyring"), ring); Store.quiet("archive_owner_scope", scope())
         Store.quiet(k("installation"), scope()); Store.quiet(ADOPT_REFUSED, "")
+        // Until the owner confirms the recovery key was written down, the card keeps warning and offers a new key.
+        Store.set("archive_key_unconfirmed", true)
         refreshStatus()
-        return ArchiveKeys.format(recovery)
+        step("done")
+        ArchiveKeys.format(recovery)
+    }
+
+    /**
+     * Makes a new recovery key for the archive that already exists: the same archive key is wrapped again, the new keyring is stored
+     * on Drive first, and only then are the old keyring files removed. If anything fails nothing changes and the old key still works.
+     * Returns the new key (shown once) or null.
+     */
+    fun newRecoveryKey(svc: DriveService): String? = Diag.correlate("recovery-key") {
+        val key = archiveKey(); val id = Store.s(k("id"), "")
+        if (key == null || id.isEmpty()) { Diag.warn(DiagCat.BACKUP, "archive.rekey.no-archive"); return@correlate null }
+        try {
+            val recovery = ArchiveKeys.newRecoveryKey()
+            val ring = ArchiveKeys.wrap(key, recovery).json().toString()
+            val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
+            val old = svc.list(folder).filter { it.name == "keyring.json" }
+            val fresh = ResumableUpload.upload(svc, folder, "keyring.json", ring.toByteArray(), null, { })
+            val failed = old.filter { it.id != fresh.id }.count { !svc.delete(it.id) }
+            if (failed > 0) {
+                svc.delete(fresh.id)
+                Diag.warn(DiagCat.BACKUP, "archive.rekey.rolled-back", ctx = mapOf("oldKeyringsLeft" to failed))
+                return@correlate null
+            }
+            Store.quiet(k("keyring"), ring); Store.set("archive_key_unconfirmed", true)
+            Diag.info(DiagCat.BACKUP, "archive.rekey.done", ctx = mapOf("removedOld" to old.size))
+            ArchiveKeys.format(recovery)
+        } catch (e: Exception) { Diag.caught(DiagCat.BACKUP, "archive.rekey", e); null }
     }
 
     /** Once a day; safe to call every tick (runs on the experience worker). */

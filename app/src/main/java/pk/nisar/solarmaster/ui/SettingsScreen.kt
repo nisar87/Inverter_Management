@@ -5,6 +5,7 @@ package pk.nisar.solarmaster.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,6 +61,25 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         onDismiss = { pickGoal = false }) { o -> Store.set("sp_goal", if (o.startsWith("Fewest")) "units" else "health"); pickGoal = false }
 
     Screen("Settings", "Local settings and optional connected services", action = { Pill("Close", C.dim, onClick = onBack) }) {
+        pk.nisar.solarmaster.core.SystemProfile.syncSignature()
+        val sp = pk.nisar.solarmaster.core.SystemProfile.current()
+        fun n0(x: Double) = if (x % 1.0 == 0.0) x.toInt().toString() else x.toString()
+        fun maker(x: Double) = if (x > 0) n0(x) else "Not entered"
+        var group by rememberSaveable { mutableStateOf<String?>(null) }
+        if (group == null) {
+            val updateText = if (upd is UpdateState.Available || upd is UpdateState.Ready) "Update available" else "Version " + BuildConfigLite.version(ctx)
+            GCard(Modifier.fillMaxWidth()) {
+                RowItem("App and updates", "Open", updateText) { group = "updates" }
+                RowItem("Inverter", "Open", "Rating, limits, controls") { group = "inverter" }
+                RowItem("Battery", "Open", "Type, size, the maker's limits") { group = "battery" }
+                RowItem("Meters, rates and site", "Open", "Meter names, tariff, panels, location") { group = "meters" }
+                RowItem("Whole-house breaker", "Open", if (Store.b("tuya_on", false)) "Reading is on (read only)" else "Reading is off (read only)") { group = "breaker" }
+                RowItem("Monitoring", "Open", "Check every ${Store.pollSec} s, live notification") { group = "monitoring" }
+                RowItem("Data, backup and help", "Open", "History, export, backup, automation, diagnostics") { group = "data" }
+                RowItem("Security", "Open", "Passcode and provider key") { group = "security" }
+            }
+        } else Row(Modifier.padding(bottom = 8.dp)) { Pill("All settings", C.dim, onClick = { group = null }) }
+        if (group == "updates") {
         Section("App updates")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Installed version", BuildConfigLite.version(ctx))
@@ -93,15 +113,15 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             }
         }
 
-        pk.nisar.solarmaster.core.SystemProfile.syncSignature()
-        val sp = pk.nisar.solarmaster.core.SystemProfile.current()
-        fun n0(x: Double) = if (x % 1.0 == 0.0) x.toInt().toString() else x.toString()
-        fun maker(x: Double) = if (x > 0) n0(x) else "Not entered"
+        }
+        if (group == "inverter") {
         Section("Inverter")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Inverter controls", "Open", "Output and charging settings, profiles, advice and the tuning report") { ctl = true }
         }
 
+        }
+        if (group == "battery") {
         Section("Battery")
         GCard(Modifier.fillMaxWidth()) {
             if (Store.b("sp_confirm_needed", false)) {
@@ -126,6 +146,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             }
         }
 
+        }
+        if (group == "inverter") {
         Section("Inverter")
         GCard(Modifier.fillMaxWidth()) {
             Text("Pre-filled for the Inverex Yukon 3.2 kW. Change only if the inverter changes.", color = C.dim, fontSize = 12.sp)
@@ -147,6 +169,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Grid too high / back", "${n0(sp.grid.highOff)} V / ${n0(sp.grid.highBack)} V") { num("Grid is lost above (V)", "sp_g_high_off", sp.grid.highOff.toFloat(), min = 100f) }
         }
 
+        }
+        if (group == "meters") {
         Section("Meters")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Operational allowance", "170 kWh each", "200 kWh desired billing ceiling")
@@ -157,6 +181,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Meter in use now", meters.active?.let { Store.meterName(it) } ?: "Not confirmed", "Confirm from Energy")
         }
 
+        }
+        if (group == "breaker") {
         Section("Whole-house breaker (read only)")
         GCard(Modifier.fillMaxWidth()) {
             val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
@@ -185,6 +211,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             br.error?.let { Text(it, color = C.warn, fontSize = T.cap) }
         }
 
+        }
+        if (group == "monitoring") {
         Section("Monitoring")
         GCard(Modifier.fillMaxWidth()) {
             SwitchItem("Live monitoring", "Permanent notification with grid state. Off = checks about every 15 minutes.", Store.liveEnabled) {
@@ -197,6 +225,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Requests in the last minute", "${SolarApi.requestsLastMinute}")
         }
 
+        }
+        if (group == "meters") {
         Section("System")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Electricity rate", "Rs ${Store.rate.toInt()} / unit") { num("Electricity rate (Rs per unit)", "rate", Store.rate) }
@@ -205,6 +235,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Weather installation site", if (pk.nisar.solarmaster.data.WeatherRepository.site() != null) "Confirmed" else "Not confirmed", "Set or change the fixed site in Energy → Forecast.")
         }
 
+        }
+        if (group == "data") {
         Section("Data")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("History, export and backup", "Open", "Every day the app has seen, CSV export, backup and restore") { data = true }
@@ -221,6 +253,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Diagnostics", "Open", "Last calls to the provider, service state, sync times") { diag = true }
         }
 
+        }
+        if (group == "security") {
         Section("Security")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Passcode for inverter changes", if (Store.pin.isEmpty()) "Not set" else "Change", if (Store.pin.isEmpty()) null else "Asks for the current passcode first") {
@@ -238,6 +272,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             }
         }
         
+        }
     }
 
     edit?.let { e ->

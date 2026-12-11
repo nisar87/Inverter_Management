@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -140,24 +141,37 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         // LAI-13: the attention centre also says when backups need the owner (for example, Drive access was withdrawn).
         val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
         archive.problem?.let { StatusBanner(Kind.Warning, "Backup needs attention", it, modifier = Modifier.padding(bottom = 8.dp)) }
+        // Front screen: only what matters now. Everything else is one tap away under "More".
         HomeEnergyCard(power,onBattery)
-        DecisionCard()
         // Keep the existing shared intent / simulation component untouched. No new actuator path.
         GridControl()
         val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
         HomeMeterPanel((0..1).map{Store.meterName(it)},meters.active,
             (0..1).map{meters.current(it,now)},onMeters)
-        HomeOutlookCard(now,onForecast,onBattery)
-        MaintenanceSummary(onMaintenance)
-        val today=remember(v,date){Store.days[date.toString()]}
-        if(today!=null){
-            Section("Today · inverter totals")
-            GCard(Modifier.fillMaxWidth()){
-                fun kwh(x:Double)=x.takeIf{it.isFinite() && it>=0}?.let{"${it.f1()} kWh"} ?: "Unavailable"
-                RowItem("Solar generated",kwh(today.pv))
-                RowItem("Inverter grid energy",kwh(today.gridUnits))
-                RowItem("Inverter output",kwh(today.outLoad))
-                Text("Provider totals, not whole-house grid import or verified bill savings.",color=C.dim,fontSize=T.cap)
+        var more by rememberSaveable{mutableStateOf(false)}
+        GCard(Modifier.fillMaxWidth().padding(bottom=12.dp),onClick={more=!more}){
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(if(more)"Hide details" else "More details",color=C.text,fontSize=T.body,fontWeight=FontWeight.SemiBold)
+                    if(!more)Text("Decision, forecast, maintenance, today's totals",color=C.dim,fontSize=T.cap)
+                }
+                Text(if(more)"▲" else "▼",color=C.dim,fontSize=T.body)
+            }
+        }
+        if(more){
+            DecisionCard()
+            HomeOutlookCard(now,onForecast,onBattery)
+            MaintenanceSummary(onMaintenance)
+            val today=remember(v,date){Store.days[date.toString()]}
+            if(today!=null){
+                Section("Today · inverter totals")
+                GCard(Modifier.fillMaxWidth()){
+                    fun kwh(x:Double)=x.takeIf{it.isFinite() && it>=0}?.let{"${it.f1()} kWh"} ?: "Unavailable"
+                    RowItem("Solar generated",kwh(today.pv))
+                    RowItem("Inverter grid energy",kwh(today.gridUnits))
+                    RowItem("Inverter output",kwh(today.outLoad))
+                    Text("Provider totals, not whole-house grid import or verified bill savings.",color=C.dim,fontSize=T.cap)
+                }
             }
         }
     }

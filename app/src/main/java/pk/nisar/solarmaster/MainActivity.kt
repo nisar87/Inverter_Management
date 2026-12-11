@@ -50,6 +50,11 @@ fun Root(startTab: Int = 0) {
     var activityStart by remember { mutableIntStateOf(0) }
     var energyStart by remember { mutableIntStateOf(0) }
     var settingsOpen by remember { mutableStateOf(false) }
+    // Detailed trail for support: which screen the owner was on (no readings, no values).
+    LaunchedEffect(tab, settingsOpen) {
+        pk.nisar.solarmaster.core.Diag.info(pk.nisar.solarmaster.core.DiagCat.APP, "nav.screen",
+            ctx = mapOf("screen" to (if (settingsOpen) "settings" else when (tab) { 0 -> "home"; 1 -> "energy"; else -> "activity" })))
+    }
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
     val paired = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.configured }
     val shown = hasKey || Demo.on || paired
