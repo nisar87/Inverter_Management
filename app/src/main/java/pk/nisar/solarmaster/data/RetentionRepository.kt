@@ -50,7 +50,7 @@ object RetentionRepository {
             History.fingerprint(it), DataRetention.Minute(it.pvW, it.loadW, it.chargeA, it.dischargeA, it.battV, it.reportedSoc)) }, trusted)
         val s = DataRetention.summarise(q.trusted)
         val dayStart = d.atStartOfDay(MeterAccounting.zone).toInstant().toEpochMilli(); val dayEnd = dayStart + 86_400_000L
-        val banks = db.experience().profiles("battery").filter { it.startedAt < dayEnd && (it.retiredAt == null || it.retiredAt > dayStart) }.map { it.epochId }
+        val banks = db.experience().profilesForInstallation("battery",DeviceLinkRepository.installationScope()).filter { it.startedAt < dayEnd && (it.retiredAt == null || it.retiredAt > dayStart) }.map { it.epochId }
         // A bank change during the day mixes two batteries: the battery figures of that day are not attributed to either.
         val oneBank = banks.size <= 1
         val unverified = if (q.unverified.isEmpty()) null else DataRetention.summarise(q.unverified).filterValues { it != null }

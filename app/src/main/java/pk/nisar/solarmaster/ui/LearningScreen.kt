@@ -22,17 +22,18 @@ import pk.nisar.solarmaster.data.DeviceLinkRepository
  */
 @Composable
 fun LearningScreen() {
-    var o by remember { mutableStateOf<IntelligenceOverview.Overview?>(null) }
     val link by DeviceLinkRepository.state.collectAsState()
+    val installation=DeviceLinkRepository.installationScope()
+    var o by remember(installation) { mutableStateOf<IntelligenceOverview.Overview?>(null) }
     val financialBackup by pk.nisar.solarmaster.data.FinancialBackupRepository.status.collectAsState()
     val campaignId=link.ai?.intensive?.campaignId
     val complete=link.ai?.intensive?.state=="complete"
-    var reports by remember(campaignId){mutableStateOf<pk.nisar.solarmaster.core.IntensiveReports?>(null)}
-    LaunchedEffect(campaignId,complete){
+    var reports by remember(installation,campaignId){mutableStateOf<pk.nisar.solarmaster.core.IntensiveReports?>(null)}
+    LaunchedEffect(installation,campaignId,complete){
         val id=campaignId ?:return@LaunchedEffect
         while(true){reports=withContext(Dispatchers.IO){runCatching{DeviceLinkRepository.loadIntensiveReports(id,complete)}.getOrNull()};delay(60_000)}
     }
-    LaunchedEffect(Unit) { while (true) { o = withContext(Dispatchers.IO) { runCatching { IntelligenceOverview.load() }.getOrNull() }; delay(60_000) } }
+    LaunchedEffect(installation) { while (true) { o = withContext(Dispatchers.IO) { runCatching { IntelligenceOverview.load(installation) }.getOrNull() }; delay(60_000) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
         val campaign=link.ai?.intensive
         if(campaign!=null) {
@@ -50,7 +51,10 @@ fun LearningScreen() {
                 reports?.takeIf{it.campaignId==fresh.campaignId}?.let{CampaignReportCards(it)}
             }
         }
-        val v = o ?: run { Text("Loading what the app has learned…", color = C.dim, fontSize = 13.sp); return@Column }
+        val v = o?.takeIf{it.installation==installation} ?: run { Text("Loading what the app has learned…", color = C.dim, fontSize = 13.sp); return@Column }
+        if(v.profileConflicts.isNotEmpty()) Fold("Equipment history needs review","Older equipment records conflict with this installation.") {
+            Line("Affected profiles: "+v.profileConflicts.joinToString(", ")+". Existing records have been preserved; no automatic reassignment or transfer was performed.")
+        }
         Fold("Household pattern", v.nightBand?.let { (l, t, h) -> "Nights use ${"%.1f".format(l)}–${"%.1f".format(h)} kWh (typically ${"%.1f".format(t)}), from ${v.nights} complete nights." }
             ?: "Not enough complete nights yet.") {
             Line("Situation tonight: " + when (v.familiarity) { "FAMILIAR" -> "familiar"; "PARTIAL" -> "partly familiar"; "UNFAMILIAR" -> "new"; else -> "not assessed yet" } +

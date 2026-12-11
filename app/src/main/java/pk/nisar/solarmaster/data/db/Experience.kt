@@ -138,11 +138,18 @@ interface ExperienceDao {
     @Update fun updateConsultation(c: AiConsultation): Int
     @Query("SELECT * FROM ai_consultation WHERE requestKey = :key LIMIT 1") fun consultation(key: String): AiConsultation?
     @Query("SELECT * FROM ai_consultation ORDER BY createdAt DESC LIMIT :limit") fun consultations(limit: Int): List<AiConsultation>
+    @Query("SELECT * FROM ai_consultation WHERE installation = :installation ORDER BY createdAt DESC LIMIT :limit")
+    fun consultationsForInstallation(installation:String,limit:Int):List<AiConsultation>
 
     @Insert(onConflict = OnConflictStrategy.ABORT) fun insertProfile(p: EquipmentProfile)
     @Update fun updateProfile(p: EquipmentProfile): Int
     @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND retiredAt IS NULL LIMIT 1") fun activeProfile(kind: String): EquipmentProfile?
     @Query("SELECT * FROM equipment_profile WHERE kind = :kind ORDER BY startedAt") fun profiles(kind: String): List<EquipmentProfile>
+    @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND installation = :installation AND retiredAt IS NULL ORDER BY startedAt DESC, epochId")
+    fun activeProfilesForInstallation(kind:String,installation:String):List<EquipmentProfile>
+    @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND installation = :installation ORDER BY startedAt")
+    fun profilesForInstallation(kind:String,installation:String):List<EquipmentProfile>
+    @Query("SELECT * FROM equipment_profile WHERE epochId = :epoch LIMIT 1") fun profileByEpoch(epoch:String):EquipmentProfile?
 }
 
 /**

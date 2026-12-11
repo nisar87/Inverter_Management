@@ -77,7 +77,7 @@ object AiConsultant {
         if (!AiRepository.optedIn) return "off"
         val a = ExperienceRecall.assessment
         val recent = ExperienceRecall.pastCases(installation, 14)
-        val newBattery = db.experience().activeProfile("battery")?.let { now - it.startedAt < 7 * 86_400_000L && it.predecessor != null } ?: false
+        val newBattery = EquipmentProfiles.active(db,"battery",installation,batteryEpoch)?.let { now - it.startedAt in 0 until 7 * 86_400_000L && it.predecessor != null } ?: false
         val month0 = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
         val sig = signals(recent, runCatching { BatteryLifetimeRepository.trend(db, installation) }.getOrNull(), ExperienceModel.season(month0))
         val campaign=DeviceLinkRepository.currentAiStatus()?.intensive
