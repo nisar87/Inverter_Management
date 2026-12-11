@@ -18,6 +18,8 @@ data class SystemProfile(
     val battType: String = "Tubular flooded", val capAh: Double = 230.0, val battV: Double = 12.0, val series: Int = 2,
     val installed: String = "2026-08", val reservePct: Double = 45.0,
     val makerBulk: Double = 0.0, val makerFloat: Double = 0.0, val makerEqual: Double = 0.0, val makerMaxChgA: Double = 0.0,
+    /** The owner's own limits (not the maker's): never charge above [ownerMaxChgA]; the normal ("base") current is [baseChgA]. 0 = not set. */
+    val ownerMaxChgA: Double = 0.0, val baseChgA: Double = 0.0,
     /** The maker's end-of-discharge (low-voltage) point for the bank, V; 0 = not entered. */
     val makerLowV: Double = 0.0,
     // inverter
@@ -35,9 +37,9 @@ data class SystemProfile(
     val isFlooded: Boolean get() = battType.contains("flooded", true) || battType.contains("tubular", true)
 
     /** Highest charging current to allow: the maker's figure, else 20% of capacity. */
-    val chargeCeilingA: Double get() = if (makerMaxChgA > 0) makerMaxChgA else capAh * 0.20
+    val chargeCeilingA: Double get() = listOf(makerMaxChgA, ownerMaxChgA).filter { it > 0 }.minOrNull() ?: (capAh * 0.20)
     /** Normal charging current: 10% of capacity, never above the ceiling. */
-    val chargeTargetA: Double get() = minOf(capAh * 0.10, chargeCeilingA)
+    val chargeTargetA: Double get() = minOf(if (baseChgA > 0) baseChgA else capAh * 0.10, chargeCeilingA)
     /** The "Solar voltage high" alert sits 15 V under the absolute maximum, the critical one 5 V under. */
     val pvAlertV: Double get() = pvOcV - 15.0
     val pvCriticalV: Double get() = pvOcV - 5.0
@@ -53,7 +55,7 @@ data class SystemProfile(
                 battType = gets("sp_batt_type", d.battType), capAh = f("cap_ah", d.capAh, get), battV = f("batt_v", d.battV, get),
                 series = f("series", d.series.toDouble(), get).toInt().coerceAtLeast(1), installed = gets("sp_installed", d.installed),
                 reservePct = f("reserve", d.reservePct, get),
-                makerBulk = f("m_bulk", 0.0, get), makerFloat = f("m_float", 0.0, get), makerEqual = f("m_equal", 0.0, get), makerMaxChgA = f("m_maxchg", 0.0, get), makerLowV = f("m_low", 0.0, get),
+                makerBulk = f("m_bulk", 0.0, get), makerFloat = f("m_float", 0.0, get), makerEqual = f("m_equal", 0.0, get), makerMaxChgA = f("m_maxchg", 0.0, get), ownerMaxChgA = f("owner_maxchg", 40.0, get), baseChgA = f("base_chg", 10.0, get), makerLowV = f("m_low", 0.0, get),
                 ratedW = get("capacity_w", d.ratedW.toFloat()).toDouble(),
                 overloadPct = f("ov_pct", d.overloadPct, get), overloadSec = f("ov_sec", d.overloadSec, get),
                 overload2Pct = f("ov2_pct", d.overload2Pct, get), overload2Sec = f("ov2_sec", d.overload2Sec, get),
