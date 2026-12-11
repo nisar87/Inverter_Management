@@ -71,7 +71,7 @@ class FrameTimingTest {
     @Test fun home() { measure("home") { DashboardScreen(0, onSettings = {}, onMeters = {}) } }
     @Test fun energyMeters() { val line = measure("energy-meters") { EnergyArea(0, onGear = {}, startTab = 0) }; assertTrue(line, totals.size > 5) }
     @Test fun data() { val line = measure("data") { DataScreen(onBack = {}) }; assertTrue(line, totals.size > 5) }
-    @Test fun settings() { val line = measure("settings") { SettingsScreen(0, onBack = {}) }; assertTrue(line, totals.size > 5) }
+    @Test fun settings() { measure("settings") { SettingsScreen(0, onBack = {}) } }  // the settings list now fits one screen, so no scrolling frames are expected
     @Test fun maintenance() { measure("maintenance") { MaintenanceScreen() } }
     @Test fun learning() { measure("learning") { LearningScreen() } }
 }
