@@ -321,13 +321,31 @@ object RecoveryRepository {
     private val stmts = HashMap<String, androidx.sqlite.db.SupportSQLiteStatement>()
 
     /** LAI-11: applies one replicated knowledge row (column name -> value) with the same newest-wins rule as a restore. */
-    @Synchronized internal fun upsertJson(db: HistoryDatabase, table: String, row: JSONObject): Boolean {
+    internal class KnowledgeScopeConflict: IllegalStateException("Knowledge row belongs to another installation or collides with its history")
+
+    @Synchronized internal fun upsertJson(db: HistoryDatabase, table: String, row: JSONObject,installation:String?=null): Boolean {
         val (keys, updated) = NATURAL[table] ?: return false
         val sql = db.openHelper.writableDatabase
         val cols = columns(sql, table).filter { it != "id" && row.has(it) }
-        if (keys.any { it !in cols } || updated.split("|").any { it !in cols }) return false
-        stmts.clear()
-        return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
+        if (keys.any { it !in cols } || updated.split("|").any { it !in cols }) {
+            require(installation==null){"Incomplete scoped knowledge row"}
+            return false
+        }
+        fun write():Boolean{
+            if(installation!=null){
+                if(row.opt("installation")!=installation)throw KnowledgeScopeConflict()
+                // A historical natural key may collide with another installation in a legacy DB.
+                // Keep both sources of evidence intact rather than overwriting the local record.
+                val where=keys.joinToString(" AND "){it+" = ?"}
+                val other=sql.query("SELECT installation FROM "+table+" WHERE "+where+" LIMIT 1",bind(keys.map{row.get(it)})).use{c->
+                    c.moveToFirst()&&(c.isNull(0)||c.getString(0)!=installation)
+                }
+                if(other)throw KnowledgeScopeConflict()
+            }
+            stmts.clear()
+            return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
+        }
+        return if(installation==null)write() else db.runInTransaction(java.util.concurrent.Callable<Boolean>{write()})
     }
 
     /** A stable key matches the exact natural key sent to the server. */
@@ -341,7 +359,7 @@ object RecoveryRepository {
     }
     /** LAI-11: strict lexicographic keyset pagination, with the timestamp's ties ordered by natural key.
      * The optional key permits existing inclusive-time readers. */
-    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int, afterKey:String?=null): List<Pair<Long, JSONObject>> {
+    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int, afterKey:String?=null,installation:String?=null): List<Pair<Long, JSONObject>> {
         val (keys, updated) = NATURAL[table] ?: return emptyList()
         require(limit in 1..1000)
         val sql = db.openHelper.readableDatabase
@@ -350,7 +368,9 @@ object RecoveryRepository {
         val key=keys.joinToString(" || '@' || "){ "CAST("+it+" AS TEXT)" }
         val where=if(afterKey==null) "$time >= ?" else "($time > ? OR ($time = ? AND ($key) COLLATE BINARY > ?))"
         val args=if(afterKey==null) arrayOf<Any>(since) else arrayOf<Any>(since,since,afterKey)
-        return sql.query("SELECT * FROM "+table+" WHERE "+where+" ORDER BY "+time+", ("+key+") COLLATE BINARY LIMIT "+limit,args).use { c ->
+        val scopeClause=if(installation==null) "" else {require("installation" in cols);" AND installation = ?"}
+        val bindArgs=if(installation==null)args else args+arrayOf<Any>(installation)
+        return sql.query("SELECT * FROM "+table+" WHERE ("+where+")"+scopeClause+" ORDER BY "+time+", ("+key+") COLLATE BINARY LIMIT "+limit,bindArgs).use { c ->
             buildList { while (c.moveToNext()) { val o = JSONObject(); cols.forEachIndexed { i, col -> if (col != "id") o.put(col, cell(c, i, table, col)) }
                 add(updated.split("|").first { !o.isNull(it) }.let { o.getLong(it) } to o) } }
         }

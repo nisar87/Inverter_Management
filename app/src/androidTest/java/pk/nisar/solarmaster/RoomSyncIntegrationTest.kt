@@ -220,6 +220,37 @@ class RoomSyncIntegrationTest {
         assertEquals("late",repair.first().first.getString("key"))
     }
 
+    @Test fun scopedKnowledgeSyncNeverExportsOrOverwritesAnotherInstallationsRecords(){
+        val scope="knowledge-scope-"+java.util.UUID.randomUUID()
+        val own="installation-A"
+        val store=RoomSyncStore("emu-master-0001",scope,own)
+        fun receipt(key:String,installation:String,stamp:Long)=AiConsultation(requestKey=key,
+            installation=installation,trigger="UNFAMILIAR",schemaVersion=2,evidence="{}",provider="anthropic",model="fixture",
+            response="{}",validation="ACCEPTED_AS_HYPOTHESIS",validationReason="",costMicroUsd=1200,createdAt=stamp,answeredAt=stamp+1)
+        db.experience().insertConsultation(receipt("own",own,10L))
+        db.experience().insertConsultation(receipt("other","installation-B",20L))
+        db.experience().insertConsultation(receipt("legacy","standalone",30L))
+        val outgoing=store.knowledge(10).single()
+        assertEquals("own",outgoing.first.getString("key"))
+        store.markKnowledgeRow(outgoing.first,outgoing.second.first,outgoing.second.second)
+        assertTrue(RoomSyncStore("emu-master-0001",scope,own).knowledge(10).isEmpty())
+        // A different installation has its own cursor even with the same origin/device scope.
+        assertEquals("other",RoomSyncStore("emu-master-0001",scope,"installation-B").knowledge(10).single().first.getString("key"))
+        val legacyStore=RoomSyncStore("emu-master-0001","legacy-"+scope)
+        val other=legacyStore.knowledge(10).first{it.first.getString("key")=="other"}.first
+        assertTrue(runCatching{store.applyKnowledge(other)}.exceptionOrNull() is IllegalStateException)
+        val collision=JSONObject(other.toString()).put("updatedAt",100L)
+        collision.getJSONObject("row").put("installation",own).put("answeredAt",100L)
+        assertTrue(runCatching{store.applyKnowledge(collision)}.exceptionOrNull() is IllegalStateException)
+        assertEquals("installation-B",db.experience().consultation("other")!!.installation)
+        assertEquals(21L,db.experience().consultation("other")!!.answeredAt)
+        val incoming=JSONObject(outgoing.first.toString()).put("key","new-own").put("updatedAt",101L)
+        incoming.getJSONObject("row").put("requestKey","new-own").put("answeredAt",101L)
+        store.applyKnowledge(incoming)
+        assertEquals(own,db.experience().consultation("new-own")!!.installation)
+        assertEquals("new-own",store.knowledge(10).single().first.getString("key"))
+    }
+
     @Test fun anInterruptedPullKeepsTheCursorBehindWhatWasCommittedAndTheNextRunFinishes() {
         val (master, second, gen) = masterAndSecond()
         seedMaster()

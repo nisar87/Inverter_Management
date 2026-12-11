@@ -849,9 +849,10 @@ object DeviceLinkRepository {
             val startEpoch = epoch.get()
             // Bound to this installation for its whole life: if the phone is unlinked, re-enrolled, given a new credential or pointed at another
             // server, the run stops before its next change and its result is discarded.
-            val stillMine = { epoch.get() == startEpoch && identity() == id }
+            val knowledgeInstallation=installationScope()
+            val stillMine = { epoch.get() == startEpoch && identity() == id && installationScope()==knowledgeInstallation }
             val report = try {
-                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
+                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id),knowledgeInstallation), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
             } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "shared.sync", e); SyncReport(error = "Shared data could not be synchronised.") }
             if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0; financeReport=report }
         } finally { sharedFlight.set(false) }
