@@ -8,6 +8,7 @@ const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
+const { detectOutcomes,OUTCOME_TYPES }=require('./intensive-outcomes');
 const { contextEvidence,equipmentBoundary,phoneEvidence }=require('./intensive-evidence');
 const { buildCompletion }=require('./intensive-summary');
 const { FinancialBackup,hasRecoveryHold,backupFile }=require('./intensive-backup');
@@ -152,8 +153,11 @@ class IntensiveRuntime {
     if(!epoch||!q)return null;
     const boundary=equipmentBoundary(shared);if(boundary===null)return null;
     const fromMs=Math.max(s.startedAt,boundary);
-    return detectEvents({history,id,generation,now,qualifiedAt:q.atMs,fromMs,campaignId:s.campaignId,equipmentEpoch:epoch})
-      .find(e=>!this.campaign.keys.has(e.key))??null;
+    const evidence={history,shared,id,generation,now,qualifiedAt:q.atMs,fromMs,campaignId:s.campaignId,equipmentEpoch:epoch,
+      installation:this.campaign.installation};
+    const recent=detectEvents(evidence).find(e=>!this.campaign.keys.has(e.key));
+    if(recent)return recent;
+    return detectOutcomes(evidence).find(e=>!this.campaign.keys.has(e.key))??null;
   }
   /** Read-only receipt recovery: journal insertion order is stable across replay. Never dispatch,
    * reserve, renew, or turn a held response into usable knowledge on a read. Wait briefly while
@@ -255,7 +259,8 @@ class IntensiveRuntime {
       event=this.eventOpportunity(context,this.status());
       if(!event||body.eventKey!==event.key)return {status:'event_not_qualified'};
       evidence={currentPrinciples:body?.evidence?.currentPrinciples,...observed,
-        eventType:event.type,eventBefore:event.before,eventAfter:event.after};
+        eventType:event.type,eventBefore:event.before,eventAfter:event.after,
+        ...(OUTCOME_TYPES.includes(event.type)?{eventExpectedMinutes:event.expectedMinutes,eventCoveredMinutes:event.coveredMinutes,eventUpperKwh:event.upperKwh}:{})};
     }else if(body?.eventKey!==undefined)return {status:'invalid_request'};
     // The phone can request the current opportunity, never grant itself event-rate privilege.
     return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch,reviewDay,event});

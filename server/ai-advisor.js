@@ -308,10 +308,18 @@ function sanitizeConsultation(req, intensive = false) {
     }
   }
   if(intensive && req.trigger==='CAMPAIGN_EVENT'){
-    const eventTypes=['GRID_RETURN','GRID_LOSS','LOAD_STEP_UP','BATTERY_VOLTAGE_DECLINE','PV_DROP'];
+    const {TYPES,validEvent}=require('./intensive-events');
+    const eventTypes=TYPES;
     const {eventType,eventBefore,eventAfter}=req.evidence;
     if(!eventTypes.includes(eventType)||![eventBefore,eventAfter].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=150000))return null;
     Object.assign(e,{eventType,eventBefore,eventAfter});
+    const {OUTCOME_TYPES,validOutcome}=require('./intensive-outcomes');
+    if(OUTCOME_TYPES.includes(eventType)){
+      const {eventExpectedMinutes,eventCoveredMinutes,eventUpperKwh}=req.evidence;
+      if(!validOutcome({type:eventType,before:eventBefore,after:eventAfter,expectedMinutes:eventExpectedMinutes,
+        coveredMinutes:eventCoveredMinutes,upperKwh:eventUpperKwh}))return null;
+      Object.assign(e,{eventExpectedMinutes,eventCoveredMinutes,eventUpperKwh});
+    }
   }
   if(intensive && req.trigger==='CAMPAIGN_DAILY_REVIEW'){
     const reviewBounds={reviewDay:[1,25],reviewExpectedMinutes:[1,1440],reviewPairedMinutes:[0,1440],

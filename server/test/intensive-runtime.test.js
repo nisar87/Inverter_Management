@@ -323,3 +323,30 @@ test('campaign evidence contains bounded observed context, never phone-fabricate
   assert.equal(e.observedLoadMeanW,700);assert.equal(e.reviewDay,undefined);assert.equal(e.eventBefore,undefined);
   assert.equal(e.privateAddress,undefined);
 });
+
+
+test('prospectively recorded demand overrun receives at most one event consultation',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  f.advance(60000);f.record();f.rt.observe(f.context);
+  const from=T+120000,to=from+60*60000;
+  const row={installation:'test-installation',kind:'NIGHT_PLAN',episodeKey:'test-installation|NIGHT_PLAN|'+from/60000,
+    startedAt:from,endedAt:to,createdAt:T+60000,authority:'controller@'+f.context.generation,
+    decisionStatus:'SIMULATED',outcomeStatus:'PENDING',outcome:null,equipment:JSON.stringify({inverter:'a'.repeat(32)}),
+    situation:JSON.stringify({atMs:T+60000,nightHighKwh:1,harvestLowKwh:null})};
+  assert.ok(f.shared.write({deviceId:f.context.id,generation:f.context.generation,opId:'night-plan-prospective-1',
+    type:'knowledge.row',payload:{table:'experience_episode',key:row.episodeKey,updatedAt:row.createdAt,row}}).ok);
+  for(let i=0;i<=60;i++){
+    f.advance(60000);f.record({status:{oLoadW:2000},reading:{loadW:2000}});f.rt.observe(f.context);
+  }
+  const ev=f.rt.eventOpportunity(f.context);assert.equal(ev.type,'NIGHT_DEMAND_OVERRUN');
+  const body={schema:'consult-2',trigger:'CAMPAIGN_EVENT',providerMode:'intensive',campaignId:f.rt.status().campaignId,eventKey:ev.key,
+    evidence:{eventBefore:99,eventCoveredMinutes:1,eventUpperKwh:0}};
+  const result=await f.rt.consult(body,f.context);
+  assert.equal(result.status,'ok');assert.equal(result.consultation.eventType,ev.type);
+  assert.equal(result.consultation.evidence.eventBefore,1);assert.equal(result.consultation.evidence.eventAfter,2);
+  assert.equal(result.consultation.evidence.eventCoveredMinutes,60);
+  f.advance(5*60000);f.record({status:{oLoadW:2000},reading:{loadW:2000}});f.rt.observe(f.context);
+  assert.equal(f.rt.eventOpportunity(f.context),null);
+  assert.equal((await f.rt.consult(body,f.context)).status,'event_not_qualified');
+  assert.deepEqual(f.calls,[1,0]);
+});

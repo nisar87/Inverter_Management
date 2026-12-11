@@ -4,6 +4,7 @@
 // The caller must derive authority from authenticated server generation and equipment identity, not client flags.
 const { createHash } = require('crypto');
 const { validEvent } = require('./intensive-events');
+const { OUTCOME_TYPES } = require('./intensive-outcomes');
 const { sanitizeConsultation, parseConsultation2, CONSULT2_SYSTEM, CONSULT2_SCHEMA, CONSULT2_VERSION, ESSENTIAL_TRIGGERS } = require('./ai-advisor');
 const PHASE_FOCUS = Object.freeze({
   household_discovery: 'Prioritize observed household demand, generation, grid availability, missing readings and uncertain patterns.',
@@ -49,7 +50,8 @@ class IntensiveAdvisor {
     const daily=clean.trigger==='CAMPAIGN_DAILY_REVIEW';
     if(daily && (!Number.isInteger(reviewDay)||reviewDay<1||reviewDay!==status.daysCompleted||clean.evidence.reviewDay!==reviewDay))return deny('invalid_review_day');
     const observedEvent=clean.trigger==='CAMPAIGN_EVENT';
-    if(observedEvent&&(!validEvent(event)||event.type!==clean.evidence.eventType||event.before!==clean.evidence.eventBefore||event.after!==clean.evidence.eventAfter))return deny('event_not_qualified');
+    if(observedEvent&&(!validEvent(event)||event.type!==clean.evidence.eventType||event.before!==clean.evidence.eventBefore||event.after!==clean.evidence.eventAfter||
+      (OUTCOME_TYPES.includes(event.type)&&(event.expectedMinutes!==clean.evidence.eventExpectedMinutes||event.coveredMinutes!==clean.evidence.eventCoveredMinutes||event.upperKwh!==clean.evidence.eventUpperKwh))))return deny('event_not_qualified');
     const key=observedEvent?event.key:daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch,status.phase);
     const focus = PHASE_FOCUS[status.phase];
     if (!focus) return deny('invalid_campaign_phase');
@@ -58,7 +60,7 @@ class IntensiveAdvisor {
       'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts. '+
       'observed* fields summarize up to 30 accepted minutes; context* fields summarize up to six hours of current-generation, current-equipment samples. WindowMinutes is the number of possible minute buckets, and per-field counts are coverage. SampleKwh/SampleAh are integrals of recorded minute samples only, not extrapolated totals. Grid present means reported AC voltage at least 80 V, absent means exactly zero, and other or missing readings are uncertain; this is not evidence of a safe switching condition. GridPresentCharge and GridAbsentDischarge describe coincident readings, not proof of energy source or battery capacity. planning* fields are controller forecast/plan estimates, not measured outcomes. Compare forecasts and simulated alternatives only as estimates unless actual comparable evidence is supplied. '+
       'Use the phase to choose relevant questions. Keep existing validated principles unless new evidence justifies a different hypothesis; do not treat lack of data as a failure.'+
-      (observedEvent?' A consecutive measured change was observed: grid voltage in V, load and PV in W, or battery voltage in V depending on eventType. The before and after values are two-minute means. This is a learning opportunity, not a confirmed fault, forecast error, battery charge estimate or permission to change electrical settings. Discuss causes only as hypotheses and request missing evidence.':'')+
+      (observedEvent&&OUTCOME_TYPES.includes(event.type)?' A prospective planning estimate recorded before the measurement period is being compared with adjacent measured minute samples. eventBefore is the issued high night-demand or low calibrated solar-harvest estimate in kWh; eventAfter is the sampled integral in kWh; eventUpperKwh adds a conservative sensitivity bound for missing intervals using the maximum admitted sample. Counts describe covered versus expected minute intervals. A demand overrun or solar shortfall is not evidence of executed strategy effectiveness, physical fault, or guaranteed total energy. Consider only advisory hypotheses and missing measurements.':observedEvent?' A consecutive measured change was observed: grid voltage in V, load and PV in W, or battery voltage in V depending on eventType. The before and after values are two-minute means. This is a learning opportunity, not a confirmed fault, forecast error, battery charge estimate or permission to change electrical settings. Discuss causes only as hypotheses and request missing evidence.':'')+
       (daily?' Review this completed campaign day: compare measured coverage, sampled load and generation, battery behavior, plan comparisons, knowledge revisions and unresolved measurements. Sample energy is NOT a complete-day or whole-house total. Discuss missed opportunities only if supported; distinguish simulation, hypothesis and measured outcomes. Suggest the next evidence to collect.':'');
     const user = JSON.stringify(clean);
     // Essential describes priority, not proof of a newly observed event. A caller may supply a trusted

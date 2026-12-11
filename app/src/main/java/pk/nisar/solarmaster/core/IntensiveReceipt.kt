@@ -47,7 +47,7 @@ data class IntensiveReceiptPage(val campaignId:String,val after:Long,val upTo:Lo
                 val eventAt=if(c.isNull("eventAt"))null else long(c,"eventAt",1,stamp)
                 val reviewDay=if(c.isNull("reviewDay"))null else long(c,"reviewDay",1,25).toInt()
                 if(trigger=="CAMPAIGN_EVENT"){
-                    require(eventType in setOf("GRID_RETURN","GRID_LOSS","LOAD_STEP_UP","BATTERY_VOLTAGE_DECLINE","PV_DROP")&&eventAt!=null&&reviewDay==null)
+                    require(eventType in IntensiveEvent.types&&eventAt!=null&&reviewDay==null)
                 }else require(eventType==null&&eventAt==null)
                 require((trigger=="CAMPAIGN_DAILY_REVIEW")== (reviewDay!=null))
                 IntensiveReceipt(ordinal,key,trigger,model,stamp,phase,evidence,response,cost,estimated,hold,eventType,eventAt,reviewDay)
