@@ -8,12 +8,13 @@ object Backup {
     const val HEADER = "SOLARMASTER-BACKUP 1"
     private const val F = '\u001f'
     private val portableKeys = setOf("meter_name_0","meter_name_1","name_a","name_b","live",
-        "poll_sec","rate","reading_day","switch_a","switch_b","pump_month","limit")
+        "poll_sec","rate","reading_day","switch_a","switch_b","pump_month","limit","intent_mode")
 
     fun portableValue(key: String, value: Any?): Boolean = when(key) {
         "meter_name_0","meter_name_1","name_a","name_b" -> value is String &&
             value.length in 1..80 && value.none { it.isISOControl() }
         "live" -> value is Boolean
+        "intent_mode" -> value is String && value in setOf("AUTO", "KEEP_ON", "KEEP_OFF")
         "poll_sec" -> value is Int && value in 30..600
         "reading_day","switch_a","switch_b" -> value is Int && value in 1..31
         "rate","pump_month","limit" -> value is Float && value.isFinite() && value >= 0

@@ -96,11 +96,12 @@ object ArchiveRepository {
         val ring = ArchiveKeys.wrap(key, recovery).json().toString()
         val id = java.util.UUID.randomUUID().toString().replace("-", "")
         step("keys-made")
+        // The archive key must be safely stored on this phone BEFORE anything goes to Drive: if encrypted storage is not open, stop (audit H-5c).
+        check(Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))) { "secure storage is not available" }
         val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
         step("folder-ready")
         ResumableUpload.upload(svc, folder, "keyring.json", ring.toByteArray(), null, { })
         step("keyring-uploaded")
-        Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
         STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
         Store.quiet(k("id"), id); Store.quiet(k("keyring"), ring); Store.quiet("archive_owner_scope", scope())
         Store.quiet(k("installation"), scope()); Store.quiet(ADOPT_REFUSED, "")
@@ -112,9 +113,9 @@ object ArchiveRepository {
     }
 
     /**
-     * Makes a new recovery key for the archive that already exists: the same archive key is wrapped again, the new keyring is stored
-     * on Drive first, and only then are the old keyring files removed. If anything fails nothing changes and the old key still works.
-     * Returns the new key (shown once) or null.
+     * Makes a new recovery key for the archive that already exists: the same archive key is wrapped again and the new keyring is stored
+     * on Drive. The OLD keyring files stay on Drive until the owner types the new key back ([confirmRecoveryKey]), so a lost screen,
+     * a rotation or a crash can never leave the archive without a key that works (audit H-5). Returns the new key (shown once) or null.
      */
     fun newRecoveryKey(svc: DriveService): String? = Diag.correlate("recovery-key") {
         val key = archiveKey(); val id = Store.s(k("id"), "")
@@ -123,18 +124,26 @@ object ArchiveRepository {
             val recovery = ArchiveKeys.newRecoveryKey()
             val ring = ArchiveKeys.wrap(key, recovery).json().toString()
             val folder = svc.folder(id, svc.folder(ArchiveFormat.ROOT, null))
-            val old = svc.list(folder).filter { it.name == "keyring.json" }
+            val before = svc.list(folder).filter { it.name == "keyring.json" }.map { it.id }
             val fresh = ResumableUpload.upload(svc, folder, "keyring.json", ring.toByteArray(), null, { })
-            val failed = old.filter { it.id != fresh.id }.count { !svc.delete(it.id) }
-            if (failed > 0) {
-                svc.delete(fresh.id)
-                Diag.warn(DiagCat.BACKUP, "archive.rekey.rolled-back", ctx = mapOf("oldKeyringsLeft" to failed))
-                return@correlate null
-            }
             Store.quiet(k("keyring"), ring); Store.set("archive_key_unconfirmed", true)
-            Diag.info(DiagCat.BACKUP, "archive.rekey.done", ctx = mapOf("removedOld" to old.size))
+            Store.set("archive_old_keyrings", before.filter { it != fresh.id }.joinToString(","))
+            Diag.info(DiagCat.BACKUP, "archive.rekey.done", ctx = mapOf("oldKept" to before.size))
             ArchiveKeys.format(recovery)
         } catch (e: Exception) { Diag.caught(DiagCat.BACKUP, "archive.rekey", e); null }
+    }
+
+    /** The owner typed the recovery key back. Only a key that really opens this archive's keyring counts; then the old keyrings are removed. */
+    fun confirmRecoveryKey(svc: DriveService?, typed: String): Boolean {
+        val ring = runCatching { ArchiveKeys.Keyring.of(JSONObject(Store.s(k("keyring"), ""))) }.getOrNull() ?: return false
+        if (ArchiveKeys.unwrap(ring, typed) == null) return false
+        Store.set("archive_key_unconfirmed", false)
+        val left = Store.s("archive_old_keyrings", "").split(',').filter { it.isNotBlank() }
+        if (left.isNotEmpty() && svc != null) {
+            val failed = left.filter { runCatching { !svc.delete(it) }.getOrDefault(true) }
+            Store.set("archive_old_keyrings", failed.joinToString(","))
+        }
+        return true
     }
 
     /** Once a day; safe to call every tick (runs on the experience worker). */
@@ -310,9 +319,12 @@ object ArchiveRepository {
     fun recover(svc: DriveService, archiveId: String, recoveryKey: String, dir: File, confirmInstallation: (RecoveryRepository.Review) -> Boolean): String {
         val folder = svc.folder(archiveId, svc.folder(ArchiveFormat.ROOT, null))
         val files = svc.list(folder)
-        val ringText = files.filter { it.name == "keyring.json" }.firstNotNullOfOrNull { readSmall(svc, it)?.let { b -> String(b) } } ?: return "No keyring in this archive."
-        val ring = runCatching { ArchiveKeys.Keyring.of(JSONObject(ringText)) }.getOrNull() ?: return "The keyring of this archive is damaged."
-        val key = ArchiveKeys.unwrap(ring, recoveryKey) ?: return "That recovery key does not open this archive."
+        // Drive may hold more than one keyring (a new key was made but the old one is not removed yet): any of them may match the key typed.
+        val rings = files.filter { it.name == "keyring.json" }.mapNotNull { readSmall(svc, it)?.let { b -> String(b) } }
+        if (rings.isEmpty()) return "No keyring in this archive."
+        val parsed = rings.mapNotNull { t -> runCatching { ArchiveKeys.Keyring.of(JSONObject(t)) }.getOrNull() }
+        if (parsed.isEmpty()) return "The keyring of this archive is damaged."
+        val (ring, key) = parsed.firstNotNullOfOrNull { r -> ArchiveKeys.unwrap(r, recoveryKey)?.let { r to it } } ?: return "That recovery key does not open this archive."
         val manifestFiles = files.filter { ArchiveFormat.manifestSeq(it.name) != null }
         val manifests = manifestFiles.mapNotNull { f -> readSmall(svc, f)?.let { String(it) } }.mapNotNull { t -> ArchiveFormat.open(t, key)?.let { it to t } }
         val highest = manifestFiles.maxOfOrNull { ArchiveFormat.manifestSeq(it.name)!! } ?: 0

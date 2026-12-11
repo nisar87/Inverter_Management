@@ -71,10 +71,16 @@ object MeterAccounting {
                 window(meter, readings, monthStart, 0, requireRecentAnchor = false)
             else -> null
         }
-        val billed = bill?.takeIf { it.atMs <= now && !it.periodStart.isAfter(today) }?.let {
-            window(meter, readings, it.atMs, it.used, it.uncertain)
+        // The billing window ends at the next reading date (audit H-3). Bill periods repeat monthly from the saved one, so once a later
+        // reading date has passed the old bill no longer counts: the new cycle starts there with nothing used, like the calendar month.
+        val live = bill?.takeIf { it.atMs <= now && !it.periodStart.isAfter(today) }
+        var cycle = live?.periodStart
+        if (live != null) { var k = 1L; while (!live.periodStart.plusMonths(k).isAfter(today) && k < 24) { cycle = live.periodStart.plusMonths(k); k++ } }
+        val billed = live?.let {
+            if (cycle == it.periodStart) window(meter, readings, it.atMs, it.used, it.uncertain)
+            else window(meter, readings, startOf(cycle!!), 0, requireRecentAnchor = false)
         }
-        return MeterAllowance(plan, billed, bill?.periodStart)
+        return MeterAllowance(plan, billed, cycle ?: bill?.periodStart)
     }
 
     fun isRecent(at: Long?, now: Long): Boolean = at != null && at > 0 && now - at in 0..MAX_AGE_MS

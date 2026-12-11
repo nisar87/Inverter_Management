@@ -69,4 +69,15 @@ class MeterAccountingTest {
         assertEquals(4000L, a.calendar.uncertain)
         assertEquals(12900L, a.remaining)
     }
+
+    @Test fun theBillingWindowEndsAtTheNextReadingDate() {
+        val periodStart = day.withDayOfMonth(1)
+        val nextReading = MeterAccounting.startOf(periodStart.plusMonths(1))
+        val r = listOf(CounterObservation(nextReading - 60_000, 5000, 0, 1), CounterObservation(nextReading + 60_000, 5100, 0, 1),
+            CounterObservation(nextReading + 120_000, 5300, 0, 1))
+        val bill = UsageAnchor(nextReading - 3_000_000, periodStart, 15000)       // the old cycle had used 150.00 kWh
+        val a = MeterAccounting.allowance(0, r, anchor(0), bill, nextReading + 150_000)
+        assertEquals(periodStart.plusMonths(1), a.billStart)
+        assertEquals(200L, a.billing!!.assigned)                                   // only what came after the reading date
+    }
 }
