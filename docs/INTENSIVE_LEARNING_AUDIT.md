@@ -79,3 +79,7 @@ Reviewed source head: `7d1bbc7750ab93829450fdbf9b35fbf5ebd50442`. The following 
 ### Important limits and next acceptance steps
 
 The new scoped profile code intentionally retains the existing global epoch and revision keys to avoid an unreviewed schema/archive migration. A conflicting foreign or retired epoch is preserved and disclosed, not adopted. No live provider credit, real Drive upload/restore, physical setting, or latest integrated-branch compatibility has been independently verified. Local and off-host financial evidence cannot prove that a provider has made no later charges. Do not enable paid dispatch by deleting the recovery hold, creating a fresh ledger, or assuming a restored balance. Verify the current CI results and the remaining qualified-event, recovery and legacy-reconciliation work before final sign-off.
+
+## Handover checkpoint
+
+The [integration handover report](INTENSIVE_LEARNING_REPORT.md) supersedes the older progress matrix where it describes later delivered features and explicitly lists remaining acceptance conditions. Read-only comparison at a80314d versus a6e8453 found two shared modified files (workflow and existing fixture allowlist). Full Android execution and actual Drive restoration remain unverified. No merge, release, deployment or paid dispatch authorized.
