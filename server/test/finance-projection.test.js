@@ -201,3 +201,29 @@ test('authenticated HTTP master fence and publication; viewers receive the same 
   assert.equal((await call(f.v.token)).body.snapshot,null);
   assert.equal((await call(f.m.token,'',q)).code,409);
 });
+
+test('intensive finance evidence uses only current fenced aggregate estimates and drops stale corrections',t=>{
+  const {financeContext}=require('../intensive-finance');
+  const f=fixture(t);
+  const read=()=>financeContext({financeProjection:f.engine,generation:f.a.generation,now:f.clock()});
+  assert.deepEqual(read(),{});
+  assert.ok(f.engine.publish(A,f.request()).ok);
+  const evidence=read();
+  assert.equal(evidence.financeQualifiedDays,7);
+  assert.equal(evidence.financeEstimatedUsedKwh,10);
+  assert.equal(evidence.financeLowKwh,15);
+  assert.equal(evidence.financeHighKwh,17);
+  assert.equal(evidence.financeTypicalEnergyPkr,160);
+  assert.equal(evidence.financeTypicalBasePkr,360);
+  assert.equal(evidence.financeDaysUntilReading,19);
+  assert.ok(Object.values(evidence).every(v=>typeof v==='number'));
+  assert.ok(!JSON.stringify(evidence).includes(account));
+  assert.deepEqual(financeContext({financeProjection:f.engine,generation:f.a.generation+1,now:f.clock()}),{});
+  f.advance(1,true);
+  const nullable={...projection(),low:amount(1500,null),typical:amount(1600,null),high:amount(1700,null)};
+  assert.ok(f.engine.publish(A,f.request(undefined,nullable)).ok);
+  assert.equal(read().financeTypicalBasePkr,undefined);
+  assert.equal(read().financeTypicalEnergyPkr,160);
+  assert.ok(f.bill(2).ok);
+  assert.deepEqual(read(),{});
+});

@@ -69,12 +69,15 @@ object PlanOutcomeRepository {
             val updated = e.copy(outcome = o.put("evidence", ev).toString(), updatedAt = now)
             db.experience().updateEpisode(updated)
             PrincipleOutcomes.usedRevision(PrincipleKind.SOLAR_RELIANCE, updated)?.let { rev ->
-                PrincipleOutcomes.supported(PrincipleKind.SOLAR_RELIANCE, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, PrincipleKind.SOLAR_RELIANCE, rev, it, now) } }
+                PrincipleOutcomes.supported(PrincipleKind.SOLAR_RELIANCE, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, PrincipleKind.SOLAR_RELIANCE, rev, it, now,updated.installation) } }
         }
     }
 
     fun tick(now: Long, plan: IntelligencePlan?, reserveLowPct: Double?) {
-        val night = BatteryRepository.state.value.nightPlan?.demand ?: return
+        val night = BatteryRepository.state.value.nightPlan?.demand
+        val campaign=DeviceLinkRepository.currentAiStatus()?.intensive
+        val activeCampaign=campaign?.slot(now)!=null
+        if(night==null && !activeCampaign)return
         val current = binding() ?: return
         // LAI-FINAL-06: authority, installation and equipment as they are now; every commit below checks they still are.
         val token = AsyncAuthority.capture() ?: return
@@ -84,8 +87,14 @@ object PlanOutcomeRepository {
             fun still() = AsyncAuthority.still(token)
             if (!still()) return@run
             val changes = EquipmentProfiles.ensure(db, current.installation, now)
-            val evidenceFor = { ValidationEvidence(runCatching { PlanReplayRepository.days(now, 60) }.getOrNull(), SystemProfile.current().bankWh,
+            val validationEvidence by lazy { ValidationEvidence(runCatching { PlanReplayRepository.days(now, 60) }.getOrNull(), SystemProfile.current().bankWh,
                 Policy(reservePct = SystemProfile.current().reservePct), runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())) }
+            val evidenceFor = { validationEvidence }
+            // Independently qualified server events are considered before routine or daily paid requests.
+            if(activeCampaign&&campaign!=null&&still())campaign.eventOpportunity?.takeIf{it.fresh(now)&&AiConsultant.eventOpportunity(campaign,current.installation,now)?.let{key->AiConsultant.nextIntensiveAttempt(db,key,now)!=null}==true}?.let{event->
+                runCatching{AiConsultant.consult(db,"CAMPAIGN_EVENT",JSONObject(),current.installation,now,evidenceFor(),::still,
+                    expectedCampaign=campaign.campaignId,eventKey=event.key)}
+            }
             // LAI-FINAL-02: knowledge of replaced equipment carried over by the transfer rules; what is missing is asked about.
             for (c in changes.filter { it.kind == "battery" || it.kind == "array" }) {
                 if (!still()) return@run
@@ -123,18 +132,35 @@ object PlanOutcomeRepository {
             if (!still()) return@run
             runCatching { enrichNextDay(db, current.installation, now) }
             // One prediction per night, made within the hour before the night begins.
-            if (plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute) {
+            if (night!=null && plan?.chosen != null && ctx != null && nowMin in (night.fromMinute - 60)..night.fromMinute) {
                 if (!still()) return@run
                 ExperienceRepository.recordNightPlan(db, ctx, plan, night.fromMinute, night.toMinute, current, now)
                 // LAI-03: when the situation calls for it, ask for outside help (controller with AI turned on only; once per trigger per day).
-                if (DeviceLinkRepository.member) runCatching {
+                if (DeviceLinkRepository.member && !activeCampaign) runCatching {
                     val profile = SystemProfile.current()
                     AiConsultant.consider(db, ctx, plan, current.installation, EquipmentProfiles.batteryEpoch(), now,
                         { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(reservePct = profile.reservePct), ::still)
                 }
             }
-            // LAI-FINAL-01/03: daytime consultations and drift reassessment, each at most once per period per day.
+            // After independently qualified events, prioritize the completed-day review
+            // ahead of ordinary paid opportunities. A local preflight avoids expensive
+            // replay work after an attempt is terminal or still in its retry cooldown.
+            if(activeCampaign&&campaign!=null&&still()&&AiConsultant.reviewOpportunity(campaign,current.installation,now)
+                ?.let{AiConsultant.nextIntensiveAttempt(db,it,now)!=null}==true)runCatching{
+                AiConsultant.consult(db,"CAMPAIGN_DAILY_REVIEW",JSONObject(),current.installation,now,evidenceFor(),::still,
+                    expectedCampaign=campaign.campaignId)
+            }
+            // Existing local drift checks and ordinary daytime opportunities are preserved.
             if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
+            // Intensive discovery uses the same worker and validation pipeline, including before night forecasts exist.
+            // The server owns actual cadence and measured observation qualification.
+            if(activeCampaign && ctx!=null && plan!=null && still() && System.currentTimeMillis()-ctx.atMs in 0..120_000L) runCatching {
+                val profile=SystemProfile.current()
+                AiConsultant.consider(db,ctx,plan,current.installation,EquipmentProfiles.batteryEpoch(),now,
+                    { runCatching { PlanReplayRepository.days(now,60) }.getOrNull() },profile.bankWh,Policy(reservePct=profile.reservePct),::still,
+                    expectedCampaign=campaign?.campaignId)
+            }
+
         }
     }
 }

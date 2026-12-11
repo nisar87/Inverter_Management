@@ -32,6 +32,9 @@ object AiRepository {
     /** Controller only, once per finished day: yesterday's report through the existing qualified-evidence path. */
     fun dailyReport(now: Long = System.currentTimeMillis()): String? {
         if (!optedIn || !DeviceLinkRepository.mayRunAutonomous() || DeviceLinkRepository.state.value.status?.youAreController != true) return null
+        val status=DeviceLinkRepository.currentAiStatus() ?: return null
+        // Do not mark the ordinary report day complete while the intensive provider owns the schedule.
+        if(!status.enabled || status.intensive?.normalAllowed==false)return null
         val yesterday = MeterAccounting.date(now).minusDays(1).toString()
         val doneKey = "ai_daily_done_" + DeviceLinkRepository.evidenceScope()
         if (Store.s(doneKey, "") == yesterday) return null

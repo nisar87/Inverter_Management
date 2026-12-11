@@ -133,4 +133,39 @@ class RecoveryRestoreTest {
         assertEquals("the newer contradiction stands; the older established copy is not resurrected", "CONTRADICTED", k.status)
         assertNull(target.experience().currentKnowledge("night-plan-hypothesis"))
     }
+
+    @Test fun recoveryPreviewReportsConflictingKnowledgeAndChangesNothing(){
+        source.experience().insertKnowledge(knowledge("ESTABLISHED",500))
+        RecoveryRepository.database={source}
+        file.bufferedWriter().use{RecoveryRepository.create(it,pass)}
+        RecoveryRepository.database={target}
+        val different=knowledge("OBSERVED",100).copy(parameters="{\"demandMarginFactor\":1.4,\"extraReservePct\":0}")
+        target.experience().insertKnowledge(different)
+        val review=RecoveryRepository.review(file,pass)
+        assertFalse(review.ok)
+        assertEquals(mapOf("knowledge_item" to 1L),review.knowledgeConflicts)
+        assertTrue(review.summary().contains("knowledge revisions"))
+        assertTrue(review.summary().contains("Nothing was changed"))
+        assertTrue(runCatching{RecoveryRepository.apply(file,pass,review)}.isFailure)
+        assertFalse(RecoveryRepository.interrupted())
+        assertEquals(different.parameters,target.experience().knowledgeHistory(different.knowledgeKey).single().parameters)
+        assertTrue(target.telemetry().rangeFor(listOf("live-inverter"),0,Long.MAX_VALUE).isEmpty())
+    }
+
+    @Test fun aKnowledgeConflictIntroducedAfterPreviewRollsBackTheEntireRestore(){
+        source.experience().insertKnowledge(knowledge("ESTABLISHED",500))
+        RecoveryRepository.database={source}
+        file.bufferedWriter().use{RecoveryRepository.create(it,pass)}
+        RecoveryRepository.database={target}
+        val review=RecoveryRepository.review(file,pass)
+        assertTrue(review.summary(),review.ok)
+        val different=knowledge("OBSERVED",100).copy(installation="another-installation")
+        target.experience().insertKnowledge(different)
+        assertTrue(runCatching{RecoveryRepository.apply(file,pass,review)}.exceptionOrNull() is RecoveryRepository.KnowledgeIdentityConflict)
+        assertTrue(RecoveryRepository.interrupted())
+        assertEquals("another-installation",target.experience().knowledgeHistory(different.knowledgeKey).single().installation)
+        assertTrue(target.telemetry().rangeFor(listOf("live-inverter"),0,Long.MAX_VALUE).isEmpty())
+        assertEquals(0L,target.experience().count())
+        assertFalse(RecoveryRepository.review(file,pass).ok)
+    }
 }

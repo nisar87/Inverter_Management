@@ -41,7 +41,7 @@ data class LinkState(
     val linked: Boolean = false, val status: AuthorityState? = null, val lastOkMono: Long? = null, val error: String? = null,
     val approval: Approval? = null, val ai: AiStatus? = null, val reports: List<AiReport> = emptyList(), val aiError: String? = null,
     val notice: String? = null, val pending: PendingIntent? = null,
-    val work: WorkPermission? = null
+    val work: WorkPermission? = null, val aiStatusAtMono: Long? = null
 ) {
     /** Role at the moment of asking. Never cached: it depends on how old the last confirmed answer is. */
     fun role(mono: Long): DeviceRole = DeviceRoles.of(linked, status, lastOkMono, mono)
@@ -788,7 +788,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover(); FinancialBackupRepository.tick() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
     }
 
     /**
@@ -849,9 +849,10 @@ object DeviceLinkRepository {
             val startEpoch = epoch.get()
             // Bound to this installation for its whole life: if the phone is unlinked, re-enrolled, given a new credential or pointed at another
             // server, the run stops before its next change and its result is discarded.
-            val stillMine = { epoch.get() == startEpoch && identity() == id }
+            val knowledgeInstallation=installationScope()
+            val stillMine = { epoch.get() == startEpoch && identity() == id && installationScope()==knowledgeInstallation }
             val report = try {
-                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id)), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
+                SharedSyncEngine(link(id), RoomSyncStore(deviceId(), scopeOf(id),knowledgeInstallation), deviceId(), { state.value.status?.generation }, { mayRunAutonomous() }, stillMine).cycle()
             } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "shared.sync", e); SyncReport(error = "Shared data could not be synchronised.") }
             if (stillMine()) { sharedReport.value = report; if (report.applied > 0) Store.bump(); if (report.partial) lastSharedMono = 0; financeReport=report }
         } finally { sharedFlight.set(false) }
@@ -883,15 +884,47 @@ object DeviceLinkRepository {
     /** Disagreements and refused uploads that need a person, for this installation. */
     fun syncConflicts(): List<SyncConflict> = identity()?.let { try { RoomSyncStore(deviceId(), scopeOf(it)).conflicts() } catch (e: Exception) { emptyList() } } ?: emptyList()
 
+    /** Free status only, bound to the current credential and monotonic freshness window. */
+    fun currentAiStatus(): AiStatus? {
+        if (!configured || pk.nisar.solarmaster.ui.Demo.on) return null
+        val s=state.value
+        return s.ai?.takeIf { s.aiStatusAtMono?.let { at -> monoClock()-at in 0..120_000L } == true }
+    }
+
+    fun refreshAiStatus() {
+        val session=liveSession() ?: return
+        val at=monoClock()
+        val result=session.link.aiStatus()
+        synchronized(applyLock) {
+            if (!session.current()) return
+            val old=state.value
+            if ((old.aiStatusAtMono ?: -1L)>at) return
+            state.value=old.copy(ai=result.value.takeIf { result.ok },aiStatusAtMono=at)
+        }
+    }
+
+    /** Free, read-only report detail, fenced to the same live credential for the entire load. */
+    fun loadIntensiveReports(campaignId:String,complete:Boolean):IntensiveReports?{
+        val session=liveSession() ?:return null
+        val days=session.link.intensiveReviews(campaignId).let{it.value.takeIf{_->it.ok}}
+        val final=if(complete)session.link.intensiveSummary(campaignId).let{it.value.takeIf{_->it.ok}} else null
+        if(!session.current()||currentAiStatus()?.intensive?.campaignId!=campaignId)return null
+        if(days==null&&final==null)return null
+        return IntensiveReports(campaignId,days,final)
+    }
+
     fun refreshAi() {
         val id = identity() ?: return
         if (pk.nisar.solarmaster.ui.Demo.on) return
         val l = link(id)
         val startEpoch = epoch.get()
+        val aiAt=monoClock()
         val st = l.aiStatus(); val rep = l.aiReports()
         synchronized(applyLock) {
             if (epoch.get() != startEpoch || identity() != id) return
-            state.value = state.value.copy(ai = st.value, reports = rep.value ?: state.value.reports,
+            val old=state.value
+            val newer=(old.aiStatusAtMono ?: -1L)>aiAt
+            state.value = old.copy(ai = if(newer) old.ai else st.value.takeIf { st.ok }, aiStatusAtMono=if(newer) old.aiStatusAtMono else aiAt, reports = rep.value ?: old.reports,
                 aiError = when { st.ok && rep.ok -> null; st.unreachable -> "The server could not be reached."; st.code == 404 -> "The server has no AI advisor configured."; else -> "Reports could not be loaded." })
         }
     }

@@ -132,8 +132,12 @@ object RecoveryRepository {
 
     data class Review(val ok: Boolean, val problem: String?, val createdAtMs: Long?, val counts: Map<String, Long>, val tableRows: Map<String, Long>,
                       val unknownTables: Set<String>, val columnMismatch: Set<String>, val installationMismatch: Boolean, val inverterMismatch: Boolean,
-                      val skippedOnLinkedPhone: Set<String>, val schema: Int?) {
-        fun summary(): String = if (!ok) (problem ?: "The file could not be read.") + " Nothing was changed." else buildString {
+                      val skippedOnLinkedPhone: Set<String>, val schema: Int?,val knowledgeConflicts:Map<String,Long> = emptyMap()) {
+        fun summary(): String = if (!ok) buildString {
+            append(problem ?: "The file could not be read.")
+            if(knowledgeConflicts.isNotEmpty())append(" ").append(knowledgeConflicts.entries.joinToString(", "){it.value.toString()+" "+label(it.key)}).append(". Keep both recovery copies for review.")
+            append(" Nothing was changed.")
+        } else buildString {
             append("This package holds ${counts["pref"] ?: 0} settings, ${counts["day"] ?: 0} days, ${counts["bill"] ?: 0} bills and ")
             append(tableRows.entries.filter { it.value > 0 }.joinToString(", ") { "${it.value} ${label(it.key)}" }.ifEmpty { "no history rows" }).append(".")
             if (installationMismatch) append(" It was made for ANOTHER installation: readings are kept as unverified history and settings are not applied.")
@@ -146,7 +150,8 @@ object RecoveryRepository {
     private fun label(t: String) = when (t) { "telemetry" -> "minute readings"; "breaker" -> "breaker readings"; "meter_journal" -> "meter ledger entries"
         "maintenance_event" -> "maintenance records"; "decision" -> "decisions"; "equipment_asset" -> "equipment items"; "equipment_record" -> "equipment records"
         "history_source" -> "reading sources"; "load_sample" -> "load samples"; "pump_training" -> "pump training readings"; "pump_episode" -> "pump episodes"
-        "demand_event" -> "demand events"; else -> t }
+        "demand_event" -> "demand events"; "knowledge_item" -> "knowledge revisions"; "experience_episode" -> "decision episodes"
+        "ai_consultation" -> "AI consultation records"; "equipment_profile" -> "equipment profiles"; else -> t }
 
     fun review(file: File, passphrase: CharArray?, archiveKey: ((String) -> ByteArray?)? = null): Review {
         fun fail(why: String) = Review(false, why, null, emptyMap(), emptyMap(), emptySet(), emptySet(), false, false, emptySet(), null)
@@ -156,6 +161,7 @@ object RecoveryRepository {
         val current = TABLES.associateWith { t -> sql?.let { columns(it, t) } }
         var created: Long? = null; var schema: Int? = null; var inst: String? = null; var inv: String? = null
         val rows = LinkedHashMap<String, Long>(); val unknown = HashSet<String>(); val mismatch = HashSet<String>()
+        val conflicts=LinkedHashMap<String,Long>()
         var declared: Map<String, List<String>> = emptyMap()
         val counts = try {
             BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { br ->
@@ -171,7 +177,19 @@ object RecoveryRepository {
                             declared = declared + (name to cols)
                             if (name !in TABLES) unknown += name else if (current[name] != null && current[name] != cols) mismatch += name }
                         "row" -> { val name = j.getString("table"); require(name in declared.keys)
-                            require(j.getJSONArray("v").length() == declared.getValue(name).size); rows[name] = (rows[name] ?: 0) + 1 }
+                            val v=j.getJSONArray("v");val cols=declared.getValue(name)
+                            require(v.length()==cols.size);rows[name]=(rows[name]?:0)+1
+                            // Check the same immutable identity fields that apply() checks inside its
+                            // transaction. No records, settings or recovery markers are written.
+                            if(sql!=null&&name in historicalTables&&name !in mismatch&&!(DeviceLinkRepository.member&&name in SERVER_OWNED)){
+                                val keys=NATURAL.getValue(name).first
+                                val keyValues=keys.map{key->v.get(cols.indexOf(key)).takeIf{it!=JSONObject.NULL}}
+                                require(keyValues.all{it!=null})
+                                val values=(0 until v.length()).map{v.get(it).takeIf{x->x!=JSONObject.NULL}}
+                                try{verifyHistoricalIdentity(sql,name,cols,values,keys.joinToString(" AND "){it+" = ?"},keyValues)}
+                                catch(_:KnowledgeIdentityConflict){conflicts[name]=(conflicts[name]?:0)+1}
+                            }
+                        }
                         else -> error("unknown record")
                     }
                 }
@@ -181,8 +199,10 @@ object RecoveryRepository {
         } catch (e: Exception) { return fail("The file is not a recovery package this version can read.") }
         val here = DeviceLinkRepository.tlsAnchor()?.installation
         val hereInv = EquipmentIdentity.current(EquipmentIdentity.INVERTER)
-        return Review(true, null, created, counts, rows, unknown, mismatch, inst != null && here != null && inst != here,
-            inv != null && hereInv != null && inv != hereInv, if (DeviceLinkRepository.member) SERVER_OWNED.filter { (rows[it] ?: 0) > 0 }.toSet() else emptySet(), schema)
+        return Review(conflicts.isEmpty(),if(conflicts.isEmpty())null else "Restore blocked: historical knowledge identities disagree with this phone.",
+            created,counts,rows,unknown,mismatch,inst!=null&&here!=null&&inst!=here,
+            inv!=null&&hereInv!=null&&inv!=hereInv,if(DeviceLinkRepository.member)SERVER_OWNED.filter{(rows[it]?:0)>0}.toSet() else emptySet(),
+            schema,conflicts.toMap())
     }
 
     // ---------------------------------------------------------------- apply
@@ -284,7 +304,7 @@ object RecoveryRepository {
      */
     private val TERMINAL = mapOf("knowledge_item" to ("status" to setOf("CONTRADICTED", "REJECTED", "RETIRED")),
         "experience_episode" to ("outcomeStatus" to setOf("OBSERVED", "VERIFIED", "NOT_COMPARABLE", "EXPIRED")),
-        "ai_consultation" to ("validation" to setOf("ACCEPTED_AS_HYPOTHESIS", "REJECTED", "UNAVAILABLE")))
+        "ai_consultation" to ("validation" to setOf("ACCEPTED_AS_HYPOTHESIS", "REJECTED", "UNAVAILABLE", "RECOVERED_REVIEW", "RECEIPT_RECORDED", "DUPLICATE_RECEIPT", "DEFERRED")))
     private fun regresses(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, where: String, keyValues: List<Any?>): Boolean {
         if (t == "equipment_profile") {
             val ri = cols.indexOf("retiredAt"); if (ri < 0 || values[ri] != null) return false
@@ -300,12 +320,52 @@ object RecoveryRepository {
     /** Inserts, or replaces the existing row with the same natural key when this copy is newer. Returns true when anything changed. */
     /** A row's time: the first non-null of the listed columns ("answeredAt|createdAt": a consultation changes when it is answered). */
     private fun timeSql(updated: String) = updated.split("|").let { c -> if (c.size == 1) "`${c[0]}`" else "COALESCE(${c.joinToString { "`$it`" }})" }
+    private val historicalTables=setOf("experience_episode","knowledge_item","ai_consultation","equipment_profile")
+    private val revisionIdentity=listOf("scope","equipmentEpoch","topic","statement","parameters","applicability","origin","createdAt")
+    private fun normalizedValue(v:Any?):Any?=when(v){
+        null,JSONObject.NULL->null
+        is Boolean->v
+        is Number->v.toDouble()
+        is JSONObject->v.keys().asSequence().associateWith{normalizedValue(v.get(it))}
+        is JSONArray->(0 until v.length()).map{normalizedValue(v.get(it))}
+        else->v
+    }
+    private fun sameCell(a:Any?,b:Any?):Boolean {
+        fun n(v:Any?)=if(v is Boolean)if(v)1.0 else 0.0 else normalizedValue(v)
+        return n(a)==n(b)
+    }
+    private fun sameProvenance(a:Any?,b:Any?):Boolean {
+        if(sameCell(a,b))return true
+        return runCatching{
+            val x=JSONObject(a as String);val y=JSONObject(b as String)
+            x.remove("statusNote");y.remove("statusNote")
+            normalizedValue(x)==normalizedValue(y)
+        }.getOrDefault(false)
+    }
+    internal class KnowledgeIdentityConflict:IllegalStateException("Existing knowledge identity or original revision differs; explicit reconciliation required")
+    /** A conflicting natural key must not win on a wall-clock timestamp.
+     * A conflicting archive restore rolls back instead of rewriting history. */
+    private fun verifyHistoricalIdentity(sql:SupportSQLiteDatabase,t:String,cols:List<String>,values:List<Any?>,
+        where:String,keyValues:List<Any?>){
+        if(t !in historicalTables)return
+        val check=(listOf("installation")+(if(t=="knowledge_item")revisionIdentity+"provenance" else emptyList())).filter{it in cols}
+        if(check.isEmpty())return
+        sql.query("SELECT "+check.joinToString(",")+" FROM "+t+" WHERE "+where+" LIMIT 1",bind(keyValues)).use{c->
+            if(c.moveToFirst())check.forEachIndexed{i,k->
+                val old=cell(c,i,t,k);val incoming=values[cols.indexOf(k)]
+                val same=if(k=="provenance")sameProvenance(old,incoming) else sameCell(old,incoming)
+                if(!same)throw KnowledgeIdentityConflict()
+            }
+        }
+    }
+
     private fun upsertNewer(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, keys: List<String>, updated: String): Boolean {
         val ki = keys.map { cols.indexOf(it) }; val ui = updated.split("|").map { cols.indexOf(it) }
         if (ki.any { it < 0 } || ui.any { it < 0 }) return insertIgnore(sql, t, cols, values)
         val where = keys.joinToString(" AND ") { "`$it` = ?" }
         val existing = sql.query("SELECT ${timeSql(updated)} FROM `$t` WHERE $where LIMIT 1", bind(ki.map { values[it] })).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
         val incoming = ui.firstNotNullOfOrNull { (values[it] as? Number)?.toLong() } ?: return false
+        if(existing!=null)verifyHistoricalIdentity(sql,t,cols,values,where,ki.map{values[it]})
         if (existing != null && existing >= incoming) return false
         if (existing != null && regresses(sql, t, cols, values, where, ki.map { values[it] })) return false
         val data = cols.indices.filter { cols[it] != "id" }
@@ -321,22 +381,56 @@ object RecoveryRepository {
     private val stmts = HashMap<String, androidx.sqlite.db.SupportSQLiteStatement>()
 
     /** LAI-11: applies one replicated knowledge row (column name -> value) with the same newest-wins rule as a restore. */
-    @Synchronized internal fun upsertJson(db: HistoryDatabase, table: String, row: JSONObject): Boolean {
+    internal class KnowledgeScopeConflict: IllegalStateException("Knowledge row belongs to another installation or collides with its history")
+
+    @Synchronized internal fun upsertJson(db: HistoryDatabase, table: String, row: JSONObject,installation:String?=null): Boolean {
         val (keys, updated) = NATURAL[table] ?: return false
         val sql = db.openHelper.writableDatabase
         val cols = columns(sql, table).filter { it != "id" && row.has(it) }
-        if (keys.any { it !in cols } || updated.split("|").any { it !in cols }) return false
-        stmts.clear()
-        return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
+        if (keys.any { it !in cols } || updated.split("|").any { it !in cols }) {
+            require(installation==null){"Incomplete scoped knowledge row"}
+            return false
+        }
+        fun write():Boolean{
+            if(installation!=null){
+                if(row.opt("installation")!=installation)throw KnowledgeScopeConflict()
+                // A historical natural key may collide with another installation in a legacy DB.
+                // Keep both sources of evidence intact rather than overwriting the local record.
+                val where=keys.joinToString(" AND "){it+" = ?"}
+                val other=sql.query("SELECT installation FROM "+table+" WHERE "+where+" LIMIT 1",bind(keys.map{row.get(it)})).use{c->
+                    c.moveToFirst()&&(c.isNull(0)||c.getString(0)!=installation)
+                }
+                if(other)throw KnowledgeScopeConflict()
+            }
+            stmts.clear()
+            return upsertNewer(sql, table, cols, cols.map { c -> row.get(c).takeIf { it != JSONObject.NULL }.let { if (it is Boolean) (if (it) 1L else 0L) else it } }, keys, updated)
+        }
+        return if(installation==null)write() else db.runInTransaction(java.util.concurrent.Callable<Boolean>{write()})
     }
 
-    /** LAI-11: rows of [table] changed at or after [since] (its own time column), oldest first, as column -> value. */
-    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int): List<Pair<Long, JSONObject>> {
-        val (_, updated) = NATURAL[table] ?: return emptyList()
+    /** A stable key matches the exact natural key sent to the server. */
+    internal fun knowledgeKey(table:String,row:JSONObject):String=when(table){
+        "experience_episode"->row.getString("episodeKey")
+        "knowledge_item"->row.getString("knowledgeKey")+"@"+row.getInt("revision")
+        "ai_consultation"->row.getString("requestKey")
+        "equipment_profile"->row.getString("epochId")
+        "daily_summary"->row.getString("date")
+        else->error("Unknown portable table")
+    }
+    /** LAI-11: strict lexicographic keyset pagination, with the timestamp's ties ordered by natural key.
+     * The optional key permits existing inclusive-time readers. */
+    internal fun changedRows(db: HistoryDatabase, table: String, since: Long, limit: Int, afterKey:String?=null,installation:String?=null): List<Pair<Long, JSONObject>> {
+        val (keys, updated) = NATURAL[table] ?: return emptyList()
+        require(limit in 1..1000)
         val sql = db.openHelper.readableDatabase
         val cols = columns(sql, table)
         val time = timeSql(updated)
-        return sql.query("SELECT * FROM `$table` WHERE $time >= ? ORDER BY $time LIMIT $limit", arrayOf<Any>(since)).use { c ->
+        val key=keys.joinToString(" || '@' || "){ "CAST("+it+" AS TEXT)" }
+        val where=if(afterKey==null) "$time >= ?" else "($time > ? OR ($time = ? AND ($key) COLLATE BINARY > ?))"
+        val args=if(afterKey==null) arrayOf<Any>(since) else arrayOf<Any>(since,since,afterKey)
+        val scopeClause=if(installation==null) "" else {require("installation" in cols);" AND installation = ?"}
+        val bindArgs: Array<Any> = if(installation==null)args else args.toList().plus(installation).toTypedArray()
+        return sql.query("SELECT * FROM "+table+" WHERE ("+where+")"+scopeClause+" ORDER BY "+time+", ("+key+") COLLATE BINARY LIMIT "+limit,bindArgs).use { c ->
             buildList { while (c.moveToNext()) { val o = JSONObject(); cols.forEachIndexed { i, col -> if (col != "id") o.put(col, cell(c, i, table, col)) }
                 add(updated.split("|").first { !o.isNull(it) }.let { o.getLong(it) } to o) } }
         }

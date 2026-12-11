@@ -37,7 +37,7 @@ class MinuteHistory {
     if(typeof file!=='string'||!file||typeof isController!=='function'||
        !integer(maxRows,1,MAX_ROWS)||!integer(maxBytes,1024,MAX_BYTES))throw Error('Invalid history configuration');
     Object.assign(this,{file,now,isController,maxRows,maxBytes});
-    this.rows=[];this.byMinute=new Map();this.streamId=null;this.corrupt=false;this.fault=false;this.bytes=0;
+    this.rows=[];this.byMinute=new Map();this.rowByMinute=new Map();this.streamId=null;this.corrupt=false;this.fault=false;this.bytes=0;
     this.lock=acquireLock(file);
     try{
       if(fs.existsSync(file)&&fs.statSync(file).size>maxBytes){this.corrupt=true;return;}
@@ -82,7 +82,7 @@ class MinuteHistory {
     for(const s of e.samples){
       const sample=normalize(s);
       const row={rev:this.rows.length+1,by:e.by,generation:e.generation,receivedAt:e.receivedAt,sample};
-      this.rows.push(row);this.byMinute.set(sample.minute,canonical(sample));
+      this.rows.push(row);this.byMinute.set(sample.minute,canonical(sample));this.rowByMinute.set(sample.minute,row);
     }
     return true;
   }
@@ -119,6 +119,17 @@ class MinuteHistory {
     if(!this.replay(e)){this.fault=true;return {ok:false,reason:'history_fault'};}
     this.bytes+=size;
     return {ok:true,streamId:this.streamId,accepted:fresh.length,duplicates,rev:this.rows.length};
+  }
+  /** Internal chronological evidence lookup, independent of upload/receipt order.
+   * At most a day of minute keys is visited, including after journal replay.
+   * A late history upload must never hide today's live row or fabricate coverage. */
+  rowsInRange(from,to){
+    if(this.reason()||!integer(from,1,66666667)||!integer(to,from,66666667)||to-from>1440)return [];
+    const result=[];
+    for(let minute=from;minute<to;minute++){
+      const row=this.rowByMinute.get(minute);if(row)result.push(row);
+    }
+    return result;
   }
   read({streamId=null,after=0,limit=MAX_PAGE}={}){
     const reason=this.reason();if(reason)return {ok:false,reason};
