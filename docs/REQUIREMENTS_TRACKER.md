@@ -168,3 +168,12 @@ Extends G01–G08 and T01–T07. Nothing previously approved is dropped. Status 
 - F5 finding: the SDK reports `set_up=False` for the breaker and subscribes MQTT topics only for devices with that flag, so no device topic was subscribed. The monitor now forces the subscription (read-only) to test whether push then works. Result pending.
 - F7 interim (public sources only, no application filed): the SDK login uses Home Assistant's registered client. Home Assistant's own page says repeated re-authentication can follow a Tuya terms update, and community reports show frequent re-authorization and dead refresh tokens. Tuya's documented third-party route needs the integrator to host an authorization page. An independent free client registration for Solar Master is NOT established. Long-term free access is UNVERIFIED; fallback remains Tailscale or WireGuard to the home LAN.
 - Not yet verified: renewal across several 2 h cycles (first expected about 00:35 UTC), reboot survival (needs owner approval), 24 h record, decoding vs LAN and the Smart Life app.
+
+### Remote switch test via the Device Sharing SDK (12 December 2026, owner-authorized, from the Google VM)
+
+- Pre-check: breaker online, ON, fault 0, leakage test off. Owner confirmed presence, battery capacity and authorization before OFF; after the OFF he confirmed the breaker was physically OFF with no trip or alarm, then explicitly authorized ON.
+- One command each way, no retry (marker files). The test script used the saved login read-only and never renewed it; the monitor kept running.
+- OFF: Tuya accepted in 145 ms; MQTT push (switch) 678 ms after sending; REST showed OFF at 1836 ms; fault stayed 0.
+- ON: Tuya accepted in 142 ms; MQTT push (switch) 677 ms after sending; REST showed ON at 1772 ms; fault stayed 0.
+- Result: remote switching through the SDK works for the owner's breaker, VERIFIED once in each direction. Owner's physical confirmation of restored power is pending in chat. Limits not yet measured: failure behaviour, repeated use, behaviour when the breaker is offline, token expiry during a command, command ledger and fencing. This does not enable cloud switching in the product; it stays disabled (P15) until separately approved.
+- F5 resolved: after the monitor forced the missing MQTT subscription, push events arrive (initial burst plus switch changes).
