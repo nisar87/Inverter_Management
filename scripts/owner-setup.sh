@@ -80,7 +80,7 @@ stage_signing() {
     cp "$WORK/release.keystore" "$KS.new-password"
     echo "Saved the re-protected keystore as $KS.new-password. The new password is shown ONCE now, on this computer only."
     echo "Put it into your password manager with the keystore. Press Enter to show it; it is cleared afterwards."
-    read -r _; printf '%s\n' "$NEW_PW"; read -r -p "Recorded it? Press Enter to clear the screen." _; clear
+    read -r _; printf '%s\n' "$NEW_PW"; read -r -p "Recorded it? Press Enter to clear the screen." _; printf '\033c' || true
   fi
   say "Environment secrets (release environment only)"
   base64 < "$WORK/release.keystore" | tr -d '\n' | gh secret set KEYSTORE_BASE64 --env release --repo "$R"
