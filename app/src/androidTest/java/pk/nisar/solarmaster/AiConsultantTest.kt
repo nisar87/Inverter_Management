@@ -168,6 +168,7 @@ class AiConsultantTest {
         val now=1_800_000_000_000L
         val id="12345678-1234-1234-1234-123456789abc"
         Store.set("server_url","https://solar.example.com");Store.set("device_token_origin","https://solar.example.com");Store.deviceToken="tok"
+        AiRepository.optedIn=true // opt-in is scoped to the installation selected just above
         val inst=DeviceLinkRepository.installationScope();val bat="b".repeat(32)
         val epochs=mapOf("battery" to bat,"array" to "a".repeat(32))
         val p=Principle(PrincipleKind.NIGHT_DEMAND,mapOf("demandMarginFactor" to 1.2,"extraReservePct" to 3.0))
@@ -217,6 +218,7 @@ class AiConsultantTest {
         val now=start+86_400_000L
         val id="12345678-1234-1234-1234-123456789abc"
         Store.set("server_url","https://solar.example.com");Store.set("device_token_origin","https://solar.example.com");Store.deviceToken="tok"
+        AiRepository.optedIn=true // opt-in is scoped to the installation selected just above
         val inst=DeviceLinkRepository.installationScope()
         val campaign=IntensiveStatus("active","anthropic",id,start,start+25*86_400_000L,start+25*86_400_000L,
             2,"household_discovery",1,49,100_000_000,0,0,99_000_000,0,0,false,"claude-sonnet-5-5",null)
