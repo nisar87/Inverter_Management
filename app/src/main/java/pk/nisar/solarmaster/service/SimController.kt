@@ -62,10 +62,11 @@ object SimController {
         val remaining = meterState.active?.let { meterState.current(it, now) }
         val ageSec = st?.let { if (it.updateAgeMin !in 0..1440 || it.missing.isNotEmpty() || it.fetchedAt !in 1..now) null else it.updateAgeMin * 60 + (now - it.fetchedAt) / 1000 }
         val tuyaAge = if (!breakerKnown) null else (now - b.readAt) / 1000
-        val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 })
         val base = Policy()
         val liveSolar = st?.observedPvW?.takeIf { ageSec != null && ageSec in 0..180 }
         val liveLoad = st?.observedLoadW?.takeIf { ageSec != null && ageSec in 0..180 }
+        // The sustained test follows the real surplus (solar covering the load), not solar watts alone, so one dip in the load cannot count (audit M-8).
+        val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 }?.let { w -> if (liveLoad != null && w < liveLoad) 0.0 else w })
         val fresh = ageSec != null && ageSec in 0..180
         val dischargeW = if (!fresh) null else st?.let { x ->
             val a = x.observedDischargeA; val v = x.observedBattV
@@ -115,9 +116,9 @@ object SimController {
             (0..1).map { meterNow.current(it, now) }, meterNow.active,
             marginalPaisaPerKwh = runCatching { pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(meterNow.active, now) }.getOrNull(),
             pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,
-            policy = Policy(reservePct = profile.reservePct + (if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0) +
-                pk.nisar.solarmaster.data.ExperienceRecall.extraReservePct()),
-            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.correction(),
+            policy = Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct + (if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0) +
+                pk.nisar.solarmaster.data.ExperienceRecall.plannerExtraReservePct()),
+            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.plannerCorrection(),
             // LAI-FINAL-01: the other validated principles for the equipment in force (neutral when none).
             adjust = pk.nisar.solarmaster.data.ExperienceRecall.plannerAdjustments())
         runCatching { pk.nisar.solarmaster.data.ExperienceRecall.refresh(ctxPlan, now) }
@@ -138,7 +139,7 @@ object SimController {
             pumpEvidence = pumpEvidence,
             openCause = rec.openCauseNow(now),
             exceptionRemainingHundredths = exceptionRemaining(now),
-            pvVolt = st?.pvVolt?.takeIf { fresh && it.isFinite() && it > 0 }
+            pvVolt = st?.pvVolt?.takeIf { fresh && it.isFinite() && it >= 0 }   // 0 V is kept: 0 V with real watts is a contradiction and must veto an OFF candidate (audit H-2)
         ).let { DecisionPipeline.snapshot(it, intelligence, planIntent, DecisionPipeline.inWindow(now, night?.fromMinute, night?.toMinute)) }
         lastRequiredPct = required.pct
         lastPumpEvidence = pumpEvidence

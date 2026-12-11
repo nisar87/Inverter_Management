@@ -337,7 +337,8 @@ test('an explicit cap of zero disables spending and the configured cap is a ceil
   capped.setCap(500); assert.strictEqual(capped.cap, 500);
   const free = new AiBudget({ file: null });
   assert.strictEqual(free.cap, 500_000);
-  free.setCap(900_000); assert.strictEqual(free.cap, 900_000);
+  assert.throws(() => free.setCap(900_000), /Invalid cap/); // without the server's own higher limit, 0.50 stays the ceiling
+  free.setCap(300_000); assert.strictEqual(free.cap, 300_000);
 });
 
 test('the initial configured cap is validated', () => {
@@ -348,7 +349,7 @@ test('the initial configured cap is validated', () => {
 
 test('a journaled owner cap never exceeds the configured ceiling after restart', () => {
   const file = path.join(dir(), 'l.jsonl');
-  const a = new AiBudget({ file }); a.setCap(900_000); a.close();
+  const a = new AiBudget({ file, capMicroUsd: 900_000 }); a.setCap(900_000); a.close();
   const b = new AiBudget({ file, capMicroUsd: 100_000 });
   assert.strictEqual(b.cap, 100_000);
   b.close();
@@ -365,7 +366,7 @@ test('the reservation covers the schema and provider overhead', async () => {
 
 test('usage above the reserved bound is charged in full and suspends all further spending until the owner resumes', async () => {
   const file = path.join(dir(), 'l.jsonl');
-  const t = make(file, { provider: new Fake({ text: good, usage: { inputTokens: 5_000_000, outputTokens: 10 } }) });
+  const t = make(file, { cap: 100_000_000, provider: new Fake({ text: good, usage: { inputTokens: 5_000_000, outputTokens: 10 } }) });
   const r = await t.advisor.report({ kind: 'daily', period: '2026-12-08', evidence });
   assert.strictEqual(r.status, 'ok');
   assert.ok(r.costMicroUsd > estimateFor('daily', '2026-12-08', evidence));
@@ -373,7 +374,7 @@ test('usage above the reserved bound is charged in full and suspends all further
   assert.strictEqual((await t.advisor.report({ kind: 'daily', period: '2026-11-30', evidence: weekEv })).status, 'suspended');
   assert.strictEqual(t.provider.calls.length, 1);
   t.budget.close();
-  const again = make(file);                                                    // suspension survives a restart
+  const again = make(file, { cap: 100_000_000 });                              // suspension survives a restart
   assert.ok(again.budget.suspended);
   assert.strictEqual((await again.advisor.report({ kind: 'daily', period: '2026-12-06', evidence })).status, 'suspended');
   again.budget.resume(); assert.strictEqual(again.budget.suspended, null);

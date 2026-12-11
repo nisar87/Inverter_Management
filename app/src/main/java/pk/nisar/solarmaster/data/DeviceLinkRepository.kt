@@ -348,7 +348,20 @@ object DeviceLinkRepository {
             state.value = LinkState(); minuteReport.value=MinuteSyncReport()
         }
         incomingPairing.value = null
+        // A hold the owner set on this phone before joining must not silently turn into Auto (audit H-4): keep it until it is handed to the server.
+        Store.set("intent_carry", Store.s("intent_mode", "AUTO").takeIf { it == "KEEP_ON" || it == "KEEP_OFF" } ?: "")
         return null
+    }
+
+    /** Hands a hold from before pairing to the server once, only when the server still has no choice of its own (generation 0). */
+    fun carryIntent() {
+        val mode = Store.s("intent_carry", "").takeIf { it == "KEEP_ON" || it == "KEEP_OFF" } ?: return
+        if (!member) return
+        val seen = state.value.status?.intentGen ?: return
+        if (sharedIntent() == null) return
+        if (seen > 0L) { Store.set("intent_carry", ""); return }         // someone already decided on the server: never override it
+        pushIntent(Intent.valueOf(mode))
+        if (state.value.status?.intentGen?.let { it > 0L } == true) Store.set("intent_carry", "")
     }
 
     data class OwnerResult(val ok: Boolean, val message: String, val json: JSONObject? = null)
@@ -788,7 +801,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover(); FinancialBackupRepository.tick() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(15_000) { runCatching { carryIntent() } }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover(); FinancialBackupRepository.tick() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
     }
 
     /**

@@ -182,7 +182,10 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
 /** Solar string voltage: display and warning only. Limits are the Inverex Yukon 3.2 kW datasheet (max 500 V open circuit, MPPT 120-450 V, array 4000 W). No command path. */
 @Composable
 private fun SolarStringCard(st: Status?) {
-    val maxV = 500.0; val warnV = 480.0
+    // One set of limits for the card and the alerts: the system profile (audit H-2). Default: 500 V maximum, warning 15 V under it.
+    val sp = pk.nisar.solarmaster.core.SystemProfile.current(); val maxV = sp.pvOcV; val warnV = sp.pvAlertV
+    val vocCold = pk.nisar.solarmaster.core.PvStringEstimate.vocAt(Store.f("pv_panels", 0f).toInt(), Store.f("pv_voc_panel", 0f).toDouble(), Store.f("pv_temp_coeff", -0.27f).toDouble(), Store.f("pv_low_temp", 0f).toDouble())
+    val vocLevel = pk.nisar.solarmaster.core.PvStringEstimate.level(vocCold, maxV)
     val v = st?.pvVolt?.takeIf { it.isFinite() && it in 1.0..600.0 && st.pvAmp.isFinite() && !st.stale }
     val a = st?.pvAmp?.takeIf { it.isFinite() && it in 0.0..100.0 }
     var peakTenths by remember { mutableLongStateOf(Store.l("pv_peak_v10", 0L)) }
@@ -198,7 +201,12 @@ private fun SolarStringCard(st: Status?) {
     Section("Solar panels")
     if (v != null && v >= warnV)
         StatusBanner(Kind.Warning, "PV voltage is close to the limit", "${v.toInt()} V now. The inverter limit is ${maxV.toInt()} V. Ask your installer about the panel count in cold weather.", modifier = Modifier.padding(bottom = 8.dp))
+    if (vocLevel == pk.nisar.solarmaster.core.PvStringEstimate.Level.OVER)
+        StatusBanner(Kind.Warning, "Cold mornings may push the panels over the inverter limit", "Estimated ${vocCold!!.toInt()} V open circuit at ${Store.f("pv_low_temp", 0f).toInt()} °C. The inverter limit is ${maxV.toInt()} V. Ask your installer to check this before winter mornings.", modifier = Modifier.padding(bottom = 8.dp))
+    else if (vocLevel == pk.nisar.solarmaster.core.PvStringEstimate.Level.CLOSE)
+        StatusBanner(Kind.Warning, "Cold mornings come close to the inverter limit", "Estimated ${vocCold!!.toInt()} V open circuit at ${Store.f("pv_low_temp", 0f).toInt()} °C. The inverter limit is ${maxV.toInt()} V.", modifier = Modifier.padding(bottom = 8.dp))
     GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        RowItem("Cold-morning voltage (estimate)", vocCold?.let { "${it.toInt()} V" } ?: "Not checked", if (vocCold == null) "Enter the panel count and Voc in Settings, Inverter." else "Open circuit at ${Store.f("pv_low_temp", 0f).toInt()} °C. Your installer must confirm.")
         RowItem("Voltage now", v?.let { "${it.f1()} V" } ?: "Unavailable", "Inverter limit ${maxV.toInt()} V. Working range 120 to 450 V.")
         RowItem("Current now", a?.let { "${it.f1()} A" } ?: "Unavailable")
         RowItem("Highest voltage seen", if (peakTenths > 0) "${peak.f1()} V" else "Not recorded yet",

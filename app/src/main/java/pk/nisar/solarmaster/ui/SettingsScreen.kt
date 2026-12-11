@@ -158,7 +158,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Maximum panel power", "${n0(sp.pvMaxW)} W") { num("Maximum panel power (W)", "sp_pv_max_w", sp.pvMaxW.toFloat(), min = 100f) }
             RowItem("Panel working range, from", "${n0(sp.pvMinV)} V") { num("Panel working range, lowest (V)", "sp_pv_min_v", sp.pvMinV.toFloat(), min = 1f) }
             RowItem("Panel working range, to", "${n0(sp.pvMaxV)} V") { num("Panel working range, highest (V)", "sp_pv_max_v", sp.pvMaxV.toFloat(), min = 1f) }
-            RowItem("Maximum panel open-circuit voltage", "${n0(sp.pvOcV)} V", "The solar voltage alerts sit 15 V and 5 V under this") { num("Maximum panel open-circuit voltage (V)", "sp_pv_oc_v", sp.pvOcV.toFloat(), min = 50f) }
+            RowItem("Maximum panel open-circuit voltage", "${n0(sp.pvOcV)} V", "The solar voltage alerts and the Solar panels card use this (alerts 15 V and 5 V under it)") { num("Maximum panel open-circuit voltage (V)", "sp_pv_oc_v", sp.pvOcV.toFloat(), min = 50f) }
+            RowItem("Panels in the string", Store.f("pv_panels", 0f).takeIf { it >= 1f }?.let { "${it.toInt()}" } ?: "Not entered", "Panels connected one after another. Used to estimate the cold-morning voltage.") { num("Panels in the string", "pv_panels", Store.f("pv_panels", 0f), min = 0f, max = 40f) }
+            RowItem("One panel, open-circuit voltage (Voc)", Store.f("pv_voc_panel", 0f).takeIf { it > 0f }?.let { "${n0(it.toDouble())} V" } ?: "Not entered", "From the label on the back of a panel (Voc).") { num("One panel Voc (V)", "pv_voc_panel", Store.f("pv_voc_panel", 0f), min = 0f, max = 100f) }
+            RowItem("Voc change with cold", "${Store.f("pv_temp_coeff", -0.27f)} % per °C", "From the panel datasheet. Usually about -0.25 to -0.30.") { num("Voc temperature coefficient (% per °C, negative)", "pv_temp_coeff", Store.f("pv_temp_coeff", -0.27f), min = -1f, max = 0f) }
+            RowItem("Coldest morning expected", "${n0(Store.f("pv_low_temp", 0f).toDouble())} °C") { num("Coldest panel temperature (°C)", "pv_low_temp", Store.f("pv_low_temp", 0f), min = -30f, max = 30f) }
             RowItem("Maximum charging current", "${n0(sp.maxChgA)} A") { num("Maximum charging current (A)", "sp_max_chg", sp.maxChgA.toFloat(), min = 1f) }
             RowItem("Battery cut-off range", "${n0(sp.cutoffMinV)} to ${n0(sp.cutoffMaxV)} V") { num("Lowest cut-off the inverter allows (V)", "sp_cut_min", sp.cutoffMinV.toFloat(), min = 1f) }
             RowItem("Battery cut-off range, highest", "${n0(sp.cutoffMaxV)} V") { num("Highest cut-off the inverter allows (V)", "sp_cut_max", sp.cutoffMaxV.toFloat(), min = 1f) }
@@ -188,6 +192,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
             Text("Reads the energy counter of the Tuya breaker over your home Wi-Fi. This build cannot switch it.", color = C.dim, fontSize = T.cap)
             SwitchItem("Read the breaker", "Once a minute while the app checks the inverter", Store.b("tuya_on", false)) { Store.set("tuya_on", it) }
+            SwitchItem("Send the refresh signal", "About once a minute the app sends one harmless refresh signal (data point 106) so the breaker reports fresh numbers. Turn off if your electrician advises; readings may then be older.", Store.b("tuya_refresh", true)) { Store.set("tuya_refresh", it) }
             RowItem("Device ID", if (Store.tuyaId.isEmpty()) "Not set" else "Saved", "Kept in encrypted storage") {
                 edit = Edit("Device ID", "", "Paste the device ID", KeyboardType.Text) { if (it.length > 8) Store.tuyaId = it }
             }

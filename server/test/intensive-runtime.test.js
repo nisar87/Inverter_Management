@@ -34,7 +34,7 @@ function setup(t){
       assert.ok(!JSON.stringify(JSON.parse(options.body)).includes('fake-claude-for-test'));
       return new Response(JSON.stringify({type:'message',model,stop_reason:'end_turn',
         content:[{type:'text',text:JSON.stringify(sample)}],usage:{input_tokens:500,output_tokens:100}}),{status:200});
-    },defaultFile:file});
+    },defaultFile:file,markerFile:path.join(dir,'marker')});
   let rt=make();
   const budget=new AiBudget({now:()=>now,capMicroUsd:1000000});
   const advisor=new AiAdvisor({enabled:true,budget,prices:{inputUsdPerMTok:1,outputUsdPerMTok:4},
@@ -51,7 +51,7 @@ function setup(t){
       loadVA:null,loadW:700,loadPct:null,battV:24.8,chargeA:null,dischargeA:null,reportedSoc:null,pvV:null,pvW:0,temps:null,mode:null,faultCode:null,...reading}]}).ok);
   }
   t.after(()=>{rt?.close();history.close();fs.rmSync(dir,{recursive:true,force:true});});
-  return {get rt(){return rt;},ai,authority,shared,history,context,auth,env,file,a,b,record,
+  return {get rt(){return rt;},marker:path.join(dir,'marker'),ai,authority,shared,history,context,auth,env,file,a,b,record,
     advance:n=>{now+=n;},get calls(){return [claudeCalls,normalCalls];},
     restart:(over={})=>{rt.close();rt=make(over);return rt;}};
 }
@@ -582,4 +582,17 @@ test('unqualified day is not retroactively promoted after the two-hour grace per
   const final=f.rt.summary();assert.equal(final.status,'ok');assert.equal(final.report.dailyReviews,1);
   f.restart();assert.deepEqual(f.rt.summary(),final);
   assert.deepEqual(f.calls,[0,0]);
+});
+
+test('deleting both the ledger and its witness after an authorisation cannot open a second campaign',t=>{
+  const f=setup(t);
+  f.rt.authorize(f.auth);
+  assert.notEqual(f.rt.status().state,'not_authorized');
+  assert.ok(fs.existsSync(f.marker));
+  const rt=f.restart();
+  rt.close();
+  fs.rmSync(f.file,{force:true});fs.rmSync(f.file+'.witness',{force:true});
+  const again=f.restart();
+  assert.notEqual(again.status().state,'not_authorized');
+  assert.throws(()=>again.authorize(f.auth));
 });

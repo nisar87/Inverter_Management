@@ -2,7 +2,8 @@
 // Single-controller authority and shared manual intent for one installation.
 // Identity: every phone holds a random credential issued once by the owner at enrollment. Only its SHA-256 hash is
 // stored. Callers are identified by that credential (authenticate()), never by an id they claim in a request body.
-// Exactly one enrolled device is the controller. Viewers can only REQUEST intent. Authority changes only by an
+// Exactly one enrolled device is the controller. Every enrolled phone is one of the owner's own and may set Keep ON / Keep OFF and open a
+// budget exception (the owner decides which phones to enrol); only the controller acts on equipment. Authority changes only by an
 // explicit two-step transfer or an owner-acknowledged takeover; nothing is automatic. Every change is journaled before
 // it takes effect, and generations fence stale actors.
 // Limit: fencing only binds actors that ask this host. A phone that switches equipment without consulting it cannot be

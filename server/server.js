@@ -79,8 +79,9 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
   };
 
   const handle = async (req, res) => {
-    // One owner, one passcode: lock out by account, not by network address (behind a proxy every visitor shares one address).
-    const ip = 'owner';
+    // Lock out per network address, so a stranger's wrong guesses cannot lock the owner out (audit M-4). Behind a proxy that
+    // hides addresses everyone shares one counter, as before. The owner can still revoke a phone from the local network.
+    const ip = req.socket?.remoteAddress || 'unknown';
     if (req.method === 'GET' && req.url === '/') return send(res, 200, page, 'text/html; charset=utf-8');
     if (req.method === 'POST' && req.url === '/api/login') {
       let pass = ''; try { pass = JSON.parse(await readBody(req)).passcode; } catch (e) { /* bad body */ }
@@ -462,7 +463,8 @@ if (require.main === module) {
   const vault = { current: () => vaultCurrent };
   const { createIntensiveRuntime } = require('./intensive-runtime');
   const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,vaultState,openAiConfigured:!!ai?.advisor.enabled,
-    defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl')});
+    defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl'),
+    markerFile:vaultStateFile(e)+'.intensive-authorized'});
   const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {

@@ -47,7 +47,7 @@ class MeterAccountingTest {
     @Test fun calendarRenewsWithoutResettingBilling() {
         val start = MeterAccounting.startOf(day.withDayOfMonth(1).plusMonths(1))
         val r = listOf(obs(0, 1000), CounterObservation(start-60_000, 1100, 0, 1), CounterObservation(start+60_000, 1200, 0, 1))
-        val a = allowance(0, r, anchor(1000), anchor(16000))
+        val a = allowance(0, r, anchor(1000), anchor(16000, day))
         assertEquals(100L, a.calendar!!.upper)
         assertEquals(800L, a.remaining)
         assertEquals(0L, a.calendar.assigned)
@@ -68,5 +68,16 @@ class MeterAccountingTest {
         assertEquals(100L, a.calendar!!.assigned)
         assertEquals(4000L, a.calendar.uncertain)
         assertEquals(12900L, a.remaining)
+    }
+
+    @Test fun theBillingWindowEndsAtTheNextReadingDate() {
+        val periodStart = day.withDayOfMonth(1)
+        val nextReading = MeterAccounting.startOf(periodStart.plusMonths(1))
+        val r = listOf(CounterObservation(nextReading - 60_000, 5000, 0, 1), CounterObservation(nextReading + 60_000, 5100, 0, 1),
+            CounterObservation(nextReading + 120_000, 5300, 0, 1))
+        val bill = UsageAnchor(nextReading - 3_000_000, periodStart, 15000)       // the old cycle had used 150.00 kWh
+        val a = MeterAccounting.allowance(0, r, anchor(0), bill, nextReading + 150_000)
+        assertEquals(periodStart.plusMonths(1), a.billStart)
+        assertEquals(200L, a.billing!!.assigned)                                   // only what came after the reading date
     }
 }

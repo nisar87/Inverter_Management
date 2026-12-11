@@ -68,6 +68,10 @@ object ExperienceRecall {
     }
     /** The demand correction the planner uses: the larger of what similar nights showed and a validated hypothesis. Never below 1. */
     fun correction(): Double = maxOf(assessment?.demandCorrection ?: 1.0, hypothesis?.second?.demandMarginFactor ?: 1.0).coerceIn(1.0, CaseBasedReasoning.MAX_CORRECTION)
+    /** What the plan uses. A validated suggestion (hypothesis, including an AI one) counts only when the owner turned the switch on. What similar nights showed always counts. */
+    fun plannerCorrection(): Double = if (Store.b("ai_plan_adjust", false)) correction()
+        else (assessment?.demandCorrection ?: 1.0).coerceIn(1.0, CaseBasedReasoning.MAX_CORRECTION)
+    fun plannerExtraReservePct(): Double = if (Store.b("ai_plan_adjust", false)) extraReservePct() else 0.0
     fun extraReservePct(): Double = (hypothesis?.second?.extraReservePct ?: 0.0).coerceIn(0.0, 15.0)
     /** For tests and for the outcome bookkeeping. */
     internal fun set(a: SituationAssessment?, h: Pair<Int, PlanningHypothesis>?, p: Map<PrincipleKind, Pair<Int, Principle>> = emptyMap()) {
