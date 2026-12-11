@@ -47,7 +47,7 @@ class MeterAccountingTest {
     @Test fun calendarRenewsWithoutResettingBilling() {
         val start = MeterAccounting.startOf(day.withDayOfMonth(1).plusMonths(1))
         val r = listOf(obs(0, 1000), CounterObservation(start-60_000, 1100, 0, 1), CounterObservation(start+60_000, 1200, 0, 1))
-        val a = allowance(0, r, anchor(1000), anchor(16000))
+        val a = allowance(0, r, anchor(1000), anchor(16000, day))
         assertEquals(100L, a.calendar!!.upper)
         assertEquals(800L, a.remaining)
         assertEquals(0L, a.calendar.assigned)
