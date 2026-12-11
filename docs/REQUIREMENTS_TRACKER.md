@@ -95,3 +95,34 @@ Simulate a temporary utility-current recovery after a measured prolonged AC-inpu
 ## Final integration checkpoint — 10 December 2026
 
 Owner approved final software integration. Exact independently verified source heads: architecture 81728e9b2c9f3f6156f470408d698ef2c848ced2 (48423783301); product 9bcf560d5afe596c0d9703c827b4e0df219c46ce (48339958102, 48339958155); quality 5a050c53cc128a12d81eb6b58b4fe7280403dff9 (48420212493, 48420212498, 48420212577). B03 follow-up passed at the product head. New final integration branch preserves the previous integration checkpoint and all source histories. See FINAL_INTEGRATION_PROGRESS.md for reconciliation and remaining gates. Independent success is not combined acceptance; all combined tests, remaining architecture/product requirements and owner/physical commissioning remain open.
+
+## Owner amendments — 12 December 2026 (recorded; NOT implemented)
+
+Status of everything below: requirement recorded in the master specification only. No code, deployment, paid resource or physical switching exists for these items. Existing electrical safety rules and commissioning gates are unchanged. A new architecture integration follows the Tuya and server feasibility checks and must not rebuild working functionality without need.
+
+### Account-centric configuration, permanent intelligence and device migration (G01-G07)
+
+- G01 Account-centric: the product is tied to the owner's authenticated account and solar installation, not to one phone. The server is the authoritative source of configuration, history, learned intelligence, automation state and device authorization.
+- G02 Zero manual setup on a new phone: after sign-in only, restore preferences, installation and inverter configuration, Tuya link (where still valid), AI configuration (credentials stay server-side, never shown to a phone), charging preferences and adaptive intelligence, consumption/generation and weather history, learned forecast models, automation rules, schedules, thresholds, manual overrides, outstanding automation state, dashboard and notification settings. No manual server URL, IP, device ID or key entry. The server endpoint must be discovered automatically and survive a change of the VM IP address.
+- G03 Single authoritative controller: the controller is separate from any phone. The server is the eventual automation authority, subject to all safety, connectivity and commissioning rules. Phones are authenticated interfaces, not competing controllers. Until safe server execution is proven, keep the existing authorized local-control mechanism and prevent competing commands. Keep one shared command ledger, configuration version, manual-override state and energy ledger.
+- G04 Primary-phone migration: exactly one primary phone at a time; transfer atomically revokes the old device's control; old devices may keep monitoring or be revoked; delayed commands from a previous primary are rejected; recovery works when the old phone is lost or broken; audit trail of registration, authorization, migration and revocation.
+- G05 Sync and offline: versioned configuration, incremental sync; local data is a cache, not a competing source of truth; offline view shows freshness; stale configuration or telemetry never authorizes electrical switching.
+- G06 Security and disaster recovery: encrypted credentials and tokens, authenticated HTTPS, no secrets on unauthorized phones, device revocation and account recovery, automatic encrypted backups (configuration, history, learned intelligence, automation state), restore verified on a clean server, no duplicate commands, no duplicate energy counting, no competing controllers, and a recovered server never replays expired or pending electrical commands.
+- G07 Acceptance: test with a freshly installed app with no local data; verify full restore after sign-in, primary migration, old-device revocation, simultaneous phones, lost-phone recovery, offline sync, server restart and disaster recovery.
+
+### Hybrid Tuya connectivity (T01-T07)
+
+- T01 The breaker must stay visible when the phone is on another network. Prefer a fresh validated LAN reading; fall back automatically to a cloud reading; return to LAN after stable recovery.
+- T02 Direction changed by the owner on 12 December: do not build on the Tuya IoT Core trial (it expires 8 January 2027). Investigate the official Tuya Device Sharing SDK (Smart Life QR authorization, MQTT push) first. If that is insufficient, investigate a Tailscale or WireGuard path so the server uses the existing LAN protocol. Nothing may require a new subscription without the owner's approval.
+- T03 Feasibility must show, before any large build: which data points the real breaker exposes; MQTT reconnection; authorization renewal; missed events; stale readings; energy-counter resets; comparison with LAN readings and the Smart Life app; licence, terms and long-term cost.
+- T04 Energy accounting is persistent and deduplicated so units are neither lost nor counted twice when the source changes (identity, report timestamp, raw value; reject resets and out-of-order input; no interpolation across uncertain boundaries).
+- T05 Stale cloud telemetry is never used for safety-critical switching decisions. Cloud-based breaker switching is architecture-ready only and stays disabled in this release.
+- T06 Phone-off autonomous operation stays in the master specification. Its activation is deferred until a safe and reliable architecture is proven.
+- T07 One authoritative controller across all installed phones; the existing local automation and all safety requirements are preserved.
+
+### Server feasibility findings (12 December 2026, read-only)
+
+- A VM (e2-micro, free-tier type and region, standard disk about 10 GB, about 1 GB RAM, no swap) exists and runs. The Solar Master server software is NOT installed on it and its service is inactive.
+- From the VM, IPv4 reaches GitHub, Smart Solar, the Tuya EU API gateways and the AI provider. IPv6 fails to all of them because the VM has no global IPv6 address; GitHub itself has no IPv6.
+- The VM carries an ephemeral external IPv4 address. Google lists in-use external IPv4 on a standard VM at 0.005 USD per hour (about 3.65 USD per month); the free tier does not cover it. A zero-cost continuous server is therefore NOT established. Owner approval is required for this charge or for any alternative; no paid resource was allocated by this work.
+- Open: Tuya QR/Device Sharing proof (needs the owner's Smart Life authorization), data points of the real breaker, LAN comparison, phone-to-server tests on Wi-Fi and mobile data, billing alert configuration.
