@@ -103,3 +103,20 @@ matters, and every stage ends by reading the settings back **from GitHub** (`scr
 4. `scripts/owner-setup.sh after-release`.
 5. Choose the server machine; Google console steps; `scripts/owner-setup.sh diagnostics`.
 6. Install the APK on your phone and enroll; then live verification can begin.
+
+## Status on 2026-12-11 (read back from GitHub and the running systems; nothing here is assumed)
+Done and verified
+- [x] Repository public. Secret scanning and push protection on. `main` protected: pull request, checks `build` and `android-device`, strict, admins, linear history, no force-push or deletion.
+- [x] Signing secrets exist only in the `release` environment (main only, one reviewer). No repository-level secrets. Signing certificate SHA-256 `109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261`.
+- [x] v2.0 merged by pull request #1 and published as release v1.0.368 (signing, release-verify and publish all passed).
+- [x] Diagnostics repositories `solar-master-intake` and `solar-master-ledger` are private. Public key set; reviewed intake tools pinned.
+- [x] Free Google Cloud project `solar-master-server` with a $1 budget alert and an idle e2-micro VM (Standard 10 GB disk). Nothing installed on it yet.
+- [x] Backup setup fixed (progress message, detailed setup logs, "Make a new recovery key"); front page shortened; settings grouped. See the redesign branch.
+
+Not done (and why)
+- [ ] First real diagnostics upload, reader keys `GDRIVE_SA_JSON` and `LEDGER_PUSH_TOKEN`: need the owner to create them. Nothing depends on them until the first upload.
+- [ ] Server install and phone-through-server: script and guide are ready (`server/deploy/bootstrap-debian.sh`, `docs/SERVER_FREE_VM.md`). The owner types every secret on the server.
+- [ ] Paid AI: OFF everywhere. No key entered. Needs the owner's separate approval of spending, a Claude Console key, and an allowance authorized in the server dashboard.
+- [ ] Real Drive backup/restore on a phone, real provider call, real credit eligibility, phone visual and accessibility review: not provable without live services.
+- [ ] Scheduled maintenance with publishing: not created. `MAINTENANCE_AUTOPUBLISH` unset. A read-only diagnostics reader task exists and cannot change code or settings.
+- Electrical control stays off (`NoActuator`).
