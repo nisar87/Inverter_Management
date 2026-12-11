@@ -138,6 +138,10 @@ object PlanOutcomeRepository {
             }
             // Existing significant daytime opportunities get first consideration, then ordinary campaign discovery.
             if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
+            if(activeCampaign && campaign!=null && (campaign.slot(now)?:0L)>=48L && still())runCatching {
+                AiConsultant.consult(db,"CAMPAIGN_DAILY_REVIEW",JSONObject(),current.installation,now,evidenceFor(),::still,
+                    expectedCampaign=campaign.campaignId)
+            }
             // Intensive discovery uses the same worker and validation pipeline, including before night forecasts exist.
             // The server owns actual cadence and measured observation qualification.
             if(activeCampaign && ctx!=null && plan!=null && still() && System.currentTimeMillis()-ctx.atMs in 0..120_000L) runCatching {

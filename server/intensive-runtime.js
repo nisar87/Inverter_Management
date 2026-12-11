@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
+const { buildReview,reviewEvidence } = require('./intensive-review');
 const { IntensiveAdvisor } = require('./intensive-advisor');
 const { createClaudeProvider } = require('./ai-claude');
 const { createClaudePricing } = require('./ai-claude-pricing');
@@ -93,6 +94,8 @@ class IntensiveRuntime {
   status() {
     const configured=this.configurationValid();
     const s=this.campaign.status();
+    if(configured)this.captureReviews(s);
+    s.dailyReviews=this.campaign.dailyReviews?.size??0;
     const healthy=configured && s.state!=='reconciliation_required';
     const normalAllowed=healthy && s.state==='complete' && !stoppedUnsafely.has(s.completionReason) &&
       this.campaign.authorization?.returnOpenAi===true && this.openAiConfigured===true;
@@ -100,6 +103,22 @@ class IntensiveRuntime {
     return {...s,state,configured,normalAllowed,
       provider:healthy && s.state==='active'?'anthropic':normalAllowed?'openai':'local',
       model:healthy && s.state==='active'?this.pricing.model:null,configuredClaudeModel:this.pricing.model};
+  }
+  captureReviews(s){
+    for(let day=1;day<=s.daysCompleted;day++){
+      if(this.campaign.dailyReviews?.has(day))continue;
+      const review=buildReview({campaign:this.campaign,history:this.history,shared:this.shared,day,now:this.now()});
+      if(review)this.campaign.recordReview(review);
+    }
+  }
+  reviews(){
+    const s=this.status();
+    if(s.state==='reconciliation_required')return {status:s.state};
+    const reviews=[...this.campaign.dailyReviews?.values()??[]].map(review=>{
+      const analysis=[...this.campaign.reports.values()].find(v=>v.reviewDay===review.day);
+      return {review,analysis:analysis&&!analysis.validationHold?{interpretation:analysis.response.interpretation,missingInformation:analysis.response.missingInformation,measurements:analysis.response.measurements,confidence:analysis.response.confidence,model:analysis.model}:null};
+    });
+    return {status:'ok',campaignId:s.campaignId,reviews};
   }
   normalAllowed(){return this.status().normalAllowed===true;}
   authorize(body){
@@ -114,16 +133,18 @@ class IntensiveRuntime {
   }
   stop(){if(!this.campaign.checkIntegrity())throw Error('campaign unavailable');this.campaign.stop('owner_stopped');return this.status();}
   observe(context){
+    this.shared=context.shared;
     if(!this.configurationValid() || !this.campaign.authorization || context.history?.streamId!==this.historyStream)return false;
     const q=qualifyObservation({...context,now:this.now()});
     return !!q && this.campaign.observe({...q,real:true,qualified:true,authoritative:true});
   }
   async consult(body, context) {
     if(!this.configurationValid())return {status:'reconciliation_required'};
+    this.shared=context.shared;
     const s=this.status();
     if(body?.providerMode==='normal' || (body?.providerMode==='intensive' && body.campaignId!==s.campaignId))
       return {status:'campaign_changed'};
-    if(body?.trigger==='CAMPAIGN_DISCOVERY' && body?.providerMode!=='intensive')return {status:'invalid_request'};
+    if(['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW'].includes(body?.trigger) && body?.providerMode!=='intensive')return {status:'invalid_request'};
     const {authority,shared,history,id,generation,credential}=context;
     if(history?.streamId!==this.historyStream)return {status:'reconciliation_required'};
     const authTag=authority?.advisoryAuthorityTag(id,generation), epoch=equipmentTag(shared);
@@ -138,21 +159,30 @@ class IntensiveRuntime {
     // Derive the observed fields here, independently of the requesting phone's evidence.
     const measured=observationSummary({...context,now:this.now()});
     if(!measured)return {status:'no_qualified_observation'};
-    const evidence={...body?.evidence,...measured};
+    let reviewDay=null;
+    let evidence={...body?.evidence,...measured};
+    if(body?.trigger==='CAMPAIGN_DAILY_REVIEW'){
+      reviewDay=s.daysCompleted;
+      if(s.state!=='active'||reviewDay<1||body.reviewDay!==reviewDay)return {status:'invalid_review_day'};
+      const review=this.campaign.dailyReviews?.get(reviewDay);
+      if(!review||review.pairedMinutes*2<review.expectedMinutes)return {status:'insufficient_coverage'};
+      // The day, all measured aggregates and comparison counts are derived here. No phone can fabricate them.
+      evidence={currentPrinciples:body?.evidence?.currentPrinciples,...measured,...reviewEvidence(review)};
+    }
     // Event-rate privilege is intentionally not granted from phone-supplied trigger or flags.
-    return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch});
+    return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch,reviewDay});
   }
   close(){this.campaign.close();}
 }
 function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
-  normalAllowed:()=>false,authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
+  normalAllowed:()=>false,reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
   observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
 
 /** Startup never authorizes or dispatches. An existing ledger, restored Claude configuration,
  * or explicit runtime flag opts this installation into the safety gate even if incomplete.
  * The local witness detects one-sided missing/rolled-back state; simultaneous loss of both
  * still requires human reconciliation and no automatic renewal. Off-host ledger recovery is separate. */
-function createIntensiveRuntime({env=process.env,installation,history,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false}) {
+function createIntensiveRuntime({env=process.env,installation,history,shared=null,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false}) {
   const file=env.INTENSIVE_LEDGER_FILE || defaultFile || path.join(__dirname,'intensive-campaign.jsonl');
   const guardFile=file+'.witness';
   const requested=!!(env.INTENSIVE_LIVE_ENABLED || env.INTENSIVE_LEDGER_FILE || env.ANTHROPIC_API_KEY || env.CLAUDE_MODEL ||
@@ -170,7 +200,7 @@ function createIntensiveRuntime({env=process.env,installation,history,now=Date.n
     const binding=digest({installation,stream:history.streamId,model:pricing.model,inputPrice,outputPrice,key:env.ANTHROPIC_API_KEY});
     campaign=new IntensiveCampaign({file,guardFile,installation,now});
     const runtime=new IntensiveRuntime({campaign,pricing,provider,binding,liveEnabled:true,history,openAiConfigured:openAiConfigured===true,now});
-    Object.assign(runtime,{inputPrice,outputPrice});
+    Object.assign(runtime,{inputPrice,outputPrice,shared});
     return runtime;
   } catch(_){campaign?.close();return unavailable();}
 }

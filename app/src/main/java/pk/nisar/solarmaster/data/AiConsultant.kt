@@ -108,11 +108,15 @@ object AiConsultant {
         if(expectedCampaign!=null && (slot==null || campaign?.campaignId!=expectedCampaign))return "campaign_changed"
         if(linked && slot==null && (statusAtStart?.enabled!=true || campaign?.normalAllowed==false)) return "campaign-inactive"
         val day=MeterAccounting.date(now).toString()
-        val requestKey=if(slot!=null) campaign!!.attemptKey(installation,now)!! else "$installation|$t|$day"
+        val reviewDay=if(t=="CAMPAIGN_DAILY_REVIEW") slot?.let{(it/48).toInt()} else null
+        if(t=="CAMPAIGN_DAILY_REVIEW" && (reviewDay==null||reviewDay<1))return "invalid_review_day"
+        val requestKey=if(reviewDay!=null) installation+"|il-daily|"+campaign!!.campaignId+"|"+reviewDay
+            else if(slot!=null) campaign!!.attemptKey(installation,now)!! else "$installation|$t|$day"
         if(db.experience().consultation(requestKey)!=null)return if(slot!=null) "already-slot" else "already-today"
         val body=JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger",t).put("evidence",evidence.put("currentPrinciples",currentPrinciples()))
         if(linked)body.put("providerMode",if(slot!=null) "intensive" else "normal")
         if(slot!=null)body.put("campaignId",campaign!!.campaignId)
+        if(reviewDay!=null)body.put("reviewDay",reviewDay)
         // Recorded before it is sent: an interruption leaves a PENDING row, never a silent repeat.
         val inserted=db.experience().insertConsultation(AiConsultation(requestKey = requestKey, installation = installation, trigger = t, schemaVersion = 2, evidence = body.toString(),
             provider = null, model = null, response = null, validation = "PENDING", validationReason = "", costMicroUsd = null, createdAt = now, answeredAt = null))
@@ -126,7 +130,8 @@ object AiConsultant {
         val c=payload?.optJSONObject("consultation")
         val receipt=if(slot!=null) payload?.optString("key")?.takeIf { it.matches(Regex("il:[a-f0-9]{56}")) } else null
         val matchingCampaign=slot==null || (receipt!=null && c!=null && c.optString("provider")=="anthropic" &&
-            c.optString("campaignId")==campaign?.campaignId && c.optString("model")==campaign?.model && !c.has("validationHold"))
+            c.optString("campaignId")==campaign?.campaignId && c.optString("model")==campaign?.model && !c.has("validationHold") &&
+            (reviewDay==null||c.optInt("reviewDay",-1)==reviewDay))
         val reply=if(status in setOf("ok","cached") && matchingCampaign) c?.optJSONObject("response")?.let { ConsultCodec.parse(it, ConsultCodec.SCHEMA2) } else null
         if (reply == null) {
             Diag.warn(DiagCat.AI, "consult.unanswered", ctx = mapOf("status" to status, "validated" to false))

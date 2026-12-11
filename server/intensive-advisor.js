@@ -37,24 +37,27 @@ class IntensiveAdvisor {
   /** equipmentEpoch is a trusted opaque server-side identity used only in the local deduplication hash.
    * No installation or equipment identifiers are sent to Claude. The controller generation is NOT in the hash:
    * transfer alone must not create a new paid question. */
-  async consult(req, { current, equipmentEpoch, signal, eventQualified: reqEventQualified = false } = {}) {
+  async consult(req, { current, equipmentEpoch, signal, eventQualified: reqEventQualified = false, reviewDay = null } = {}) {
     if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
     if (typeof equipmentEpoch !== 'string' || !equipmentEpoch || equipmentEpoch.length > 160) return deny('unknown_equipment');
     const clean = sanitizeConsultation(req, true);
     if (!clean || clean.schema !== CONSULT2_VERSION) return deny('invalid_request');
-    const key = fingerprint(clean, equipmentEpoch);
     let status;
     try { status = this.campaign.status(); } catch (_) { return deny('ledger_error'); }
     if (status.state !== 'active') return deny(status.state);
+    const daily=clean.trigger==='CAMPAIGN_DAILY_REVIEW';
+    if(daily && (!Number.isInteger(reviewDay)||reviewDay<1||reviewDay!==status.daysCompleted||clean.evidence.reviewDay!==reviewDay))return deny('invalid_review_day');
+    const key=daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch);
     const focus = PHASE_FOCUS[status.phase];
     if (!focus) return deny('invalid_campaign_phase');
     const system = CONSULT2_SYSTEM + ' Campaign priority: ' + focus +
       ' Significant anomalies take precedence regardless of phase. Distinguish measured observations from hypotheses and unresolved uncertainty. ' +
-      'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts.';
+      'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts.'+
+      (daily?' Review this completed campaign day: compare measured coverage, sampled load and generation, battery behavior, plan comparisons, knowledge revisions and unresolved measurements. Sample energy is NOT a complete-day or whole-house total. Discuss missed opportunities only if supported; distinguish simulation, hypothesis and measured outcomes. Suggest the next evidence to collect.':'');
     const user = JSON.stringify(clean);
     // Essential describes priority, not proof of a newly observed event. A caller may supply a trusted
     // event qualification in a later production integration; absent that, use the regular opportunity cadence.
-    const kind = ESSENTIAL_TRIGGERS.has(clean.trigger) && reqEventQualified === true ? 'event' : 'routine';
+    const kind = daily?'daily':ESSENTIAL_TRIGGERS.has(clean.trigger) && reqEventQualified === true ? 'event' : 'routine';
     let reserve, r;
     try {
       reserve = this.pricing.reserve(this.maxOutputTokens);
@@ -90,7 +93,7 @@ class IntensiveAdvisor {
     const hold = stale ? 'authority_or_equipment_changed' : !actual || actual.anomalous || actual.microUsd > reserve ? 'usage_unreconciled' : null;
     const consultation = parsed ? { kind:'consultation', trigger:clean.trigger, response:parsed, provider:'anthropic',
       model:reply.model === this.pricing.model ? reply.model : null, generatedAt:new Date(this.campaign.now()).toISOString(),
-      evidence:clean.evidence, campaignId:status.campaignId, phase:status.phase,
+      evidence:clean.evidence, campaignId:status.campaignId, phase:status.phase, ...(daily?{reviewDay}:{}),
       costMicroUsd:actual?.microUsd ?? reserve, costEstimated:!actual || actual.estimated,
       ...(hold ? { validationHold:hold } : {}) } : undefined;
     try {

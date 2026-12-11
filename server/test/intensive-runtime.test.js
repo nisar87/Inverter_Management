@@ -173,3 +173,40 @@ test('provider mode and campaign identity prevent stale requests spending the wr
   assert.equal((await f.rt.consult({...req,providerMode:'intensive',campaignId:'old-campaign'},f.context)).status,'campaign_changed');
   assert.deepEqual(f.calls,[0,0]);
 });
+
+
+test('daily reviews preserve partial coverage, survive restart and never authorize paid analysis on sparse data',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  f.advance(DAY);f.record();f.rt.observe(f.context);
+  const saved=f.rt.reviews();assert.equal(saved.status,'ok');assert.equal(saved.reviews.length,1);
+  const r=saved.reviews[0].review;
+  assert.equal(r.day,1);assert.equal(r.expectedMinutes,1440);assert.equal(r.pairedMinutes,1);
+  assert.equal(r.loadSampleKwh,0.012);assert.equal(r.pvSampleKwh,0);
+  assert.equal(r.chargeSampleAh,null);assert.equal(saved.reviews[0].analysis,null);
+  const body={schema:'consult-2',trigger:'CAMPAIGN_DAILY_REVIEW',providerMode:'intensive',
+    campaignId:f.rt.status().campaignId,reviewDay:1,evidence:{reviewPairedMinutes:1440}};
+  assert.equal((await f.rt.consult(body,f.context)).status,'insufficient_coverage');
+  assert.deepEqual(f.calls,[0,0]);
+  f.restart();assert.deepEqual(f.rt.reviews(),saved);
+});
+
+test('completed qualified day gets one separately reserved review and its server evidence survives restart',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  f.advance(DAY);f.record();
+  const template=f.history.rows[0].sample;
+  for(let i=1;i<=720;i+=60){
+    const samples=Array.from({length:60},(_,j)=>({...template,minute:T/60000+i+j}));
+    assert.ok(f.history.append(A,{streamId:f.history.streamId,generation:f.context.generation,samples}).ok);
+  }
+  f.rt.observe(f.context);
+  const body={schema:'consult-2',trigger:'CAMPAIGN_DAILY_REVIEW',providerMode:'intensive',
+    campaignId:f.rt.status().campaignId,reviewDay:1,evidence:{reviewLoadSampleKwh:999}};
+  const answer=await f.rt.consult(body,f.context);
+  assert.equal(answer.status,'ok');assert.equal(answer.consultation.reviewDay,1);
+  assert.equal(answer.consultation.evidence.reviewPairedMinutes,721);
+  assert.equal(answer.consultation.evidence.reviewLoadSampleKwh,8.412);
+  assert.deepEqual(f.calls,[1,0]);
+  assert.equal((await f.rt.consult(body,f.context)).status,'cached');
+  f.restart();assert.equal(f.rt.reviews().reviews[0].analysis.interpretation,sample.interpretation);
+  assert.deepEqual(f.calls,[1,0]);
+});

@@ -6,6 +6,7 @@ const { AiBudget, validCap, monthOf } = require('./ai-budget');
 const { randomUUID, createHash } = require('crypto');
 const fs = require('fs');
 const { writeAtomic } = require('./vault');
+const { validReview } = require('./intensive-review');
 const DAY = 86400000, SLOT = 30 * 60000, FRESH = 120000, DURATION = 25 * DAY;
 const PHASES = ['household_discovery', 'battery_and_charging', 'energy_and_finance', 'advanced_decisions', 'knowledge_consolidation'];
 const KINDS = new Set(['routine', 'event', 'daily']);
@@ -107,6 +108,10 @@ class IntensiveCampaign extends AiBudget {
           timestamp(e.observedAt) && e.observedAt <= e.at && e.at - e.observedAt <= FRESH &&
           e.observedAt >= this.startedAt && Number.isInteger(e.slot) && e.slot === Math.floor((e.observedAt - this.startedAt) / SLOT) &&
           !this.slots.has(e.slot) ? null : 'invalid observation';
+      case 'review':
+        return a && this.startedAt!==undefined && validReview(e.review) && e.review.from===this.startedAt+(e.review.day-1)*DAY &&
+          e.review.to<=Math.min(this.deadline(),this.stopReasonAt??e.at) && e.review.asOf===e.at &&
+          !this.dailyReviews.has(e.review.day) ? null : 'invalid daily review';
       case 'stop':
         return a && !this.stopReason && REASONS.has(e.reason) ? null : 'invalid campaign stop';
       case 'finish':
@@ -141,12 +146,13 @@ class IntensiveCampaign extends AiBudget {
       this.authorization = { installation: e.installation, campaignId: e.campaignId, allowanceMicroUsd: e.allowanceMicroUsd,
         marginMicroUsd: e.marginMicroUsd, creditExpiresAt: e.creditExpiresAt, authorizedAt: e.at,
         binding: e.binding ?? null, returnOpenAi: e.returnOpenAi === true };
-      this.slots = new Set(); this.dailyAttempts = new Set();
+      this.slots = new Set(); this.dailyAttempts = new Set(); this.dailyReviews=new Map();
     } else if (e.t === 'start') {
       this.startedAt = e.at; this.lastQualifiedAt = e.observedAt; this.slots.add(0);
     } else if (e.t === 'observe') {
       this.slots.add(e.slot); this.lastQualifiedAt = Math.max(this.lastQualifiedAt ?? 0, e.observedAt);
-    } else if (e.t === 'stop') { this.stopReason = e.reason; this.stopReasonAt = e.at; }
+    } else if(e.t==='review') this.dailyReviews.set(e.review.day,e.review);
+    else if (e.t === 'stop') { this.stopReason = e.reason; this.stopReasonAt = e.at; }
     else if (e.t === 'finish') this.completedAt = e.at;
     else if (e.t === 'interrupted') {
       const v = this.entries.get(e.id); v.status = 'unknown'; v.uncertainDurable = true;
@@ -207,6 +213,11 @@ class IntensiveCampaign extends AiBudget {
     else this.lastQualifiedAt = Math.max(this.lastQualifiedAt ?? 0, atMs);
     this.liveQualifiedAt = Math.max(this.liveQualifiedAt ?? 0, atMs);
     return true;
+  }
+
+  recordReview(review) {
+    if(this.dailyReviews?.has(review.day))return this.dailyReviews.get(review.day);
+    this._append({t:'review',at:review.asOf,review});return review;
   }
 
   stop(reason) {
@@ -304,6 +315,7 @@ class IntensiveCampaign extends AiBudget {
       consumedMicroUsd: entries.filter(v => v.status === 'settled').reduce((s, v) => s + v.actual, 0),
       reservedMicroUsd: entries.filter(v => ['open', 'unknown'].includes(v.status)).reduce((s, v) => s + v.reserved, 0),
       remainingMicroUsd: this.remaining(), attempts: entries.length, settled: entries.filter(v => v.status === 'settled').length,
+      dailyReviews:this.dailyReviews?.size??0, dailyAnalyses:[...this.reports.values()].filter(v=>v.reviewDay!==undefined&&!v.validationHold).length,
       responses: this.reports.size, usableResponses: [...this.reports.values()].filter(v => !v.validationHold).length,
       heldResponses: [...this.reports.values()].filter(v => !!v.validationHold).length, uncertain: entries.filter(v => v.status === 'unknown' || (v.status === 'settled' && (v.usage === null || v.anomaly))).length
     };

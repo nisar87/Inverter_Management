@@ -112,6 +112,9 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         // once per question and evidence for every phone, inside the one central monthly budget.
         if (!ai && !intensive) return send(res, 404, { error: 'AI advisor is not configured' });
         if (req.method === 'GET' && req.url === '/api/device/ai/status') return send(res, 200, aiStatus());
+        if (req.method === 'GET' && req.url === '/api/device/ai/intensive/reviews') {
+          const r=intensive?.reviews();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
+        }
         if (req.method === 'GET' && req.url === '/api/device/ai/reports') return send(res, 200, { reports: ai?.budget.listReports() ?? [] });
         if (req.method === 'POST' && req.url === '/api/device/ai/consult') {
           // LAI-03: only the controller consults; another phone reads the shared result. One answer per evidence for all phones.
@@ -437,7 +440,7 @@ if (require.main === module) {
   resealVault(); setInterval(resealVault, 3_600_000);
   const vault = { current: () => vaultCurrent };
   const { createIntensiveRuntime } = require('./intensive-runtime');
-  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,openAiConfigured:!!ai?.advisor.enabled,
+  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,openAiConfigured:!!ai?.advisor.enabled,
     defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl')});
   const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);

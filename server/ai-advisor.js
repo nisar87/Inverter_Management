@@ -295,7 +295,7 @@ const CONSULT2_SCHEMA = { type: 'object', additionalProperties: false,
     measurements: { type: 'array', maxItems: 5, items: short(160) }, confidence: { type: 'string', enum: ['low', 'medium', 'high'] } } };
 
 function sanitizeConsultation(req, intensive = false) {
-  if (!req || typeof req !== 'object' || !(TRIGGERS.has(req.trigger) || (intensive && req.trigger === 'CAMPAIGN_DISCOVERY')) || !req.evidence || typeof req.evidence !== 'object') return null;
+  if (!req || typeof req !== 'object' || !(TRIGGERS.has(req.trigger) || (intensive && ['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW'].includes(req.trigger))) || !req.evidence || typeof req.evidence !== 'object') return null;
   const e = {};
   for (const [k, r] of Object.entries(CONSULT_RANGES)) { const v = req.evidence[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= r[0] && v <= r[1]) e[k] = Math.round(v * 1000) / 1000; }
   if (intensive) {
@@ -304,6 +304,16 @@ function sanitizeConsultation(req, intensive = false) {
     for (const [k,r] of Object.entries(bounds)) {
       const v=req.evidence[k];
       if(typeof v==='number' && Number.isFinite(v) && v>=r[0] && v<=r[1]) e[k]=Math.round(v*1000)/1000;
+    }
+  }
+  if(intensive && req.trigger==='CAMPAIGN_DAILY_REVIEW'){
+    const reviewBounds={reviewDay:[1,25],reviewExpectedMinutes:[1,1440],reviewPairedMinutes:[0,1440],
+      reviewLoadMinutes:[0,1440],reviewPvMinutes:[0,1440],reviewBatteryMinutes:[0,1440],
+      reviewLoadSampleKwh:[0,3600],reviewPvSampleKwh:[0,3600],reviewBatteryMinV:[0,500],reviewBatteryMaxV:[0,500],
+      reviewChargeMinutes:[0,1440],reviewDischargeMinutes:[0,1440],reviewChargeSampleAh:[0,12000],reviewDischargeSampleAh:[0,12000]};
+    for(const name of ['PlansJudged','DemandAboveBand','DemandCompared','ReserveCompared','KnowledgeNew','KnowledgeReviewed','KnowledgeContradicted','Consultations','HeldResponses'])reviewBounds['review'+name]=[0,1e6];
+    for(const [k,r] of Object.entries(reviewBounds)){
+      const v=req.evidence[k];if(typeof v==='number'&&Number.isFinite(v)&&v>=r[0]&&v<=r[1])e[k]=Math.round(v*1000)/1000;
     }
   }
   if (typeof req.evidence.season === 'string' && ['winter', 'spring', 'summer', 'monsoon', 'autumn'].includes(req.evidence.season)) e.season = req.evidence.season;
