@@ -146,6 +146,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         HomeEnergyCard(power,onBattery)
         // Keep the existing shared intent / simulation component untouched. No new actuator path.
         GridControl()
+        DecisionCard() // the grid decision and its reason belong on the front page
         val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
         HomeMeterPanel((0..1).map{Store.meterName(it)},meters.active,
             (0..1).map{meters.current(it,now)},onMeters)
@@ -161,7 +162,6 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         }
         if(more){
             SolarStringCard(status)
-            DecisionCard()
             HomeOutlookCard(now,onForecast,onBattery)
             MaintenanceSummary(onMaintenance)
             val today=remember(v,date){Store.days[date.toString()]}

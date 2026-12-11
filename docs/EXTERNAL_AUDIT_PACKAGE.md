@@ -1,0 +1,54 @@
+# Solar Master v2.0: external audit package
+
+Prepared 11 December 2026 for an independent reviewer. The author of the code is Claude (with earlier work by ChatGPT). This package is not an audit. It tells a reviewer what to look at and what the project claims.
+
+## What is under review
+
+- Repository `nisar87/Inverter_Management` (public). Baseline: `main` at the latest release tag (v1.0.391 at the time of writing).
+- Specification: "Solar Master v2.0 Master Development Specification, Revision 4" (owner document, held by the owner).
+- Current status list: `docs/TRACEABILITY.md`. Earlier audits: `docs/INDEPENDENT_ARCHITECTURE_AUDIT.md`, `docs/FINAL_AUDIT_REPORT.md`, `docs/SECURITY_AUDIT.md`.
+
+## What the project claims
+
+1. The app reads an inverter (Inverex Yukon 3.2 kW, 24 V) through the Smart Solar API and a Tuya breaker on the local network. It keeps history, a dual-meter budget ledger, forecasts and battery estimates.
+2. It decides, every two minutes, when the grid should be on or off. **This runs as a simulation. No code path sends a switching command** (`NoActuator`; commissioning state `SIMULATION`).
+3. AI features are optional, read-only, off by default, with a spending cap of US$0.50 per month by default. AI never issues commands.
+4. Secrets are not stored in the repository or in the APK.
+5. Release APKs are built by CI and signed in a protected environment. The signing certificate SHA-256 is `109b8931480ae4f957462ffb9ad4fb77f2b947415c4d1d2d2b3f3d0540471261`.
+
+## What a reviewer should try to break
+
+| Area | Question | Start here |
+|---|---|---|
+| Actuation | Is there any way to send a breaker or inverter write from the app or server? | `NoActuator`, `CommandRunner`, `CommandInterlocks`, server `command.*` |
+| Decision policy | Can stale, missing or contradictory data produce a switch request? | `EnergyDecisionEngine`, `DecisionPipeline`, `SimController` |
+| PV voltage | Is the 500 V open-circuit limit and the 120 V MPPT floor used correctly? | `Dashboard.kt` (SolarStringCard), `EnergyDecisionEngine.kt` (`pvMinV`) |
+| Secrets | Can a key, local key or token reach logs, backups, diagnostics or the repository? | `Store.secure*`, `RecoveryRepository`, `scripts/secret_scan.py`, `Diag` |
+| Backup and recovery | Can the recovery key be lost or exposed? Does re-keying lose data? | `ArchiveRepository.setUp`, `newRecoveryKey` |
+| Meter ledger | Can usage be double counted, reset on meter change, or lost across a gap? | `MeterLedger`, `MeterRepository`, `MeterAccounting` |
+| Tuya | Are DPS 16, DPS 1 and the refresh trigger handled as the spec says? Are protection and prepayment settings never written? | `TuyaDecode`, `TuyaProtocol`, `TuyaMonitor` |
+| Server | Authentication, rate limits, single-writer rule, TLS, vault handling | `server/` and its tests |
+| AI | Spending cap, opt-in, no tool use, no credential leakage | `ai-advisor.js`, `ai-budget.js` |
+| Release | Can an unsigned or wrongly signed APK be published? | `.github/workflows/build.yml`, branch protection, `release` environment |
+
+## How to run the checks
+
+- Android unit tests, lint and release build: CI job `build`.
+- Emulator tests: CI job `android-device` (about 50 minutes).
+- Node tests: `cd server && node --test`.
+- Secret scan: `python3 scripts/secret_scan.py tree`.
+- Every release's signing log shows the certificate fingerprint.
+
+## Known limits (stated by the project, to be checked, not assumed)
+
+- Nothing was tested on the owner's real inverter or breaker by the author.
+- Real switching, pump restart behaviour, Tuya fault bits and power-return behaviour are gated on an electrician review and supervised commissioning (`A05`, GAP-22).
+- The 2027 tariff is not published (GAP-08).
+- The solar forecast uses the owner-set "Solar panels (good weather)" output (default 3,200 W), then learns a correction from about 15 days of measured harvest. The owner's array is about 10 panels of 525 W nameplate in one series string and gives about 3 kW on a good day, so the default is close. The forecast has not yet been checked against real harvest.
+- The array exceeds the datasheet's 4,000 W maximum PV power, and its open-circuit voltage in cold weather may approach the 500 V limit. The app warns at 480 V. It does not act.
+- The diagnostic log reader and the free server install are not verified end to end.
+- The visual design has been checked on emulator screenshots only, not on a real phone.
+
+## What the owner asks the auditor to deliver
+
+A written report with findings ranked by severity, the evidence for each, and a list of anything the project claims that the reviewer could not confirm.
