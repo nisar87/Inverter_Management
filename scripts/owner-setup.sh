@@ -53,13 +53,19 @@ stage_signing() {
   say "Your ORIGINAL release keystore is needed (GitHub never shows a secret's value). A new certificate is never made."
   read -r -p "Path to the keystore file: " KS
   [ -f "$KS" ] || { echo "No such file. See docs/PRODUCTION_SETUP.md, 'If the keystore is not available'."; exit 1; }
-  KS_PW=$(secret_prompt "Keystore password"); export KS_PW
-  ALIAS=$(keytool -list -keystore "$KS" -storepass:env KS_PW 2>/dev/null | awk -F, '/PrivateKeyEntry/{print $1; exit}')
-  [ -n "$ALIAS" ] || { echo "Wrong password, or the file holds no private key."; exit 1; }
-  cert=$(keytool -list -v -keystore "$KS" -storepass:env KS_PW -alias "$ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}' | tr -d ':' | tr 'A-F' 'a-f')
-  [ "$cert" = "$EXPECTED_CERT" ] || { echo "This keystore is NOT the release key (certificate differs). Nothing changed."; exit 1; }
+  KS_PW=$(secret_prompt "Keystore password" | tr -d '\r\n'); export KS_PW
+  [ -n "$KS_PW" ] || { echo "No password entered. Nothing changed."; exit 1; }
+  # keytool's own error text never contains the password; it is shown so a failure is never silent.
+  LIST=$(keytool -list -keystore "$KS" -storepass:env KS_PW 2>&1) || {
+    echo "keytool could not open the keystore: $(printf '%s' "$LIST" | grep -m1 -i 'error' || printf '%s' "$LIST" | head -1)"
+    echo "Usually this means the password does not belong to this keystore. Nothing changed."; exit 1; }
+  ALIAS=$(printf '%s\n' "$LIST" | awk -F, '/PrivateKeyEntry/{print $1}' | head -1 | tr -d '\r')
+  [ -n "$ALIAS" ] || { echo "The file holds no private key. Nothing changed."; exit 1; }
+  certof() { keytool -list -v -keystore "$1" -storepass:env KS_PW -alias "$ALIAS" 2>&1 | grep -m1 'SHA256:' | sed 's/.*SHA256: *//' | tr -d ': \r' | tr 'A-F' 'a-f' || true; }
+  cert=$(certof "$KS")
+  [ "$cert" = "$EXPECTED_CERT" ] || { echo "This keystore is NOT the release key (certificate ${cert:-unreadable}). Nothing changed."; exit 1; }
   echo "Keystore verified: alias found, certificate SHA-256 matches the published releases."
-  KTYPE=$(keytool -list -keystore "$KS" -storepass:env KS_PW 2>/dev/null | awk -F': ' '/Keystore type/{print toupper($2); exit}')
+  KTYPE=$(printf '%s\n' "$LIST" | grep -m1 'Keystore type' | sed 's/.*: *//' | tr -d '\r' | tr 'a-z' 'A-Z' || true)
   KEY_PW="$KS_PW"
   if [ "$KTYPE" != PKCS12 ]; then KEY_PW=$(secret_prompt "Key password for alias $ALIAS (Enter if the same as the keystore password)"); KEY_PW=${KEY_PW:-$KS_PW}; fi
   WORK=$(mktemp -d); chmod 700 "$WORK"; trap 'rm -rf "$WORK"' EXIT
@@ -69,7 +75,7 @@ stage_signing() {
     NEW_PW=$(openssl rand -base64 33 | tr -d '/+=\n' | cut -c1-40); export NEW_PW
     keytool -storepasswd -keystore "$WORK/release.keystore" -storepass:env KS_PW -new:env NEW_PW >/dev/null
     export KS_PW="$NEW_PW"; KEY_PW="$NEW_PW"
-    cert2=$(keytool -list -v -keystore "$WORK/release.keystore" -storepass:env KS_PW -alias "$ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}' | tr -d ':' | tr 'A-F' 'a-f')
+    cert2=$(certof "$WORK/release.keystore")
     [ "$cert2" = "$EXPECTED_CERT" ] || { echo "Unexpected: certificate changed. Nothing uploaded."; exit 1; }
     cp "$WORK/release.keystore" "$KS.new-password"
     echo "Saved the re-protected keystore as $KS.new-password. The new password is shown ONCE now, on this computer only."
