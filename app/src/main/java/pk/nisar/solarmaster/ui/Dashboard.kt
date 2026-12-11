@@ -142,6 +142,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
         archive.problem?.let { StatusBanner(Kind.Warning, "Backup needs attention", it, modifier = Modifier.padding(bottom = 8.dp)) }
         // Front screen: only what matters now. Everything else is one tap away under "More".
+        LiveLine(power,now,err!=null)
         HomeEnergyCard(power,onBattery)
         // Keep the existing shared intent / simulation component untouched. No new actuator path.
         GridControl()
@@ -174,6 +175,33 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
                 }
             }
         }
+    }
+}
+
+/** One calm line: is the picture fresh, and is anything wrong. Display only; it reads the same evidence as the energy card. */
+@Composable
+private fun LiveLine(p: pk.nisar.solarmaster.core.HomePower, now: Long, connectionProblem: Boolean) {
+    val at = p.reportedAt
+    val ageSec = at?.let { ((now - it) / 1000L).coerceAtLeast(0L) }
+    val live = !connectionProblem && ageSec != null && ageSec <= 180 &&
+        (p.quality == pk.nisar.solarmaster.core.HomeReadingQuality.LIVE || p.quality == pk.nisar.solarmaster.core.HomeReadingQuality.PARTIAL)
+    val dot = if (live) C.battery else C.warn
+    val head = when {
+        connectionProblem -> "Needs attention"
+        live -> "Everything is fine"
+        else -> "Waiting for fresh readings"
+    }
+    val ago = when {
+        ageSec == null -> "No reading yet"
+        ageSec < 60 -> "Updated ${ageSec} s ago"
+        ageSec < 3600 -> "Updated ${ageSec / 60} min ago"
+        else -> "Updated more than an hour ago"
+    }
+    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.layout.Box(Modifier.size(10.dp).background(dot, androidx.compose.foundation.shape.CircleShape))
+        Spacer(Modifier.width(10.dp))
+        Text(head, color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(ago, color = C.dim, fontSize = T.cap)
     }
 }
 
