@@ -9,6 +9,7 @@ const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
 const { detectOutcomes,OUTCOME_TYPES }=require('./intensive-outcomes');
+const { detectRecovery,TYPE:RECOVERY_TYPE }=require('./intensive-recovery');
 const { contextEvidence,equipmentBoundary,phoneEvidence }=require('./intensive-evidence');
 const { buildCompletion }=require('./intensive-summary');
 const { FinancialBackup,hasRecoveryHold,backupFile }=require('./intensive-backup');
@@ -157,6 +158,8 @@ class IntensiveRuntime {
       installation:this.campaign.installation};
     const recent=detectEvents(evidence).find(e=>!this.campaign.keys.has(e.key));
     if(recent)return recent;
+    const recovery=detectRecovery(evidence).find(e=>!this.campaign.keys.has(e.key));
+    if(recovery)return recovery;
     return detectOutcomes(evidence).find(e=>!this.campaign.keys.has(e.key))??null;
   }
   /** Read-only receipt recovery: journal insertion order is stable across replay. Never dispatch,
@@ -260,7 +263,8 @@ class IntensiveRuntime {
       if(!event||body.eventKey!==event.key)return {status:'event_not_qualified'};
       evidence={currentPrinciples:body?.evidence?.currentPrinciples,...observed,
         eventType:event.type,eventBefore:event.before,eventAfter:event.after,
-        ...(OUTCOME_TYPES.includes(event.type)?{eventExpectedMinutes:event.expectedMinutes,eventCoveredMinutes:event.coveredMinutes,eventUpperKwh:event.upperKwh}:{})};
+        ...(OUTCOME_TYPES.includes(event.type)?{eventExpectedMinutes:event.expectedMinutes,eventCoveredMinutes:event.coveredMinutes,eventUpperKwh:event.upperKwh}:{}),
+        ...(event.type===RECOVERY_TYPE?{eventBeforeNetMinutes:event.beforeNetMinutes,eventAfterNetMinutes:event.afterNetMinutes}:{})};
     }else if(body?.eventKey!==undefined)return {status:'invalid_request'};
     // The phone can request the current opportunity, never grant itself event-rate privilege.
     return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch,reviewDay,event});

@@ -30,4 +30,12 @@ class IntensiveStatusTest {
         val s=IntensiveStatus.parse(active().put("state","complete").put("provider","openai").put("normalAllowed",true).put("model",JSONObject.NULL))
         assertNull(s.slot(start));assertTrue(s.normalAllowed)
     }
+
+    @Test fun postReturnFollowUpUsesItsOwnBoundedOpportunityLifetime(){
+        val event=JSONObject().put("type","GRID_RETURN_CONTINUED_DISCHARGE").put("key","il:"+"a".repeat(56)).put("atMs",start)
+        val e=IntensiveStatus.parse(active().put("eventOpportunity",event)).eventOpportunity!!
+        assertFalse(e.fresh(start-1));assertTrue(e.fresh(start+1_800_000L));assertFalse(e.fresh(start+1_800_001L))
+        val normal=IntensiveEvent.parse(JSONObject(event.toString()).put("type","GRID_RETURN"))
+        assertFalse(normal.fresh(start+300_001L))
+    }
 }

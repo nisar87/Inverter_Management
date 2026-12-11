@@ -320,6 +320,12 @@ function sanitizeConsultation(req, intensive = false) {
         coveredMinutes:eventCoveredMinutes,upperKwh:eventUpperKwh}))return null;
       Object.assign(e,{eventExpectedMinutes,eventCoveredMinutes,eventUpperKwh});
     }
+    const {TYPE:RECOVERY_TYPE,validRecovery}=require('./intensive-recovery');
+    if(eventType===RECOVERY_TYPE){
+      const {eventBeforeNetMinutes,eventAfterNetMinutes}=req.evidence;
+      if(!validRecovery({type:eventType,before:eventBefore,after:eventAfter,beforeNetMinutes:eventBeforeNetMinutes,afterNetMinutes:eventAfterNetMinutes}))return null;
+      Object.assign(e,{eventBeforeNetMinutes,eventAfterNetMinutes});
+    }
   }
   if(intensive && req.trigger==='CAMPAIGN_DAILY_REVIEW'){
     const reviewBounds={reviewDay:[1,25],reviewExpectedMinutes:[1,1440],reviewPairedMinutes:[0,1440],

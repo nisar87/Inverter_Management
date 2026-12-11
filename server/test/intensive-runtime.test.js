@@ -350,3 +350,27 @@ test('prospectively recorded demand overrun receives at most one event consultat
   assert.equal((await f.rt.consult(body,f.context)).status,'event_not_qualified');
   assert.deepEqual(f.calls,[1,0]);
 });
+
+
+test('post-return continued net discharge is a distinct qualified consultation and remains deduplicated on restart',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);
+  for(let i=0;i<60;i++){
+    if(i)f.advance(60000);
+    f.record({reading:{acV:i<30?0:230,chargeA:0,dischargeA:i<30?12:4}});
+    f.rt.observe(f.context);
+    if(i===58)assert.equal(f.rt.eventOpportunity(f.context),null);
+  }
+  const ev=f.rt.eventOpportunity(f.context);assert.equal(ev.type,'GRID_RETURN_CONTINUED_DISCHARGE');
+  const body={schema:'consult-2',trigger:'CAMPAIGN_EVENT',providerMode:'intensive',campaignId:f.rt.status().campaignId,eventKey:ev.key,
+    evidence:{eventBefore:999,eventAfter:999,eventBeforeNetMinutes:1,eventAfterNetMinutes:1}};
+  const reply=await f.rt.consult(body,f.context);
+  assert.equal(reply.status,'ok');assert.equal(reply.key,ev.key);
+  const evidence=reply.consultation.evidence;
+  assert.equal(evidence.eventBefore,12);assert.equal(evidence.eventAfter,4);
+  assert.equal(evidence.eventBeforeNetMinutes,30);assert.equal(evidence.eventAfterNetMinutes,30);
+  f.advance(5*60000);f.record({reading:{acV:230,chargeA:0,dischargeA:4}});
+  f.restart();f.rt.observe(f.context);
+  assert.equal(f.rt.eventOpportunity(f.context),null);
+  assert.equal((await f.rt.consult(body,f.context)).status,'event_not_qualified');
+  assert.deepEqual(f.calls,[1,0]);
+});

@@ -4,7 +4,8 @@
 // In particular battery-voltage decline does NOT imply state of charge, capacity or a fault.
 const {createHash}=require('crypto');
 const {OUTCOME_TYPES,validOutcome}=require('./intensive-outcomes');
-const TYPES=['GRID_RETURN','GRID_LOSS','LOAD_STEP_UP','BATTERY_VOLTAGE_DECLINE','PV_DROP',...OUTCOME_TYPES];
+const {TYPE:RECOVERY_TYPE,validRecovery}=require('./intensive-recovery');
+const TYPES=['GRID_RETURN','GRID_LOSS','LOAD_STEP_UP','BATTERY_VOLTAGE_DECLINE','PV_DROP',RECOVERY_TYPE,...OUTCOME_TYPES];
 const EVENT_AGE=5*60000;
 const number=(v,lo=0,hi=150000)=>typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi;
 const mean=(rows,key)=>rows.every(r=>number(r[key]))?rows.reduce((n,r)=>n+r[key],0)/rows.length:null;
@@ -12,7 +13,9 @@ const round=v=>Math.round(v*1000)/1000;
 function validEvent(e){
   return !!e && TYPES.includes(e.type) && typeof e.key==='string' && /^il:[a-f0-9]{56}$/.test(e.key) &&
     Number.isSafeInteger(e.atMs) && e.atMs>0 && number(e.before) && number(e.after) &&
-    (OUTCOME_TYPES.includes(e.type)?validOutcome(e):e.expectedMinutes===undefined&&e.coveredMinutes===undefined&&e.upperKwh===undefined);
+    (e.type===RECOVERY_TYPE?validRecovery(e):
+      e.beforeNetMinutes===undefined&&e.afterNetMinutes===undefined&&
+      (OUTCOME_TYPES.includes(e.type)?validOutcome(e):e.expectedMinutes===undefined&&e.coveredMinutes===undefined&&e.upperKwh===undefined));
 }
 /** Caller supplies a freshly corroborated minute, the authenticated history and current equipment boundary.
  * Two before and two after samples must be consecutive, current generation and received near sample time.

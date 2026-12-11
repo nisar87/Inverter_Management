@@ -60,10 +60,11 @@ data class IntensiveStatus(
 
 /** A server-qualified, expiring advisory event. Its key identifies an observation, not an actuation permission. */
 data class IntensiveEvent(val key:String,val type:String,val atMs:Long){
-    fun fresh(now:Long)=now-atMs in 0L..(if(type in outcomeTypes)10_800_000L else 300_000L)
+    fun fresh(now:Long)=now-atMs in 0L..(when{type in outcomeTypes->10_800_000L;type==recoveryType->1_800_000L;else->300_000L})
     companion object{
         internal val outcomeTypes=setOf("NIGHT_DEMAND_OVERRUN","SOLAR_FORECAST_SHORTFALL")
-        internal val types=setOf("GRID_RETURN","GRID_LOSS","LOAD_STEP_UP","BATTERY_VOLTAGE_DECLINE","PV_DROP")+outcomeTypes
+        internal const val recoveryType="GRID_RETURN_CONTINUED_DISCHARGE"
+        internal val types=setOf("GRID_RETURN","GRID_LOSS","LOAD_STEP_UP","BATTERY_VOLTAGE_DECLINE","PV_DROP",recoveryType)+outcomeTypes
         fun parse(j:JSONObject):IntensiveEvent {
             val key=j.getString("key");require(key.matches(Regex("il:[a-f0-9]{56}")))
             val type=j.getString("type");require(type in types)
