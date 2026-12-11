@@ -132,8 +132,12 @@ object RecoveryRepository {
 
     data class Review(val ok: Boolean, val problem: String?, val createdAtMs: Long?, val counts: Map<String, Long>, val tableRows: Map<String, Long>,
                       val unknownTables: Set<String>, val columnMismatch: Set<String>, val installationMismatch: Boolean, val inverterMismatch: Boolean,
-                      val skippedOnLinkedPhone: Set<String>, val schema: Int?) {
-        fun summary(): String = if (!ok) (problem ?: "The file could not be read.") + " Nothing was changed." else buildString {
+                      val skippedOnLinkedPhone: Set<String>, val schema: Int?,val knowledgeConflicts:Map<String,Long> = emptyMap()) {
+        fun summary(): String = if (!ok) buildString {
+            append(problem ?: "The file could not be read.")
+            if(knowledgeConflicts.isNotEmpty())append(" ").append(knowledgeConflicts.entries.joinToString(", "){it.value.toString()+" "+label(it.key)}).append(". Keep both recovery copies for review.")
+            append(" Nothing was changed.")
+        } else buildString {
             append("This package holds ${counts["pref"] ?: 0} settings, ${counts["day"] ?: 0} days, ${counts["bill"] ?: 0} bills and ")
             append(tableRows.entries.filter { it.value > 0 }.joinToString(", ") { "${it.value} ${label(it.key)}" }.ifEmpty { "no history rows" }).append(".")
             if (installationMismatch) append(" It was made for ANOTHER installation: readings are kept as unverified history and settings are not applied.")
@@ -146,7 +150,8 @@ object RecoveryRepository {
     private fun label(t: String) = when (t) { "telemetry" -> "minute readings"; "breaker" -> "breaker readings"; "meter_journal" -> "meter ledger entries"
         "maintenance_event" -> "maintenance records"; "decision" -> "decisions"; "equipment_asset" -> "equipment items"; "equipment_record" -> "equipment records"
         "history_source" -> "reading sources"; "load_sample" -> "load samples"; "pump_training" -> "pump training readings"; "pump_episode" -> "pump episodes"
-        "demand_event" -> "demand events"; else -> t }
+        "demand_event" -> "demand events"; "knowledge_item" -> "knowledge revisions"; "experience_episode" -> "decision episodes"
+        "ai_consultation" -> "AI consultation records"; "equipment_profile" -> "equipment profiles"; else -> t }
 
     fun review(file: File, passphrase: CharArray?, archiveKey: ((String) -> ByteArray?)? = null): Review {
         fun fail(why: String) = Review(false, why, null, emptyMap(), emptyMap(), emptySet(), emptySet(), false, false, emptySet(), null)
@@ -156,6 +161,7 @@ object RecoveryRepository {
         val current = TABLES.associateWith { t -> sql?.let { columns(it, t) } }
         var created: Long? = null; var schema: Int? = null; var inst: String? = null; var inv: String? = null
         val rows = LinkedHashMap<String, Long>(); val unknown = HashSet<String>(); val mismatch = HashSet<String>()
+        val conflicts=LinkedHashMap<String,Long>()
         var declared: Map<String, List<String>> = emptyMap()
         val counts = try {
             BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { br ->
@@ -171,7 +177,19 @@ object RecoveryRepository {
                             declared = declared + (name to cols)
                             if (name !in TABLES) unknown += name else if (current[name] != null && current[name] != cols) mismatch += name }
                         "row" -> { val name = j.getString("table"); require(name in declared.keys)
-                            require(j.getJSONArray("v").length() == declared.getValue(name).size); rows[name] = (rows[name] ?: 0) + 1 }
+                            val v=j.getJSONArray("v");val cols=declared.getValue(name)
+                            require(v.length()==cols.size);rows[name]=(rows[name]?:0)+1
+                            // Check the same immutable identity fields that apply() checks inside its
+                            // transaction. No records, settings or recovery markers are written.
+                            if(sql!=null&&name in historicalTables&&name !in mismatch&&!(DeviceLinkRepository.member&&name in SERVER_OWNED)){
+                                val keys=NATURAL.getValue(name).first
+                                val keyValues=keys.map{key->v.get(cols.indexOf(key)).takeIf{it!=JSONObject.NULL}}
+                                require(keyValues.all{it!=null})
+                                val values=(0 until v.length()).map{v.get(it).takeIf{x->x!=JSONObject.NULL}}
+                                try{verifyHistoricalIdentity(sql,name,cols,values,keys.joinToString(" AND "){it+" = ?"},keyValues)}
+                                catch(_:KnowledgeIdentityConflict){conflicts[name]=(conflicts[name]?:0)+1}
+                            }
+                        }
                         else -> error("unknown record")
                     }
                 }
@@ -181,8 +199,10 @@ object RecoveryRepository {
         } catch (e: Exception) { return fail("The file is not a recovery package this version can read.") }
         val here = DeviceLinkRepository.tlsAnchor()?.installation
         val hereInv = EquipmentIdentity.current(EquipmentIdentity.INVERTER)
-        return Review(true, null, created, counts, rows, unknown, mismatch, inst != null && here != null && inst != here,
-            inv != null && hereInv != null && inv != hereInv, if (DeviceLinkRepository.member) SERVER_OWNED.filter { (rows[it] ?: 0) > 0 }.toSet() else emptySet(), schema)
+        return Review(conflicts.isEmpty(),if(conflicts.isEmpty())null else "Restore blocked: historical knowledge identities disagree with this phone.",
+            created,counts,rows,unknown,mismatch,inst!=null&&here!=null&&inst!=here,
+            inv!=null&&hereInv!=null&&inv!=hereInv,if(DeviceLinkRepository.member)SERVER_OWNED.filter{(rows[it]?:0)>0}.toSet() else emptySet(),
+            schema,conflicts.toMap())
     }
 
     // ---------------------------------------------------------------- apply
