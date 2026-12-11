@@ -182,6 +182,14 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
         return send(res, 200, { ok: true, generation: authority.generation, you: me, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
       }
+      if(req.method==='GET'&&req.url.startsWith('/api/device/intensive-backup')){
+        if(me!==authority.controllerId||!authority.status().controllerHealthy)return send(res,403,{status:'not_controller'});
+        const u=new URL(req.url,'http://localhost'),q=u.searchParams;
+        if(u.pathname!=='/api/device/intensive-backup'||[...q.keys()].some(k=>!['seq','offset'].includes(k)||q.getAll(k).length!==1))return send(res,400,{status:'invalid_request'});
+        const num=(k,d)=>q.has(k)?(/^\d+$/.test(q.get(k))?Number(q.get(k)):NaN):d;
+        const r=intensive?.backupPage({seq:num('seq',null),offset:num('offset',0)})??{status:'backup_not_configured'};
+        return send(res,r.status==='ok'?200:r.status==='invalid_request'?400:r.status==='backup_not_configured'?404:409,r);
+      }
       // Audit item 3: the sealed credential vault, for the healthy controller to store in the owner's Drive. Ciphertext only: no phone
       // holds the vault key, and the OpenAI key inside never reaches a phone in readable form.
       if (req.method === 'GET' && req.url === '/api/device/vault') {
@@ -453,7 +461,7 @@ if (require.main === module) {
   resealVault(); setInterval(resealVault, 3_600_000);
   const vault = { current: () => vaultCurrent };
   const { createIntensiveRuntime } = require('./intensive-runtime');
-  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,openAiConfigured:!!ai?.advisor.enabled,
+  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,vaultState,openAiConfigured:!!ai?.advisor.enabled,
     defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl')});
   const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);

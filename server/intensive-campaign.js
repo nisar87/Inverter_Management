@@ -115,6 +115,9 @@ class IntensiveCampaign extends AiBudget {
           !this.dailyReviews.has(e.review.day) ? null : 'invalid daily review';
       case 'final_summary':
         return !this.finalSummary && validCompletion(e.summary,this,e.at) ? null : 'invalid completion summary';
+      case 'archive_restore':
+        return a && !this.archivalOnly && !this._open() && integer(e.sourceSeq) && e.sourceSeq>0 &&
+          hashOK(e.sourceHash) ? null : 'invalid archive restore';
       case 'stop':
         return a && !this.stopReason && REASONS.has(e.reason) ? null : 'invalid campaign stop';
       case 'finish':
@@ -156,6 +159,7 @@ class IntensiveCampaign extends AiBudget {
       this.slots.add(e.slot); this.lastQualifiedAt = Math.max(this.lastQualifiedAt ?? 0, e.observedAt);
     } else if(e.t==='review') this.dailyReviews.set(e.review.day,e.review);
     else if(e.t==='final_summary')this.finalSummary=e.summary;
+    else if(e.t==='archive_restore')this.archivalOnly=true;
     else if (e.t === 'stop') { this.stopReason = e.reason; this.stopReasonAt = e.at; }
     else if (e.t === 'finish') this.completedAt = e.at;
     else if (e.t === 'interrupted') {
@@ -204,7 +208,7 @@ class IntensiveCampaign extends AiBudget {
   /** Must be called from the authenticated server-side real-telemetry path, not with phone-supplied flags.
    * Counts distinct half-hour buckets containing a qualified observation, NOT minutes of continuous coverage. */
   observe({ atMs, real, qualified, authoritative } = {}) {
-    if (!this._healthy() || !this.authorization || this.stopReason) return false;
+    if (!this._healthy() || !this.authorization || this.stopReason || this.archivalOnly) return false;
     this.refresh();
     const n = this.now();
     if (this.stopReason || real !== true || qualified !== true || authoritative !== true || !timestamp(atMs) ||
@@ -225,6 +229,11 @@ class IntensiveCampaign extends AiBudget {
     this._append({t:'review',at:review.asOf,review});return review;
   }
 
+  markArchiveRestore(sourceSeq,sourceHash){
+    if(this.archivalOnly)throw Error('financial archive already marked');
+    this._append({t:'archive_restore',at:this.now(),sourceSeq,sourceHash});
+  }
+
   recordFinalSummary(summary){
     if(this.finalSummary)return this.finalSummary;
     this._append({t:'final_summary',at:summary.asOf,summary});return summary;
@@ -238,7 +247,7 @@ class IntensiveCampaign extends AiBudget {
 
   /** Stop dispatch immediately; wait for live requests to settle. Unknown post-crash outcomes remain reserved. */
   refresh() {
-    if (!this._healthy() || !this.authorization) return;
+    if (!this._healthy() || !this.authorization || this.archivalOnly) return;
     const n = this.now();
     if (!this.stopReason) {
       const end = this.startedAt === undefined ? Infinity : this.startedAt + DURATION;
@@ -253,6 +262,7 @@ class IntensiveCampaign extends AiBudget {
   reserve(key, microUsd, { kind = 'routine' } = {}) {
     const no = reason => ({ ok: false, reason });
     if (!this._healthy()) return no('campaign_ledger_unavailable');
+    if(this.archivalOnly)return no('archive_only');
     if (!keyOK(key) || !integer(microUsd) || microUsd <= 0 || !KINDS.has(kind)) return no('invalid');
     this.refresh();
     if (this.reports.has(key)) return { ok: false, reason: 'cached', report: this.reports.get(key) };
@@ -313,7 +323,7 @@ class IntensiveCampaign extends AiBudget {
     const entries = [...this.entries.values()];
     const observedSlots = this.slots?.size ?? 0;
     return {
-      state: !this._healthy() ? 'reconciliation_required' : !a ? 'not_authorized' :
+      state: !this._healthy() || this.archivalOnly ? 'reconciliation_required' : !a ? 'not_authorized' :
         this.completedAt !== undefined ? 'complete' : this.stopReason ? 'finishing' : this.suspended ? 'suspended' :
         this.startedAt === undefined ? 'awaiting_observation' : 'active',
       campaignId: a?.campaignId ?? null, authorizedAt: a?.authorizedAt ?? null, startedAt: this.startedAt ?? null,

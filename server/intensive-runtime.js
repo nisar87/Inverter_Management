@@ -9,6 +9,7 @@ const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
 const { buildCompletion }=require('./intensive-summary');
+const { FinancialBackup,hasRecoveryHold,backupFile }=require('./intensive-backup');
 const { IntensiveAdvisor } = require('./intensive-advisor');
 const { createClaudeProvider } = require('./ai-claude');
 const { createClaudePricing } = require('./ai-claude-pricing');
@@ -90,7 +91,8 @@ class IntensiveRuntime {
     this.advisor=new IntensiveAdvisor({campaign,pricing,provider});
   }
   configurationValid(){
-    return this.liveEnabled===true && this.campaign.checkIntegrity() && !this.history.reason() && this.history.streamId===this.historyStream &&
+    return this.liveEnabled===true && !this.campaign.archivalOnly && !hasRecoveryHold(this.campaign.file) && this.campaign.checkIntegrity() &&
+      (!this.financialBackup||this.financialBackup.integrity()) && !this.history.reason() && this.history.streamId===this.historyStream &&
       (!this.campaign.authorization || this.campaign.authorization.binding===this.binding);
   }
   status() {
@@ -173,8 +175,13 @@ class IntensiveRuntime {
     }
     return {status:'ok',schema:1,campaignId,after,upTo,total:entries.length,more:upTo<entries.length,receipts};
   }
+  backupPage(q){
+    if(!this.configurationValid())return {status:'reconciliation_required'};
+    return this.financialBackup?.page(this.campaign,q)??{status:'backup_not_configured'};
+  }
   normalAllowed(){return this.status().normalAllowed===true;}
   authorize(body){
+    if(this.financialBackup && !this.financialBackup.ready())throw Error('initialize the financial recovery vault first');
     if(!this.configurationValid() || this.campaign.authorization || !body || typeof body!=='object' || Array.isArray(body) ||
       Object.keys(body).some(k=>!fields.includes(k)) || body.ownerAuthorized!==true || body.firstCampaignConfirmed!==true ||
       body.eligibleCreditConfirmed!==true || body.creditOnlyConfirmed!==true || body.confirmedStandardPricing!==true ||
@@ -234,21 +241,22 @@ class IntensiveRuntime {
   close(){this.campaign.close();}
 }
 function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
-  normalAllowed:()=>false,eventOpportunity:()=>null,summary:()=>({status:'reconciliation_required'}),receiptPage:()=>({status:'reconciliation_required'}),reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
+  normalAllowed:()=>false,backupPage:()=>({status:'reconciliation_required'}),eventOpportunity:()=>null,summary:()=>({status:'reconciliation_required'}),receiptPage:()=>({status:'reconciliation_required'}),reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
   observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
 
 /** Startup never authorizes or dispatches. An existing ledger, restored Claude configuration,
  * or explicit runtime flag opts this installation into the safety gate even if incomplete.
  * The local witness detects one-sided missing/rolled-back state; simultaneous loss of both
  * still requires human reconciliation and no automatic renewal. Off-host ledger recovery is separate. */
-function createIntensiveRuntime({env=process.env,installation,history,shared=null,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false}) {
+function createIntensiveRuntime({env=process.env,installation,history,shared=null,now=Date.now,fetchImpl,defaultFile,openAiConfigured=false,vaultState=null}) {
   const file=env.INTENSIVE_LEDGER_FILE || defaultFile || path.join(__dirname,'intensive-campaign.jsonl');
   const guardFile=file+'.witness';
   const requested=!!(env.INTENSIVE_LIVE_ENABLED || env.INTENSIVE_LEDGER_FILE || env.ANTHROPIC_API_KEY || env.CLAUDE_MODEL ||
-    env.CLAUDE_INPUT_USD_PER_MTOK || env.CLAUDE_OUTPUT_USD_PER_MTOK || fs.existsSync(file) || fs.existsSync(guardFile));
+    env.CLAUDE_INPUT_USD_PER_MTOK || env.CLAUDE_OUTPUT_USD_PER_MTOK || fs.existsSync(file) || fs.existsSync(guardFile) || fs.existsSync(backupFile(file)) || hasRecoveryHold(file));
   if(!requested)return null;
   let campaign;
   try {
+    if(hasRecoveryHold(file))return unavailable();
     if(!installation || !history?.streamId || history.reason() || env.INTENSIVE_LIVE_ENABLED!=='1' || !env.ANTHROPIC_API_KEY)
       return unavailable();
     const inputPrice=Number(env.CLAUDE_INPUT_USD_PER_MTOK), outputPrice=Number(env.CLAUDE_OUTPUT_USD_PER_MTOK);
@@ -259,7 +267,8 @@ function createIntensiveRuntime({env=process.env,installation,history,shared=nul
     const binding=digest({installation,stream:history.streamId,model:pricing.model,inputPrice,outputPrice,key:env.ANTHROPIC_API_KEY});
     campaign=new IntensiveCampaign({file,guardFile,installation,now});
     const runtime=new IntensiveRuntime({campaign,pricing,provider,binding,liveEnabled:true,history,openAiConfigured:openAiConfigured===true,now});
-    Object.assign(runtime,{inputPrice,outputPrice,shared});
+    Object.assign(runtime,{inputPrice,outputPrice,shared,
+      financialBackup:vaultState?new FinancialBackup({file,installation,vaultState,now}):null});
     return runtime;
   } catch(_){campaign?.close();return unavailable();}
 }

@@ -129,6 +129,61 @@ function restoreInstallation(installation, tlsDir) {
 }
 
 /** { contents, installation, seq }, or null for a wrong key or an altered or relabelled vault. */
+// IL-08: separate authenticated financial envelope. Use the same recovery-key wrap,
+// but domain-separate its encryption key and AAD from the credential vault.
+const FINANCE_MAX_BYTES=48*1024*1024;
+const FINANCE_JOURNAL_MAX=32*1024*1024;
+function financeOutline(text){
+  try{
+    if(typeof text!=='string'||Buffer.byteLength(text)>FINANCE_MAX_BYTES)return null;
+    const v=JSON.parse(text);
+    if(v.v!==1||v.kind!=='solar-master-finance'||!INSTALLATION.test(v.installation||'')||
+      !Number.isSafeInteger(v.seq)||v.seq<1||!Number.isSafeInteger(v.created)||v.created<1||
+      !Number.isSafeInteger(v.journalBytes)||v.journalBytes<1||v.journalBytes>FINANCE_JOURNAL_MAX||
+      !/^[a-f0-9]{64}$/.test(v.journalHash||'')||v.kdf!=='PBKDF2-SHA256'||
+      !Number.isInteger(v.iter)||v.iter<100000||v.iter>5000000)return null;
+    for(const [k,n] of Object.entries({salt:16,keyNonce:12,wrappedKey:48,nonce:12})){
+      if(typeof v[k]!=='string'||Buffer.from(v[k],'base64').length!==n)return null;
+    }
+    if(typeof v.data!=='string'||Buffer.from(v.data,'base64').length!==v.journalBytes+16)return null;
+    return v;
+  }catch(_){return null;}
+}
+const financeAad=v=>Buffer.from(JSON.stringify(['solar-master-finance',1,v.installation,v.seq,v.created,v.journalBytes,v.journalHash,v.iter,v.salt,v.keyNonce,v.wrappedKey]));
+const financeKey=dataKey=>crypto.createHmac('sha256',dataKey).update('solar-master-finance|data|v1').digest();
+function sealFinance(journal,dataKey,wrap,{installation,seq,now=Date.now()}){
+  if(typeof journal!=='string'||!journal.endsWith('\n'))throw Error('invalid financial journal');
+  const bytes=Buffer.from(journal,'utf8');
+  if(!INSTALLATION.test(installation||'')||!Number.isSafeInteger(seq)||seq<1||
+    !Number.isSafeInteger(now)||now<1||bytes.length<1||bytes.length>FINANCE_JOURNAL_MAX||dataKey.length!==32)
+    throw Error('invalid financial snapshot');
+  const nonce=crypto.randomBytes(12);
+  const v={v:1,kind:'solar-master-finance',installation,seq,created:now,kdf:'PBKDF2-SHA256',
+    iter:wrap.iter,salt:wrap.salt,keyNonce:wrap.keyNonce,wrappedKey:wrap.wrappedKey,
+    journalBytes:bytes.length,journalHash:crypto.createHash('sha256').update(bytes).digest('hex'),nonce:nonce.toString('base64')};
+  v.data=gcm(financeKey(dataKey),nonce,financeAad(v),bytes).toString('base64');
+  const text=JSON.stringify(v);
+  if(!financeOutline(text))throw Error('invalid sealed financial snapshot');
+  return text;
+}
+function openFinanceWithDataKey(text,dataKey){
+  try{
+    const v=financeOutline(text);if(!v||dataKey.length!==32)return null;
+    const bytes=ungcm(financeKey(dataKey),Buffer.from(v.nonce,'base64'),financeAad(v),Buffer.from(v.data,'base64'));
+    if(bytes.length!==v.journalBytes||crypto.createHash('sha256').update(bytes).digest('hex')!==v.journalHash)return null;
+    const journal=bytes.toString('utf8');
+    if(!journal.endsWith('\n')||!Buffer.from(journal,'utf8').equals(bytes))return null;
+    return {installation:v.installation,seq:v.seq,created:v.created,journalBytes:v.journalBytes,journalHash:v.journalHash,journal};
+  }catch(_){return null;}
+}
+function openFinance(text,recovery){
+  try{
+    const v=financeOutline(text),r=normalize(recovery);if(!v||!r)return null;
+    const b=k=>Buffer.from(v[k],'base64');
+    return openFinanceWithDataKey(text,ungcm(kek(r,b('salt'),v.iter),b('keyNonce'),AAD_KEY,b('wrappedKey')));
+  }catch(_){return null;}
+}
+
 function open(text, recovery) {
   try {
     const r = normalize(recovery); if (!r) return null;
@@ -184,7 +239,8 @@ class VaultState {
 }
 
 module.exports = { seal, open, outline, newKeys, newRecoveryKey, normalize, format, toServerSettings, fromServerSettings, installationOf, VaultState, writeAtomic,
-  restoreInstallation, stateFile, DEFAULT_STATE_FILE, DEFAULT_TLS_DIR, SERVER_FIELDS };
+  restoreInstallation, stateFile, DEFAULT_STATE_FILE, DEFAULT_TLS_DIR, SERVER_FIELDS,
+  sealFinance,openFinance,openFinanceWithDataKey,financeOutline,FINANCE_MAX_BYTES,FINANCE_JOURNAL_MAX };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
