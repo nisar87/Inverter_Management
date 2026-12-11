@@ -44,7 +44,7 @@ Prepared 11 December 2026 for an independent reviewer. The author of the code is
 - Nothing was tested on the owner's real inverter or breaker by the author.
 - Real switching, pump restart behaviour, Tuya fault bits and power-return behaviour are gated on an electrician review and supervised commissioning (`A05`, GAP-22).
 - The 2027 tariff is not published (GAP-08).
-- The solar forecast was written for a 3.2 kWp array. The owner's real array is about 10 panels of 525 W nameplate in one series string, giving about 3 kW at peak. The forecast has not yet been recalibrated for this.
+- The solar forecast uses the owner-set "Solar panels (good weather)" output (default 3,200 W), then learns a correction from about 15 days of measured harvest. The owner's array is about 10 panels of 525 W nameplate in one series string and gives about 3 kW on a good day, so the default is close. The forecast has not yet been checked against real harvest.
 - The array exceeds the datasheet's 4,000 W maximum PV power, and its open-circuit voltage in cold weather may approach the 500 V limit. The app warns at 480 V. It does not act.
 - The diagnostic log reader and the free server install are not verified end to end.
 - The visual design has been checked on emulator screenshots only, not on a real phone.
