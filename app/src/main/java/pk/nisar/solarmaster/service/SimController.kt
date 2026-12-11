@@ -116,8 +116,8 @@ object SimController {
             marginalPaisaPerKwh = runCatching { pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(meterNow.active, now) }.getOrNull(),
             pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,
             policy = Policy(reservePct = profile.reservePct + (if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0) +
-                pk.nisar.solarmaster.data.ExperienceRecall.extraReservePct()),
-            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.correction(),
+                pk.nisar.solarmaster.data.ExperienceRecall.plannerExtraReservePct()),
+            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.plannerCorrection(),
             // LAI-FINAL-01: the other validated principles for the equipment in force (neutral when none).
             adjust = pk.nisar.solarmaster.data.ExperienceRecall.plannerAdjustments())
         runCatching { pk.nisar.solarmaster.data.ExperienceRecall.refresh(ctxPlan, now) }
