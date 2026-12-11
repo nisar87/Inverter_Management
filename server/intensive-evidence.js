@@ -25,24 +25,34 @@ const planningRanges=Object.freeze({
   planningEffectiveBankKwh:[0,200],planningEssentialLoadW:[0,150000]
 });
 // Include the last known physical battery replacement as well as inverter/array/breaker epochs.
-function equipmentBoundary(shared){
-  let boundary=0;
+/** Use the campaign's logical installation, not the latest profile in a shared
+ * legacy journal. Unbound/foreign profiles remain archived. An ambiguous pair
+ * of active local banks cannot qualify as a current equipment identity. */
+function currentBattery(shared,installation){
+  if(typeof installation!=='string'||!installation)return {ok:false};
+  const active=[];
+  for(const [k,v] of shared?.upserts??[]){
+    if(!k.startsWith('knowledge.row|equipment_profile|'))continue;
+    let r;try{r=JSON.parse(v.c).row;}catch(_){return {ok:false};}
+    if(r?.installation!==installation||r.kind!=='battery'||r.retiredAt!=null)continue;
+    if(!finiteTime(r.startedAt)||typeof r.epochId!=='string'||!r.epochId||
+      k!=='knowledge.row|equipment_profile|'+r.epochId)return {ok:false};
+    active.push({epochId:r.epochId,startedAt:r.startedAt});
+  }
+  return active.length>1?{ok:false}:{ok:true,profile:active[0]??null};
+}
+function equipmentBoundary(shared,installation){
+  const battery=currentBattery(shared,installation);
+  if(!battery.ok)return null;
+  let boundary=battery.profile?.startedAt??0;
   for(const k of ['inverter','array','breaker']){
     const at=shared?.equipment?.get(k)?.atMs;
     if(finiteTime(at))boundary=Math.max(boundary,at);
   }
-  for(const [k,v] of shared?.upserts??[]){
-    if(!k.startsWith('knowledge.row|equipment_profile|'))continue;
-    let r;try{r=JSON.parse(v.c).row;}catch(_){return null;}
-    if(r?.kind==='battery'&&r.retiredAt==null){
-      if(!finiteTime(r.startedAt))return null;
-      boundary=Math.max(boundary,r.startedAt);
-    }
-  }
   return boundary;
 }
-function contextEvidence({history,shared,id,generation,now,startedAt,qualifiedAt}){
-  const boundary=equipmentBoundary(shared);
+function contextEvidence({history,shared,id,generation,now,startedAt,qualifiedAt,installation}){
+  const boundary=equipmentBoundary(shared,installation);
   if(boundary===null||!finiteTime(startedAt)||!finiteTime(qualifiedAt)||qualifiedAt>now||history?.reason())return null;
   const last=Math.floor(qualifiedAt/MIN);
   const first=Math.max(1,last-359,Math.ceil(Math.max(boundary,startedAt)/MIN));
@@ -86,4 +96,4 @@ function phoneEvidence(input){
   if(!input||typeof input!=='object'||Array.isArray(input))return {};
   return Object.fromEntries(Object.entries(input).filter(([k])=>! /^(observed|context|review|event|finance)/.test(k)));
 }
-module.exports={contextEvidence,equipmentBoundary,phoneEvidence,ranges,planningRanges};
+module.exports={contextEvidence,equipmentBoundary,currentBattery,phoneEvidence,ranges,planningRanges};

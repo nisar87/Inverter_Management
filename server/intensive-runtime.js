@@ -11,7 +11,7 @@ const { detectEvents }=require('./intensive-events');
 const { detectOutcomes,OUTCOME_TYPES }=require('./intensive-outcomes');
 const { detectRecovery,TYPE:RECOVERY_TYPE }=require('./intensive-recovery');
 const {financeContext,sameFinance}=require('./intensive-finance');
-const { contextEvidence,equipmentBoundary,phoneEvidence }=require('./intensive-evidence');
+const { contextEvidence,equipmentBoundary,currentBattery,phoneEvidence }=require('./intensive-evidence');
 const { buildCompletion }=require('./intensive-summary');
 const { FinancialBackup,hasRecoveryHold,backupFile }=require('./intensive-backup');
 const { IntensiveAdvisor } = require('./intensive-advisor');
@@ -52,26 +52,21 @@ function qualifyObservation({ authority, shared, history, id, generation, now })
 /** Identity never leaves the server. Existing shared battery profiles are included so a
  * synchronized replacement invalidates a response; Android also rechecks its local epochs.
  * A new controller generation by itself does not create a new paid evidence fingerprint. */
-function equipmentTag(shared) {
+function equipmentTag(shared,installation) {
   if (!shared?.equipment || shared.corrupt || shared.fault) return null;
   const inverter=shared.equipment.get('inverter')?.epochId;
   if(!inverter)return null;
+  const battery=currentBattery(shared,installation);
+  if(!battery.ok)return null;
   const epochs=['inverter','array','breaker'].map(k=>[k,shared.equipment.get(k)?.epochId??null]);
-  const battery=[];
-  for(const [k,v] of shared.upserts ?? []){
-    if(!k.startsWith('knowledge.row|equipment_profile|'))continue;
-    try{
-      const row=JSON.parse(v.c).row;
-      if(row?.kind==='battery' && row.retiredAt==null && typeof row.epochId==='string')battery.push(row.epochId);
-    }catch(_){return null;}
-  }
-  return digest({epochs,battery:[...new Set(battery)].sort()});
+  // Retain the previous fingerprint shape for unaffected installations.
+  return digest({epochs,battery:battery.profile?[battery.profile.epochId]:[]});
 }
 
 /** Compact measured summaries. Do not extrapolate energy over missing minutes.
  * Only current-generation rows under the current equipment identity; no IDs or raw history leave the server. */
-function observationSummary({history,shared,id,generation,now,qualifiedAt,startedAt}) {
-  const boundary=equipmentBoundary(shared);
+function observationSummary({history,shared,id,generation,now,qualifiedAt,startedAt,installation}) {
+  const boundary=equipmentBoundary(shared,installation);
   if(boundary===null||!Number.isSafeInteger(startedAt)||!Number.isSafeInteger(qualifiedAt))return null;
   const minute=Math.floor(qualifiedAt/60000);
   const from=Math.max(minute-29, Math.ceil(Math.max(boundary,startedAt)/60000));
@@ -151,9 +146,9 @@ class IntensiveRuntime {
     if(history?.streamId!==this.historyStream||authority?.authenticate(credential)!==id||
       this.campaign._open()||now-(this.campaign.lastAttemptAt??-Infinity)<60000||
       now-(this.campaign.lastEventAt??-Infinity)<5*60000)return null;
-    const epoch=equipmentTag(shared), q=qualifyObservation({...context,now});
+    const epoch=equipmentTag(shared,this.campaign.installation), q=qualifyObservation({...context,now});
     if(!epoch||!q)return null;
-    const boundary=equipmentBoundary(shared);if(boundary===null)return null;
+    const boundary=equipmentBoundary(shared,this.campaign.installation);if(boundary===null)return null;
     const fromMs=Math.max(s.startedAt,boundary);
     const evidence={history,shared,id,generation,now,qualifiedAt:q.atMs,fromMs,campaignId:s.campaignId,equipmentEpoch:epoch,
       installation:this.campaign.installation};
@@ -234,7 +229,7 @@ class IntensiveRuntime {
     if(['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW','CAMPAIGN_EVENT'].includes(body?.trigger) && body?.providerMode!=='intensive')return {status:'invalid_request'};
     const {authority,shared,history,id,generation,credential}=context;
     if(history?.streamId!==this.historyStream)return {status:'reconciliation_required'};
-    const authTag=authority?.advisoryAuthorityTag(id,generation), epoch=equipmentTag(shared);
+    const authTag=authority?.advisoryAuthorityTag(id,generation), epoch=equipmentTag(shared,this.campaign.installation);
     if(!authTag || authority.authenticate(credential)!==id)return {status:'not_controller'};
     if(!epoch)return {status:'unknown_equipment'};
     const q=qualifyObservation({...context,now:this.now()});
@@ -242,11 +237,11 @@ class IntensiveRuntime {
     this.observe(context);
     const finance=financeContext({...context,now:this.now()});
     const current=()=>this.configurationValid() && authority.authenticate(credential)===id &&
-      authority.advisoryAuthorityTag(id,generation)===authTag && equipmentTag(shared)===epoch &&
+      authority.advisoryAuthorityTag(id,generation)===authTag && equipmentTag(shared,this.campaign.installation)===epoch &&
       history.streamId===this.historyStream && !history.reason() &&
       sameFinance(finance,financeContext({...context,now:this.now()}));
     // Derive the observed fields here, independently of the requesting phone's evidence.
-    const window={...context,now:this.now(),qualifiedAt:q.atMs,startedAt:this.campaign.startedAt};
+    const window={...context,now:this.now(),qualifiedAt:q.atMs,startedAt:this.campaign.startedAt,installation:this.campaign.installation};
     const measured=observationSummary(window);
     const wider=contextEvidence(window);
     if(!measured||!wider)return {status:'no_qualified_observation'};

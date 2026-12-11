@@ -1,13 +1,13 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {contextEvidence,equipmentBoundary,phoneEvidence}=require('../intensive-evidence');
+const {contextEvidence,equipmentBoundary,currentBattery,phoneEvidence}=require('../intensive-evidence');
 const M=30000000,T=M*60000;
 function fixture(samples,opts={}){
   const rows=samples.map(([offset,patch,meta={}])=>({by:'controller',generation:1,receivedAt:T+offset*60000,
     sample:{minute:M+offset,loadW:null,pvW:null,battV:null,chargeA:null,dischargeA:null,acV:null,...patch},...meta}));
   const shared={equipment:new Map([['inverter',{atMs:T}]]),upserts:new Map()};
   const history={reason:()=>null,rowsInRange:(lo,hi)=>rows.filter(r=>r.sample.minute>=lo&&r.sample.minute<hi)};
-  const context={history,shared,id:'controller',generation:1,startedAt:T,qualifiedAt:T+5*60000,now:T+5*60000,...opts};
+  const context={history,shared,id:'controller',generation:1,installation:'house',startedAt:T,qualifiedAt:T+5*60000,now:T+5*60000,...opts};
   return {context,shared};
 }
 test('missing minutes and missing values never become measured zeros; old writer and later receipts excluded',()=>{
@@ -25,11 +25,11 @@ test('missing minutes and missing values never become measured zeros; old writer
 });
 test('battery replacement clamps context and malformed equipment metadata fails closed',()=>{
   const f=fixture([[0,{loadW:10000,acV:0}],[5,{loadW:100,battV:24.6}]]);
-  f.shared.upserts.set('knowledge.row|equipment_profile|new',{c:JSON.stringify({row:{kind:'battery',retiredAt:null,startedAt:T+4*60000}})});
-  assert.equal(equipmentBoundary(f.shared),T+4*60000);
+  f.shared.upserts.set('knowledge.row|equipment_profile|new',{c:JSON.stringify({row:{kind:'battery',installation:'house',epochId:'new',retiredAt:null,startedAt:T+4*60000}})});
+  assert.equal(equipmentBoundary(f.shared,'house'),T+4*60000);
   const e=contextEvidence(f.context);assert.equal(e.contextWindowMinutes,2);assert.equal(e.contextLoadMinutes,1);
   assert.equal(e.contextLoadP90W,100);assert.equal(e.contextGridMinutes,0);
-  f.shared.upserts.set('knowledge.row|equipment_profile|new',{c:'{"row":{"kind":"battery"}}'});
+  f.shared.upserts.set('knowledge.row|equipment_profile|new',{c:'{"row":{"kind":"battery","installation":"house"}}'});
   assert.equal(contextEvidence(f.context),null);
 });
 test('server owns all observed, event and review evidence namespaces',()=>{
@@ -38,4 +38,22 @@ test('server owns all observed, event and review evidence namespaces',()=>{
 
 test('finance projection namespace is also server-owned',()=>{
   assert.deepEqual(phoneEvidence({financeHighKwh:1,financeTypicalBasePkr:0,planningNightHours:4}),{planningNightHours:4});
+});
+
+test('foreign, unbound and retired batteries cannot alter the bound equipment window',()=>{
+  const f=fixture([[0,{loadW:1000}],[5,{loadW:200}]]);
+  const put=(epoch,installation,startedAt,retiredAt=null)=>f.shared.upserts.set('knowledge.row|equipment_profile|'+epoch,
+    {c:JSON.stringify({row:{epochId:epoch,installation,kind:'battery',startedAt,retiredAt}})});
+  put('foreign','other',T+5*60000);
+  put('unbound',undefined,T+5*60000);
+  put('retired','house',T+4*60000,T+5*60000);
+  assert.equal(equipmentBoundary(f.shared,'house'),T);
+  assert.equal(contextEvidence(f.context).contextLoadMinutes,2);
+  put('current','house',T+4*60000);
+  assert.equal(currentBattery(f.shared,'house').profile.epochId,'current');
+  assert.equal(equipmentBoundary(f.shared,'house'),T+4*60000);
+  assert.equal(contextEvidence(f.context).contextLoadMinutes,1);
+  put('ambiguous','house',T+5*60000);
+  assert.equal(currentBattery(f.shared,'house').ok,false);
+  assert.equal(contextEvidence(f.context),null);
 });

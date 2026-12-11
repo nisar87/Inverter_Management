@@ -478,3 +478,28 @@ test('finance context cannot be forged by a consultation body and stays advisory
   assert.ok(!JSON.stringify(e).includes('not-for-provider'));
   assert.deepEqual(f.calls,[2,0]);
 });
+
+test('bound battery identity excludes other installations and refuses ambiguous local profiles',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  const {equipmentTag}=require('../intensive-runtime');
+  const key=()=>equipmentTag(f.shared,'test-installation');
+  const original=key();
+  function profile(epoch,installation,at,retiredAt=null){
+    f.shared.upserts.set('knowledge.row|equipment_profile|'+epoch,
+      {rev:1,c:JSON.stringify({row:{epochId:epoch,installation,kind:'battery',startedAt:at,retiredAt}})});
+  }
+  profile('foreign','other',T+DAY);profile('unbound',undefined,T+DAY);
+  assert.equal(key(),original);
+  const answer=await f.rt.consult(req,f.context);assert.equal(answer.status,'ok');
+  profile('own-bank','test-installation',T);
+  assert.notEqual(key(),original);
+  profile('ambiguous','test-installation',T);
+  assert.equal(key(),null);
+  f.advance(30*60000);f.record();f.rt.observe(f.context);
+  assert.equal((await f.rt.consult(req,f.context)).status,'unknown_equipment');
+  assert.equal(f.rt.eventOpportunity(f.context),null);assert.deepEqual(f.calls,[1,0]);
+  profile('ambiguous','test-installation',T,T+30*60000);
+  assert.notEqual(key(),null);
+  assert.equal((await f.rt.consult(req,f.context)).status,'ok');
+  assert.deepEqual(f.calls,[2,0]);
+});
