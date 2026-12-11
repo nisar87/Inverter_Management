@@ -113,6 +113,15 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         // once per question and evidence for every phone, inside the one central monthly budget.
         if (!ai && !intensive) return send(res, 404, { error: 'AI advisor is not configured' });
         if (req.method === 'GET' && req.url === '/api/device/ai/status') return send(res, 200, aiStatus(intensiveContext(me,credential)));
+        if(req.method==='GET'&&req.url.startsWith('/api/device/ai/intensive/receipts')){
+          const u=new URL(req.url,'http://localhost'),q=u.searchParams;
+          if(u.pathname!=='/api/device/ai/intensive/receipts')return send(res,404,{status:'not_found'});
+          if([...q.keys()].some(k=>!['campaignId','after','limit'].includes(k)||q.getAll(k).length!==1))
+            return send(res,400,{status:'invalid_request'});
+          const num=(k,d)=>q.has(k)?(/^\d+$/.test(q.get(k))?Number(q.get(k)):NaN):d;
+          const r=intensive?.receiptPage({campaignId:q.get('campaignId'),after:num('after',0),limit:num('limit',4)});
+          return send(res,r?.status==='ok'?200:r?.status==='invalid_request'?400:r?409:404,r??{status:'not_configured'});
+        }
         if (req.method === 'GET' && req.url === '/api/device/ai/intensive/reviews') {
           const r=intensive?.reviews();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
         }

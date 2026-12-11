@@ -40,13 +40,14 @@ function detectEvents({history,id,generation,now,qualifiedAt,fromMs,campaignId,e
     if(absent(b)&&present(a))emit('GRID_RETURN',gridBefore,gridAfter);
     else if(present(b)&&absent(a))emit('GRID_LOSS',gridBefore,gridAfter);
     const loadBefore=mean(b,'loadW'),loadAfter=mean(a,'loadW');
-    if(loadBefore!==null&&loadAfter!==null&&loadAfter-loadBefore>=500&&loadAfter>=1.5*loadBefore)
+    if(loadBefore!==null&&loadAfter!==null&&loadAfter-loadBefore>=500&&loadAfter>=1.5*loadBefore && a[0].loadW-b[1].loadW>=500 && a[0].loadW>=1.5*b[1].loadW)
       emit('LOAD_STEP_UP',loadBefore,loadAfter);
     const battBefore=mean(b,'battV'),battAfter=mean(a,'battV');
     if(battBefore!==null&&battAfter!==null&&battAfter>0&&battBefore-battAfter>=Math.max(0.8,0.03*battBefore)&&
+      b[1].battV-a[0].battV>=Math.max(0.8,0.03*b[1].battV)&&
       a.every(r=>number(r.dischargeA,0.1,500)))emit('BATTERY_VOLTAGE_DECLINE',battBefore,battAfter);
     const pvBefore=mean(b,'pvW'),pvAfter=mean(a,'pvW');
-    if(pvBefore!==null&&pvAfter!==null&&pvBefore-pvAfter>=500&&pvAfter<=0.6*pvBefore)emit('PV_DROP',pvBefore,pvAfter);
+    if(pvBefore!==null&&pvAfter!==null&&pvBefore-pvAfter>=500&&pvAfter<=0.6*pvBefore&&b[1].pvW-a[0].pvW>=500&&a[0].pvW<=0.6*b[1].pvW)emit('PV_DROP',pvBefore,pvAfter);
   }
   return found.sort((a,b)=>TYPES.indexOf(a.type)-TYPES.indexOf(b.type)||b.atMs-a.atMs);
 }

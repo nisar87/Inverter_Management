@@ -133,6 +133,30 @@ class IntensiveRuntime {
     return detectEvents({history,id,generation,now,qualifiedAt:q.atMs,fromMs,campaignId:s.campaignId,equipmentEpoch:epoch})
       .find(e=>!this.campaign.keys.has(e.key))??null;
   }
+  /** Read-only receipt recovery: journal insertion order is stable across replay. Never dispatch,
+   * reserve, renew, or turn a held response into usable knowledge on a read. Wait briefly while
+   * the original controller commits its Room transaction. Held responses are also archival evidence.
+   * All reads are still fenced by the local financial/configuration witness. */
+  receiptPage({campaignId,after=0,limit=4}={}){
+    if(!this.configurationValid())return {status:'reconciliation_required'};
+    if(typeof campaignId!=='string'||campaignId!==this.campaign.authorization?.campaignId)
+      return {status:'campaign_changed'};
+    if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>8)
+      return {status:'invalid_request'};
+    const entries=[...this.campaign.reports.entries()];
+    if(after>entries.length)return {status:'receipt_cursor_invalid'};
+    const receipts=[];
+    let upTo=after;
+    for(let i=after;i<Math.min(entries.length,after+limit);i++){
+      const [key,consultation]=entries[i];
+      const stamp=Date.parse(consultation.generatedAt);
+      if(!/^il:[a-f0-9]{56}$/.test(key)||consultation.campaignId!==campaignId||consultation.provider!=='anthropic'||
+        !Number.isSafeInteger(stamp))return {status:'reconciliation_required'};
+      if(this.now()-stamp<180000)break; // do not jump over an immature receipt
+      receipts.push({ordinal:i+1,key,consultation});upTo=i+1;
+    }
+    return {status:'ok',schema:1,campaignId,after,upTo,total:entries.length,more:upTo<entries.length,receipts};
+  }
   normalAllowed(){return this.status().normalAllowed===true;}
   authorize(body){
     if(!this.configurationValid() || this.campaign.authorization || !body || typeof body!=='object' || Array.isArray(body) ||
@@ -194,7 +218,7 @@ class IntensiveRuntime {
   close(){this.campaign.close();}
 }
 function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
-  normalAllowed:()=>false,eventOpportunity:()=>null,reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
+  normalAllowed:()=>false,eventOpportunity:()=>null,receiptPage:()=>({status:'reconciliation_required'}),reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
   observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
 
 /** Startup never authorizes or dispatches. An existing ledger, restored Claude configuration,

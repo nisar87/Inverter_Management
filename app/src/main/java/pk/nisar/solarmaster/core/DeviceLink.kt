@@ -264,6 +264,14 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
             j.text("suspended"), if (j.has("intensive")) IntensiveStatus.parse(j.getJSONObject("intensive")) else null)
     }
 
+    /** No provider call: immutable, paginated receipts from the central campaign journal. */
+    fun intensiveReceipts(campaignId:String,after:Long):LinkResult<IntensiveReceiptPage>{
+        require(IntensiveReceiptPage.campaignPattern.matches(campaignId)&&after>=0)
+        return call("GET","/api/device/ai/intensive/receipts?campaignId="+campaignId+"&after="+after+"&limit=4",null){
+            IntensiveReceiptPage.parse(it,campaignId,after)
+        }
+    }
+
     fun aiReports(): LinkResult<List<AiReport>> = call("GET", "/api/device/ai/reports", null) { j ->
         val a = j.getJSONArray("reports"); (0 until a.length()).mapNotNull { parseReport(a.getJSONObject(it).getJSONObject("report")) }
     }

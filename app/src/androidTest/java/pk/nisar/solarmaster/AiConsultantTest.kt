@@ -133,4 +133,34 @@ class AiConsultantTest {
         assertEquals(1,db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).size)
         assertEquals(1,db.experience().consultations(20).count{it.costMicroUsd!=null})
     }
+
+    @Test fun journalRecoveryIsArchivalIdempotentAndDoesNotOverwriteCanonicalValidation(){
+        val id="12345678-1234-1234-1234-123456789abc"
+        val key="il:"+"b".repeat(56)
+        val stamp=1_800_000_000_000L
+        val c=JSONObject().put("kind","consultation").put("trigger","UNFAMILIAR").put("provider","anthropic")
+            .put("campaignId",id).put("phase","household_discovery").put("model","claude-sonnet-5-5")
+            .put("generatedAt",java.time.Instant.ofEpochMilli(stamp).toString())
+            .put("response",reply(1.2,3.0)).put("evidence",JSONObject().put("observedMinutes",12))
+            .put("costMicroUsd",1200).put("costEstimated",false)
+        val json=JSONObject().put("status","ok").put("schema",1).put("campaignId",id)
+            .put("after",0).put("upTo",1).put("total",1).put("more",false)
+            .put("receipts",JSONArray().put(JSONObject().put("ordinal",1).put("key",key).put("consultation",c)))
+        val page=IntensiveReceiptPage.parse(json,id,0L)
+        assertFalse(IntensiveReceiptRepository.applyPage(db,"house",page,{false},stamp+180_000))
+        assertTrue(db.experience().consultations(10).isEmpty())
+        assertTrue(IntensiveReceiptRepository.applyPage(db,"house",page,{true},stamp+180_000))
+        val r=db.experience().consultation("house|il-recovered|"+id+"|"+key)!!
+        assertEquals("RECOVERED_REVIEW",r.validation);assertNull(r.costMicroUsd)
+        assertEquals(1200L,JSONObject(r.evidence).getLong("ledgerCostMicroUsd"))
+        assertTrue(IntensiveReceiptRepository.applyPage(db,"house",page,{true},stamp+190_000))
+        assertEquals(1,db.experience().consultations(10).size)
+        assertTrue(db.experience().knowledgeHistory(KnowledgeRepository.NIGHT_HYPOTHESIS).isEmpty())
+        db.experience().insertConsultation(r.copy(id=0,requestKey="other|il-receipt|"+id+"|"+key,
+            installation="other",validation="ACCEPTED_AS_HYPOTHESIS",costMicroUsd=1200))
+        assertTrue(IntensiveReceiptRepository.applyPage(db,"other",page,{true},stamp+200_000))
+        assertNull(db.experience().consultation("other|il-recovered|"+id+"|"+key))
+        assertEquals("ACCEPTED_AS_HYPOTHESIS",db.experience().consultation("other|il-receipt|"+id+"|"+key)!!.validation)
+        assertTrue(runCatching{IntensiveReceiptPage.parse(json,id,1L)}.isFailure)
+    }
 }

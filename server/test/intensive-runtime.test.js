@@ -234,3 +234,36 @@ test('measured event uses a separate opportunity, cannot be fabricated and remai
   assert.equal((await f.rt.consult({...forged,eventKey:event.key},f.context)).status,'event_not_qualified');
   assert.deepEqual(f.calls,[2,0]);
 });
+
+
+test('read-only receipt pages recover after interruption, completion and restart without spending',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  const campaignId=f.rt.status().campaignId;
+  const first=await f.rt.consult(req,f.context);
+  assert.equal(first.status,'ok');
+  const early=f.rt.receiptPage({campaignId});assert.equal(early.total,1);assert.equal(early.upTo,0);assert.equal(early.more,true);
+  f.advance(30*60000);f.record();f.rt.observe(f.context);
+  const second=await f.rt.consult({...req,evidence:{...req.evidence,nightHighKwh:4}},f.context);
+  assert.equal(second.status,'ok');assert.notEqual(second.key,first.key);
+  f.advance(180000);f.rt.stop();
+  const page=f.rt.receiptPage({campaignId,limit:1});
+  assert.equal(page.status,'ok');assert.equal(page.upTo,1);assert.equal(page.receipts[0].key,first.key);
+  assert.equal(page.more,true);assert.equal(page.total,2);
+  f.restart();
+  const tail=f.rt.receiptPage({campaignId,after:1,limit:1});
+  assert.equal(tail.upTo,2);assert.equal(tail.more,false);assert.deepEqual(tail.receipts[0].consultation,second.consultation);
+  assert.deepEqual(f.rt.receiptPage({campaignId,limit:1}),page);
+  assert.equal(f.rt.receiptPage({campaignId,after:3}).status,'receipt_cursor_invalid');
+  assert.equal(f.rt.receiptPage({campaignId:'wrong'}).status,'campaign_changed');
+  assert.equal(f.rt.receiptPage({campaignId,limit:9}).status,'invalid_request');
+  assert.deepEqual(f.calls,[2,0]);
+  const {server}=create({apiKey:null,passcodeHash:hashPasscode('abcdef'),ai:f.ai,authority:f.authority,shared:f.shared,history:f.history,intensive:f.rt});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url='http://127.0.0.1:'+server.address().port+'/api/device/ai/intensive/receipts?campaignId='+campaignId;
+  assert.equal((await fetch(url)).status,401);
+  const viewer=await fetch(url,{headers:{'X-Device-Token':f.b.token}});
+  assert.equal(viewer.status,200);assert.equal((await viewer.json()).receipts.length,2);
+  assert.equal((await fetch(url+'&after=0&after=1',{headers:{'X-Device-Token':f.a.token}})).status,400);
+  assert.deepEqual(f.calls,[2,0]);
+});
