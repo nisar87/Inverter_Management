@@ -175,6 +175,15 @@ class IntensiveRuntime {
     }
     return {status:'ok',schema:1,campaignId,after,upTo,total:entries.length,more:upTo<entries.length,receipts};
   }
+  /** Owner-facing setup information: only reviewed rates and readiness, never keys, bindings or vault contents. */
+  ownerStatus(){
+    const s=this.status(),vaultReady=!this.financialBackup||this.financialBackup.ready();
+    return {...s,setup:{canAuthorize:s.state==='not_authorized'&&s.configured&&vaultReady,
+      vaultReady,model:this.pricing.model,inputUsdPerMTok:this.inputPrice,outputUsdPerMTok:this.outputPrice,
+      minimumReservationMicroUsd:this.pricing.reserve(this.advisor.maxOutputTokens??1800),
+      maximumAllowanceMicroUsd:100000000,returnOpenAiAvailable:this.openAiConfigured,
+      providerCreditVerified:false}};
+  }
   backupPage(q){
     if(!this.configurationValid())return {status:'reconciliation_required'};
     return this.financialBackup?.page(this.campaign,q)??{status:'backup_not_configured'};
@@ -188,6 +197,9 @@ class IntensiveRuntime {
       typeof body.returnOpenAi!=='boolean' || (body.returnOpenAi && !this.openAiConfigured) || body.model!==this.pricing.model ||
       body.inputUsdPerMTok!==this.inputPrice || body.outputUsdPerMTok!==this.outputPrice)
       throw Error('explicit authorization and confirmed credit-only configuration required');
+    if(!Number.isSafeInteger(body.allowanceMicroUsd)||!Number.isSafeInteger(body.marginMicroUsd)||
+      body.allowanceMicroUsd-body.marginMicroUsd<this.pricing.reserve(this.advisor.maxOutputTokens??1800))
+      throw Error('allowance cannot cover one safe reservation');
     this.campaign.authorize({...body,binding:this.binding});
     if(this.financialBackup&&!this.financialBackup.refresh(this.campaign))throw Error('financial checkpoint required');
     return this.status();
@@ -244,6 +256,7 @@ class IntensiveRuntime {
   close(){this.campaign.close();}
 }
 function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
+  ownerStatus:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false,setup:{canAuthorize:false,vaultReady:false,providerCreditVerified:false}}),
   normalAllowed:()=>false,backupPage:()=>({status:'reconciliation_required'}),eventOpportunity:()=>null,summary:()=>({status:'reconciliation_required'}),receiptPage:()=>({status:'reconciliation_required'}),reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
   observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
 

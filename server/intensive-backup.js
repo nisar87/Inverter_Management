@@ -24,13 +24,14 @@ class FinancialBackup{
   verifiedHead(){
     if(!exists(backupFile(this.file)))return null;
     const sealed=privateRead(backupFile(this.file),FINANCE_MAX_BYTES).toString('utf8');
-    if(this.cached?.sealed===sealed)return this.cached;
     const state=this.vaultState.read(),dataKey=Buffer.from(state.dataKey||'','base64');
+    const keyMark=hash(Buffer.from(JSON.stringify({dataKey:state.dataKey,wrap:state.wrap})));
+    if(this.cached?.sealed===sealed&&this.cached.keyMark===keyMark)return this.cached;
     const o=openFinanceWithDataKey(sealed,dataKey);
     if(!o||o.installation!==this.installation)throw Error('financial checkpoint not authenticated');
     // Do not retain a second plaintext journal in memory.
     const {journal,...outline}=o;
-    this.cached={sealed,outline,sha:hash(Buffer.from(sealed))};
+    this.cached={sealed,outline,sha:hash(Buffer.from(sealed)),keyMark};
     return this.cached;
   }
   integrity(){

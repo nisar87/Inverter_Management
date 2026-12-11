@@ -360,7 +360,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     if (req.url.startsWith('/api/ai/intensive/')) {
       // Owner session already authenticated above. Devices have no route to authorize or stop spending.
       if (!intensive) return send(res,404,{status:'not_configured'});
-      if (req.method==='GET' && req.url==='/api/ai/intensive/status')return send(res,200,intensive.status());
+      if (req.method==='GET' && req.url==='/api/ai/intensive/status')return send(res,200,intensive.ownerStatus());
       if (req.method==='POST' && req.url==='/api/ai/intensive/authorize') {
         try {const b=JSON.parse(await readBody(req));return send(res,200,intensive.authorize(b));}
         catch (_) {return send(res,409,{status:'authorization_refused'});}

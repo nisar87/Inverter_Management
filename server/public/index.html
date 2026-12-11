@@ -5,7 +5,8 @@
 body{margin:0;background:#0a0f1e;color:#eaf0ff;font:16px system-ui,sans-serif;padding:16px}
 .card{background:#131a2e;border-radius:14px;padding:16px;margin-bottom:12px;max-width:520px}
 .dim{color:#8c97b8;font-size:13px}.big{font-size:28px;font-weight:700}
-input,button{font:inherit;padding:10px;border-radius:8px;border:0}button{background:#7c5cff;color:#fff}
+input,button{font:inherit;padding:10px;border-radius:8px;border:0}button{background:#7c5cff;color:#fff;cursor:pointer}
+button:disabled{opacity:.48;cursor:default}fieldset{border:1px solid #303c56;border-radius:10px;padding:12px;margin:14px 0}legend{font-weight:600}label{display:block;margin:10px 0;font-size:14px}label input:not([type=checkbox]){display:block;box-sizing:border-box;width:100%;margin:5px 0;background:#edf0f9;color:#131a2e}label input[type=checkbox]{margin-right:7px;accent-color:#7c5cff}#campaign-stop{background:#323e59}#campaign-state{font-weight:600}#campaign-msg{min-height:1.4em}.small{font-size:14px}details summary{cursor:pointer;font-weight:600}[hidden]{display:none!important}
 </style></head><body>
 <div id="login" class="card"><div class="big">Solar Master</div><p class="dim">Enter the shared passcode.</p>
 <input id="pass" type="password" inputmode="numeric" autocomplete="current-password"> <button id="go">Open</button><p id="err" class="dim"></p></div>
@@ -13,12 +14,109 @@ input,button{font:inherit;padding:10px;border-radius:8px;border:0}button{backgro
 <div class="card"><div id="grid" class="big">-</div><div id="upd" class="dim"></div></div>
 <div class="card"><div>Battery <b id="batt">-</b></div><div>Load <b id="load">-</b></div><div>Solar <b id="pv">-</b></div></div>
 <div class="card"><div class="dim">Last 24 hours (about)</div><div id="sum">-</div></div>
-<div id="problem" class="card dim" hidden></div></div>
+<div id="problem" class="card dim" hidden></div>
+<section id="campaign" class="card" hidden aria-labelledby="campaign-title">
+<div id="campaign-title" class="big">Intensive learning</div>
+<p id="campaign-state" role="status"></p><p id="campaign-info" class="small"></p>
+<p class="dim">Claude provides advisory learning only. The local electrical protections and planner remain in control. This is a one-time, non-renewing campaign lasting up to 25 days, or until the confirmed credit expires.</p>
+<form id="campaign-form" hidden>
+<fieldset><legend>Spending allowance</legend>
+<p id="campaign-price" class="small"></p>
+<label>Verified eligible credit to allocate (USD)<input id="campaign-allowance" type="number" min="0.01" max="100" step="0.01" required placeholder="100.00"></label>
+<label>Unused safety margin (USD)<input id="campaign-margin" type="number" min="0" max="100" step="0.01" required placeholder="1.00"></label>
+<label>Credit expiration (your browser's local time)<input id="campaign-expiry" type="datetime-local" required></label>
+<p class="dim">Check the exact expiry and available credit in the provider console. The app's ledger is not an independently verified provider balance. Conservative request reservations may leave some credit unused.</p>
+</fieldset>
+<fieldset><legend>Confirm before authorizing</legend>
+<label><input id="campaign-first" type="checkbox">This installation has not previously authorized a campaign; I am not replacing lost spending history.</label>
+<label><input id="campaign-credit" type="checkbox">I have checked the eligible credit amount and expiry in my provider account.</label>
+<label><input id="campaign-isolate" type="checkbox">I have verified credit-only spending isolation, disabled any applicable paid reload, and confirmed that the configured provider account cannot consume purchased credits for this campaign.</label>
+<label><input id="campaign-rates" type="checkbox">I have verified access to the configured model and the displayed standard input/output rates.</label>
+<label><input id="campaign-owner" type="checkbox">I authorize this limited campaign, including the encrypted financial backup of its ledger. I understand that backups are archival, not permission to resume spending after recovery.</label>
+</fieldset>
+<label id="campaign-return-label" hidden><input id="campaign-return" type="checkbox">After normal completion, independently authorize the already configured OpenAI advisor within its own existing budget. Leave unchecked for local intelligence only.</label>
+<button id="campaign-start" type="submit">Authorize once</button>
+</form>
+<button id="campaign-stop" type="button" hidden>End campaign</button>
+<p id="campaign-msg" class="dim" role="status" aria-live="polite"></p>
+</section></div>
 <script>
 let token=sessionStorage.getItem('t')||'';
 const $=id=>document.getElementById(id);
-const api=async p=>{const r=await fetch(p,{headers:{Authorization:'Bearer '+token}});if(r.status===401){token='';sessionStorage.removeItem('t');show();throw 0}return r.json()};
-function show(){$('login').hidden=!!token;$('app').hidden=!token}
+const request=async (p,body)=>{const r=await fetch(p,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(r.status===401){token='';sessionStorage.removeItem('t');show();throw Error('Sign in first')}return {code:r.status,json:await r.json()}};
+const api=async p=>(await request(p)).json;
+let campaignSetup=null,campaignBusy=false;
+const money=v=>Number.isFinite(v)?'US$ '+(v/1000000).toFixed(2):'unavailable';
+const checked=id=>$(id).checked===true;
+function resetCampaignForm(){
+  for(const id of ['campaign-first','campaign-credit','campaign-isolate','campaign-rates','campaign-owner','campaign-return'])$(id).checked=false;
+  for(const id of ['campaign-allowance','campaign-margin','campaign-expiry'])$(id).value='';
+}
+function campaignPayload(setup,now=Date.now()){
+  if(!setup?.canAuthorize)throw Error('Campaign authorization is unavailable.');
+  const cents=id=>{const s=$(id).value.trim();if(!/^\d{1,3}(?:\.\d{1,2})?$/.test(s))throw Error('Enter USD amounts with up to two decimal places.');return Math.round(Number(s)*100)*10000};
+  const allowanceMicroUsd=cents('campaign-allowance'),marginMicroUsd=cents('campaign-margin');
+  if(allowanceMicroUsd<=0||allowanceMicroUsd>setup.maximumAllowanceMicroUsd||marginMicroUsd>=allowanceMicroUsd||
+    allowanceMicroUsd-marginMicroUsd<setup.minimumReservationMicroUsd)throw Error('The safe allowance must cover at least one reserved request.');
+  const expiry=$('campaign-expiry').value,creditExpiresAt=new Date(expiry).getTime();
+  if(!expiry||!Number.isSafeInteger(creditExpiresAt)||creditExpiresAt<=now)throw Error('Enter the confirmed future credit expiry.');
+  if(!['campaign-first','campaign-credit','campaign-isolate','campaign-rates','campaign-owner'].every(checked))
+    throw Error('Confirm all five conditions before authorizing.');
+  const returnOpenAi=checked('campaign-return');
+  if(returnOpenAi&&!setup.returnOpenAiAvailable)throw Error('OpenAI is not configured.');
+  return {ownerAuthorized:true,firstCampaignConfirmed:true,eligibleCreditConfirmed:true,creditOnlyConfirmed:true,confirmedStandardPricing:true,
+    allowanceMicroUsd,marginMicroUsd,creditExpiresAt,model:setup.model,inputUsdPerMTok:setup.inputUsdPerMTok,
+    outputUsdPerMTok:setup.outputUsdPerMTok,returnOpenAi};
+}
+async function refreshCampaign(){
+  if(!token)return;
+  try{
+    const r=await request('/api/ai/intensive/status');
+    if(r.code===404){$('campaign').hidden=true;campaignSetup=null;resetCampaignForm();return}
+    if(r.code!==200)throw Error('status unavailable');
+    const s=r.json,setup=s.setup;
+    $('campaign').hidden=false;
+    const states={not_authorized:'Not authorized',awaiting_observation:'Authorized — waiting for qualified readings',active:'Active',finishing:'Finishing outstanding requests',complete:'Completed',suspended:'Paused',reconciliation_required:'Paid learning blocked — reconciliation required'};
+    $('campaign-state').textContent=states[s.state]||'Status unavailable';
+    $('campaign-info').textContent=s.campaignId?
+      'Provider: '+s.provider+' · Day '+s.day+' / 25 · Recorded cost '+money(s.consumedMicroUsd)+' · Reserved '+money(s.reservedMicroUsd)+' · Safe allowance remaining '+money(s.remainingMicroUsd):
+      setup?.vaultReady===false?'Initialize or recover the server vault before authorization.':'The campaign has not been authorized.';
+    const old=campaignSetup;
+    campaignSetup=setup?.canAuthorize===true?setup:null;
+    if(old&&(!campaignSetup||old.model!==campaignSetup.model||old.inputUsdPerMTok!==campaignSetup.inputUsdPerMTok||old.outputUsdPerMTok!==campaignSetup.outputUsdPerMTok))resetCampaignForm();
+    $('campaign-form').hidden=!campaignSetup;
+    if(campaignSetup){
+      $('campaign-price').textContent='Configured model: '+setup.model+' · Input US$ '+setup.inputUsdPerMTok+' / million tokens · Output US$ '+setup.outputUsdPerMTok+' / million tokens · Minimum safe reservation '+money(setup.minimumReservationMicroUsd)+'.';
+      $('campaign-return-label').hidden=!setup.returnOpenAiAvailable;
+      if(!setup.returnOpenAiAvailable)$('campaign-return').checked=false;
+    }
+    $('campaign-start').disabled=campaignBusy||!campaignSetup;
+    $('campaign-stop').hidden=!s.campaignId||!['awaiting_observation','active','suspended'].includes(s.state);
+    $('campaign-stop').disabled=campaignBusy;
+  }catch(_){
+    campaignSetup=null;
+    $('campaign-form').hidden=true;$('campaign-stop').hidden=true;
+    $('campaign-state').textContent='Campaign status unavailable.';
+  }
+}
+$('campaign-form').onsubmit=async e=>{
+  e.preventDefault();if(campaignBusy)return;
+  let payload;try{payload=campaignPayload(campaignSetup)}catch(err){$('campaign-msg').textContent=err.message;return}
+  // Confirm the unambiguous instant before sending the one-time authorization. No automatic retry.
+  if(!confirm('Authorize up to '+money(payload.allowanceMicroUsd)+' including the '+money(payload.marginMicroUsd)+' safety margin, until '+new Date(payload.creditExpiresAt).toISOString()+' UTC or 25 days?'))return;
+  campaignBusy=true;$('campaign-start').disabled=true;
+  try{const r=await request('/api/ai/intensive/authorize',payload);$('campaign-msg').textContent=r.code===200?'Authorization recorded. Qualified real observations must start learning.':'Authorization not confirmed. Check the current status before trying again.'}
+  catch(_){$('campaign-msg').textContent='Authorization outcome unknown. Refresh status before taking another action.'}
+  finally{resetCampaignForm();campaignBusy=false;await refreshCampaign()}
+};
+$('campaign-stop').onclick=async()=>{
+  if(campaignBusy||!confirm('End this one-time campaign? Outstanding requests will be reconciled; the allowance cannot be restarted.'))return;
+  campaignBusy=true;$('campaign-stop').disabled=true;
+  try{const r=await request('/api/ai/intensive/stop',{});$('campaign-msg').textContent=r.code===200?'Stop recorded.':'Stop not confirmed; check current status.'}
+  catch(_){$('campaign-msg').textContent='Stop outcome unknown. Check current status.'}
+  finally{campaignBusy=false;await refreshCampaign()}
+};
+function show(){$('login').hidden=!!token;$('app').hidden=!token;if(!token){campaignSetup=null;resetCampaignForm();$('campaign').hidden=true;$('campaign-msg').textContent=''}}
 async function refresh(){try{const s=await api('/api/status');const d=s.status&&s.status.data||{};
 const ac=parseFloat(d.AC_Volt)||0;$('grid').textContent=ac>=180?'Grid ON '+Math.round(ac)+' V':'Grid OFF';
 const n=(x,u)=>{const v=parseFloat(x);return isNaN(v)?'-':Math.round(v*10)/10+' '+u};
@@ -26,6 +124,6 @@ $('batt').textContent=n(d.Batt_Status,'%')+'  '+n(d.Batt_Volt,'V');$('load').tex
 $('upd').textContent=d.Last_Update||'';$('problem').hidden=!s.error;$('problem').textContent=s.error||'';
 const m=await api('/api/summary');$('sum').textContent='Solar '+m.solarKwh+' kWh, load '+m.loadKwh+' kWh ('+m.samples+' readings)'}catch(e){}}
 $('go').onclick=async()=>{const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({passcode:$('pass').value})});const j=await r.json();
-if(j.token){token=j.token;sessionStorage.setItem('t',token);show();refresh()}else $('err').textContent=j.error||'Failed'};
-show();if(token)refresh();setInterval(()=>token&&refresh(),30000);
+if(j.token){token=j.token;sessionStorage.setItem('t',token);show();refresh();refreshCampaign()}else $('err').textContent=j.error||'Failed'};
+show();if(token){refresh();refreshCampaign()}setInterval(()=>{if(token){refresh();refreshCampaign()}},30000);
 </script></body></html>

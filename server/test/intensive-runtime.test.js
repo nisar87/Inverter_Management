@@ -107,6 +107,13 @@ test('owner session, device authority and transition are enforced by the actual 
   const login=await call('/api/login',{passcode:'abcdef'});
   assert.equal(login.code,200);
   const owner={Authorization:'Bearer '+login.body.token};
+  assert.equal((await call('/api/ai/intensive/status',undefined,viewer)).code,401);
+  const setupStatus=await call('/api/ai/intensive/status',undefined,owner);
+  assert.equal(setupStatus.code,200);assert.equal(setupStatus.body.setup.canAuthorize,true);
+  assert.equal(setupStatus.body.setup.providerCreditVerified,false);assert.equal(setupStatus.body.setup.model,model);
+  assert.ok(setupStatus.body.setup.minimumReservationMicroUsd>0);
+  assert.equal(JSON.stringify(setupStatus.body).includes('fake-claude-for-test'),false);
+  assert.equal((await call('/api/ai/intensive/authorize',{...f.auth,allowanceMicroUsd:1000,marginMicroUsd:0},owner)).code,409);
   assert.equal((await call('/api/ai/intensive/authorize',{...f.auth,returnOpenAi:true},owner)).code,200);
   const before=await call('/api/device/ai/status',undefined,viewer);
   assert.equal(before.body.intensive.state,'awaiting_observation');
