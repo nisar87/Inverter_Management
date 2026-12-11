@@ -111,10 +111,14 @@ class IntensiveRuntime {
     }
     s.finalReportReady=!!this.campaign.finalSummary;
     const healthy=configured && s.state!=='reconciliation_required';
-    const normalAllowed=healthy && s.state==='complete' && s.finalReportReady && !stoppedUnsafely.has(s.completionReason) &&
-      this.campaign.authorization?.returnOpenAi===true && this.openAiConfigured===true;
+    const wantsReturn=healthy&&s.state==='complete'&&this.campaign.authorization?.returnOpenAi===true;
+    const transitionBlockReason=!wantsReturn?null:
+      s.uncertain>0||s.reservedMicroUsd>0||stoppedUnsafely.has(s.completionReason)?'unreconciled_spending':
+      !s.finalReportReady?'completion_report_pending':
+      !this.openAiConfigured?'normal_provider_unavailable':null;
+    const normalAllowed=wantsReturn&&transitionBlockReason===null;
     const state=!configured ? 'reconciliation_required' : s.state;
-    return {...s,state,configured,normalAllowed,
+    return {...s,state,configured,normalAllowed,transitionBlockReason,
       provider:healthy && s.state==='active'?'anthropic':normalAllowed?'openai':'local',
       model:healthy && s.state==='active'?this.pricing.model:null,configuredClaudeModel:this.pricing.model};
   }

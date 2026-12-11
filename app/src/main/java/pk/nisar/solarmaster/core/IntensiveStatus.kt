@@ -10,7 +10,8 @@ data class IntensiveStatus(
     val observedSlots:Int, val possibleSlots:Int, val allowanceMicroUsd:Long,
     val consumedMicroUsd:Long, val reservedMicroUsd:Long, val remainingMicroUsd:Long,
     val usableResponses:Int, val heldResponses:Int, val normalAllowed:Boolean, val model:String?,
-    val completionReason:String?, val eventOpportunity: IntensiveEvent? = null
+    val completionReason:String?, val eventOpportunity: IntensiveEvent? = null,
+    val transitionBlockReason:String?=null
 ) {
     fun slot(now:Long):Long? {
         if(state!="active" || provider!="anthropic" || campaignId==null || startedAt==null || plannedEndAt==null || creditExpiresAt==null)return null
@@ -47,12 +48,14 @@ data class IntensiveStatus(
             val observed=num("observedSlots",1200,active)?.toInt()?:0
             val possible=num("possibleSlots",1200,active)?.toInt()?:0
             require(observed<=possible)
+            val transition=text("transitionBlockReason")?.also{require(it in setOf("unreconciled_spending","completion_report_pending","normal_provider_unavailable"))}
+            if(transition!=null)require(state=="complete"&&!normal&&provider=="local")
             return IntensiveStatus(state,provider,campaign,start,end,credit,day,phase,observed,possible,
                 num("allowanceMicroUsd",100_000_000,active)?:0,num("consumedMicroUsd",Long.MAX_VALUE,active)?:0,
                 num("reservedMicroUsd",Long.MAX_VALUE,active)?:0,num("remainingMicroUsd",100_000_000,active)?:0,
                 num("usableResponses",1_000_000)?.toInt()?:0,num("heldResponses",1_000_000)?.toInt()?:0,
                 normal,model,text("completionReason")?.take(80),
-                if(active && !j.isNull("eventOpportunity"))IntensiveEvent.parse(j.getJSONObject("eventOpportunity")) else null)
+                if(active && !j.isNull("eventOpportunity"))IntensiveEvent.parse(j.getJSONObject("eventOpportunity")) else null,transition)
         }
     }
 }

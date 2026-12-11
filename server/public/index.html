@@ -77,7 +77,9 @@ async function refreshCampaign(){
     const s=r.json,setup=s.setup;
     $('campaign').hidden=false;
     const states={not_authorized:'Not authorized',awaiting_observation:'Authorized — waiting for qualified readings',active:'Active',finishing:'Finishing outstanding requests',complete:'Completed',suspended:'Paused',reconciliation_required:'Paid learning blocked — reconciliation required'};
-    $('campaign-state').textContent=states[s.state]||'Status unavailable';
+    const transitionReasons={unreconciled_spending:' — paid handoff blocked by unresolved spending',
+      completion_report_pending:' — completion report pending',normal_provider_unavailable:' — normal advisor unavailable'};
+    $('campaign-state').textContent=(states[s.state]||'Status unavailable')+(transitionReasons[s.transitionBlockReason]||'');
     $('campaign-info').textContent=s.campaignId?
       'Provider: '+s.provider+' · Day '+s.day+' / 25 · Recorded cost '+money(s.consumedMicroUsd)+' · Reserved '+money(s.reservedMicroUsd)+' · Safe allowance remaining '+money(s.remainingMicroUsd):
       setup?.vaultReady===false?'Initialize or recover the server vault before authorization.':'The campaign has not been authorized.';

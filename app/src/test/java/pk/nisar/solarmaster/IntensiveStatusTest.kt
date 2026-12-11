@@ -38,4 +38,13 @@ class IntensiveStatusTest {
         val normal=IntensiveEvent.parse(JSONObject(event.toString()).put("type","GRID_RETURN"))
         assertFalse(normal.fresh(start+300_001L))
     }
+
+    @Test fun terminalAccountingHoldIsExplicitAndCannotCoexistWithPaidPermission(){
+        val j=active().put("state","complete").put("provider","local").put("model",JSONObject.NULL)
+            .put("transitionBlockReason","unreconciled_spending").put("reservedMicroUsd",4000000)
+        val s=IntensiveStatus.parse(j)
+        assertFalse(s.normalAllowed);assertNull(s.slot(start));assertEquals("unreconciled_spending",s.transitionBlockReason)
+        assertTrue(runCatching{IntensiveStatus.parse(JSONObject(j.toString()).put("provider","openai").put("normalAllowed",true))}.isFailure)
+        assertTrue(runCatching{IntensiveStatus.parse(JSONObject(j.toString()).put("transitionBlockReason","unknown"))}.isFailure)
+    }
 }

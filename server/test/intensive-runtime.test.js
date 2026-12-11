@@ -503,3 +503,23 @@ test('bound battery identity excludes other installations and refuses ambiguous 
   assert.equal((await f.rt.consult(req,f.context)).status,'ok');
   assert.deepEqual(f.calls,[2,0]);
 });
+
+test('terminal campaign with an interrupted unknown charge never starts the normal provider',async t=>{
+  const f=setup(t);f.rt.authorize({...f.auth,returnOpenAi:true});f.record();f.rt.observe(f.context);
+  const r=f.rt.campaign.reserve('interrupted-fixture',4000000);assert.ok(r.ok);
+  f.restart();f.rt.stop();
+  const s=f.rt.status();
+  assert.equal(s.state,'complete');assert.equal(s.uncertain,1);assert.equal(s.reservedMicroUsd,4000000);
+  assert.equal(s.finalReportReady,true);assert.equal(s.normalAllowed,false);assert.equal(s.provider,'local');
+  assert.equal(s.transitionBlockReason,'unreconciled_spending');
+  assert.equal(f.rt.summary().report.financial.outstandingMicroUsd,4000000);
+  f.restart();assert.equal(f.rt.status().transitionBlockReason,'unreconciled_spending');
+  const {server}=create({apiKey:null,passcodeHash:hashPasscode('abcdef'),ai:f.ai,authority:f.authority,shared:f.shared,history:f.history,intensive:f.rt});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/device/ai/consult',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Device-Token':f.a.token},
+    body:JSON.stringify({...req,providerMode:'normal'})});
+  assert.equal(response.status,409);
+  assert.deepEqual(f.calls,[0,0]);
+});

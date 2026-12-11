@@ -137,6 +137,11 @@ fun LearningScreen() {
             Line("Remaining safe allowance: "+money(c.remainingMicroUsd)+" of "+money(c.allowanceMicroUsd)+". This is not the provider's credit balance.")
         }
         c.completionReason?.let{Line("Completion reason: "+it.replace('_',' '))}
+        when(c.transitionBlockReason){
+            "unreconciled_spending"->Line("OpenAI handoff withheld: recorded charges or reservations need reconciliation. Local intelligence remains available.")
+            "completion_report_pending"->Line("OpenAI handoff withheld until the completion report is recorded.")
+            "normal_provider_unavailable"->Line("The normal advisor is unavailable; local intelligence remains active.")
+        }
     }
 }
 
