@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
 const {ledgerStamp}=require('./finance-projection');
+const {prospectiveRecord}=require('./intensive-outcomes');
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -233,6 +234,8 @@ class SharedLog {
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.equipment = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
     this.financeLedgerCache=null;
+    // Derived only from accepted events, rebuilt on journal replay and compaction.
+    this.prospectivePlans=new Map();
     this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
@@ -284,6 +287,10 @@ class SharedLog {
     this.ops.set(e.opId, { fp: e.fp, result: { ok: true, rev: e.rev } });
     const n = spec.natural && spec.natural(p); if (n) this.naturals.set(`${e.type}|${n}`, canon(p));
     const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
+    if(e.type==='knowledge.row'&&p.table==='experience_episode'){
+      const original=prospectiveRecord(e);
+      if(original&&!this.prospectivePlans.has(original.key))this.prospectivePlans.set(original.key,original);
+    }
     if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation, selectionId:p.selectionId });
     if(e.type==='bill.record'){
       const key=p.meter+'|'+(p.accountEpoch||'-')+'|'+p.readingDate,old=this.latestBills.get(key);
@@ -435,7 +442,9 @@ class SharedLog {
       const prev = this.latestBills.get(payload.meter + '|' + (payload.accountEpoch || '-') + '|' + payload.readingDate);
       if (payload.revision !== (prev ? prev.revision + 1 : 1)) return { ok: false, reason: 'bill_predecessor_mismatch' };
     }
-    let gen, ig;
+    // Persist the actual controller generation on new knowledge events. The
+    // phone's opaque row.authority text alone does not establish provenance.
+    let gen=type==='knowledge.row'?generation:undefined, ig;
     if (type === 'grid.switch' && payload.requestId) {
       const rq = this.requests.get(payload.requestId);
       if (!rq || rq.kind !== 'grid' || rq.value !== payload.action) return { ok: false, reason: 'switch_without_request' };
@@ -660,11 +669,12 @@ class SharedLog {
     const keepUpsert = new Map();
     this.upserts.forEach((v, k) => keepUpsert.set(k, v.rev));
     const lastBefore = new Map();
+    const retainedPredictions=new Set([...this.prospectivePlans.values()].filter(p=>t<=p.retainUntil).map(p=>p.event.rev));
     const keep = [];
     for (const e of this.events) {
       const p = e.payload; let k = true;
       if (e.type === 'meter.row' && p.kind === 'observation' && p.atMs < floorOf(p.meter)) { k = false; lastBefore.set(p.meter, e); }
-      else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev; }
+      else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev || retainedPredictions.has(e.rev); }
       else if (e.type === 'grid.switch' && p.atMs < t - 400 * DAY) k = false;
       else if (e.type === 'provider.cooldown' && t - e.at > 2 * DAY && e.at <= t) k = false;
       else if (e.type === 'alert.event' && p.atMs < t - 60 * DAY) k = false;
@@ -699,7 +709,7 @@ class SharedLog {
     }
     // Rebuild derived state from what was kept.
     const keepRevs = new Set(keep.map((e) => e.rev));
-    this.events = keep; this.floors = floors; this.compactions++; this.financeLedgerCache=null;
+    this.events = keep; this.floors = floors; this.compactions++; this.financeLedgerCache=null;this.prospectivePlans=new Map();
     this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map(); this.latestBills=new Map();
     this.opTail = opTail; for (const [o, r] of opTail) this.ops.set(o, { fp: null, result: { ok: true, rev: r } });
     const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();
