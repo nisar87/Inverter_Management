@@ -44,7 +44,7 @@ object ExperienceRepository {
         // tests ITS prediction (demand band, solar counted on, reserve kept); ranking-only principles are not scored per night.
         for (kind in PrincipleKind.values()) {
             val rev = PrincipleOutcomes.usedRevision(kind, updated) ?: continue
-            PrincipleOutcomes.supported(kind, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, kind, rev, it, now) }
+            PrincipleOutcomes.supported(kind, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, kind, rev, it, now,updated.installation) }
         }
     }
 }
@@ -52,8 +52,24 @@ object ExperienceRepository {
 /** LAI-01 / LAI-05: the equipment identity model. Profiles exist for each kind in force; retired ones keep their history. */
 object EquipmentProfiles {
     /** LAI-05: share of the current bank's nominal energy the planner may use (1.0 for the original bank; provisional after a replacement). */
-    @Volatile var usableShare: Double = 1.0; private set
-    @Volatile var recalibration: Recalibration? = null; private set
+    private data class BankLearning(val installation:String,val epoch:String?,val share:Double,val recalibration:Recalibration?)
+    @Volatile private var bankLearning:BankLearning?=null
+    private fun applicable()=bankLearning?.takeIf{it.installation==DeviceLinkRepository.installationScope()&&it.epoch==batteryEpoch()}
+    val usableShare:Double get()=applicable()?.share?:1.0
+    val recalibration:Recalibration? get()=applicable()?.recalibration
+    /** An ambiguous old record is never moved to the new installation by inference. */
+    internal fun profileConflict(db:HistoryDatabase,installation:String,kind:String,epoch:String):Boolean{
+        val dao=db.experience()
+        val found=dao.profileByEpoch(epoch)
+        return (found!=null&&(found.installation!=installation||found.kind!=kind||found.retiredAt!=null))||
+            dao.activeProfilesForInstallation(kind,installation).size>1
+    }
+    internal fun conflicts(db:HistoryDatabase,installation:String,epochs:Map<String,String?> = epochs()):List<String> =
+        epochs.mapNotNull{(kind,epoch)->kind.takeIf{epoch!=null&&profileConflict(db,installation,kind,epoch)}}
+    internal fun active(db:HistoryDatabase,kind:String,installation:String,epoch:String?):EquipmentProfile?{
+        if(epoch==null)return null
+        return db.experience().activeProfilesForInstallation(kind,installation).singleOrNull()?.takeIf{it.epochId==epoch}
+    }
 
     private fun spec(p: org.json.JSONObject) = BatterySpec(p.optString("chemistry"), p.optDouble("cellVolts") * p.optInt("series", 1), p.optDouble("capacityAh"),
         p.optDouble("makerMaxChargeA").takeIf { it.isFinite() && it > 0 }, p.optBoolean("ownerVerified", false))
@@ -62,13 +78,18 @@ object EquipmentProfiles {
      * LAI-05: recalibration after a battery replacement. The first bank keeps today's behaviour; a replacement gets provisional,
      * conservative parameters that its own comparable nights validate progressively. Synchronous; call on the experience worker.
      */
-    fun recalibrate(db: HistoryDatabase, now: Long) {
+    fun recalibrate(db: HistoryDatabase, now: Long, installation:String=DeviceLinkRepository.installationScope()) {
         val dao = db.experience()
-        val active = dao.activeProfile("battery") ?: run { usableShare = 1.0; recalibration = null; return }
+        val epoch=batteryEpoch()
+        val active = active(db,"battery",installation,epoch) ?: run { bankLearning=null; return }
+        fun publish(share:Double,r:Recalibration?){
+            if(DeviceLinkRepository.installationScope()==installation&&batteryEpoch()==epoch)
+                bankLearning=BankLearning(installation,epoch,share,r)
+        }
         // LAI-06: a measurably declining backup on this bank makes planning more cautious, whatever its age.
         val trend = BatteryLifetimeRepository.trend(db, active.installation)?.planningFactor ?: 1.0
-        val previous = active.predecessor?.let { pid -> dao.profiles("battery").firstOrNull { it.epochId == pid } }
-        if (previous == null) { usableShare = trend; recalibration = null; return }
+        val previous = active.predecessor?.let { pid -> dao.profilesForInstallation("battery",installation).firstOrNull { it.epochId == pid } }
+        if (previous == null) { publish(trend,null); return }
         val newSpec = spec(JSONObject(active.specs)); val r = EquipmentRecalibration.assess(spec(JSONObject(previous.specs)), newSpec)
         val nights = dao.recent("NIGHT_PLAN", active.installation, 200).filter { e -> e.startedAt >= active.startedAt &&
             runCatching { JSONObject(e.equipment).optString("battery") == active.epochId }.getOrDefault(false) }
@@ -83,7 +104,7 @@ object EquipmentProfiles {
         learned.put("usableFraction", JSONObject().put("value", share).put("status", status).put("conservativeNights", nights.count { it })
             .put("contradictingNights", nights.count { !it }).put("measuredNights", measured.size).put("thresholds", th.label).put("updatedAt", now))
         if (learned.toString() != active.learned) dao.updateProfile(active.copy(learned = learned.toString(), updatedAt = now))
-        usableShare = minOf(share, trend); recalibration = r
+        publish(minOf(share, trend),r)
     }
 
     /** The battery bank's epoch: a stable id for the current bank configuration (changes when the owner records a different bank). */
@@ -114,19 +135,22 @@ object EquipmentProfiles {
         val changes = ArrayList<Change>()
         fun upsert(kind: String, epoch: String?, specs: JSONObject) {
             epoch ?: return
-            val dao = db.experience()
-            val active = dao.activeProfile(kind)
-            if (active?.epochId == epoch) {
-                // Same equipment: a later owner verification or corrected specification updates it in place (history is the profiles list).
-                if (active.specs != specs.toString()) dao.updateProfile(active.copy(specs = specs.toString(), specSource = if (specs.optBoolean("ownerVerified")) "OWNER_VERIFIED" else active.specSource, updatedAt = now))
-                return
-            }
+            val dao=db.experience()
             db.runInTransaction(Runnable {
-                active?.let { dao.updateProfile(it.copy(retiredAt = now, updatedAt = now)) }
-                if (dao.profiles(kind).none { it.epochId == epoch })
-                    dao.insertProfile(EquipmentProfile(epoch, kind, installation, now, null, active?.epochId, specs.toString(), "OWNER_ENTERED", "{}", now))
+                if(profileConflict(db,installation,kind,epoch))return@Runnable
+                val active=dao.activeProfilesForInstallation(kind,installation).singleOrNull()
+                if(active?.epochId==epoch){
+                    if(active.specs!=specs.toString())dao.updateProfile(active.copy(specs=specs.toString(),
+                        specSource=if(specs.optBoolean("ownerVerified"))"OWNER_VERIFIED" else active.specSource,updatedAt=now))
+                    return@Runnable
+                }
+                // A previously existing profile must not be resurrected or borrowed. Only a
+                // genuinely new epoch can retire the previous local bank and inherit its knowledge.
+                if(dao.profileByEpoch(epoch)!=null)return@Runnable
+                active?.let{dao.updateProfile(it.copy(retiredAt=now,updatedAt=now))}
+                dao.insertProfile(EquipmentProfile(epoch,kind,installation,now,null,active?.epochId,specs.toString(),"OWNER_ENTERED","{}",now))
+                if(active!=null)changes+=Change(kind,active.epochId,runCatching{JSONObject(active.specs)}.getOrDefault(JSONObject()),epoch,specs)
             })
-            if (active != null) changes += Change(kind, active.epochId, runCatching { JSONObject(active.specs) }.getOrDefault(JSONObject()), epoch, specs)
         }
         upsert("inverter", EquipmentIdentity.current(EquipmentIdentity.INVERTER), JSONObject().put("ratedW", p.ratedW).put("pvMaxW", p.pvMaxW).put("maxChargeA", p.maxChgA))
         upsert("battery", batteryEpoch(), JSONObject().put("chemistry", p.battType).put("cellVolts", p.battV).put("series", p.series).put("capacityAh", p.capAh)
@@ -137,7 +161,7 @@ object EquipmentProfiles {
             .put("makerVoltagesConfirmed", !Store.b("sp_confirm_needed", false)))
         upsert("array", EquipmentIdentity.current(EquipmentIdentity.ARRAY), JSONObject().put("pvMaxW", p.pvMaxW).put("pvMinV", p.pvMinV).put("pvMaxV", p.pvMaxV).put("pvOcV", p.pvOcV))
         upsert("breaker", EquipmentIdentity.current(EquipmentIdentity.BREAKER), JSONObject())
-        recalibrate(db, now)
+        recalibrate(db, now,installation)
         return changes
     }
 }
@@ -169,7 +193,7 @@ object BatteryLifetimeRepository {
         }
         // Days already summarised and pruned (their raw minutes are gone): only VERIFIED summaries tied to this bank.
         db.openHelper.readableDatabase.query("SELECT IFNULL(SUM(chargeAh), 0), IFNULL(SUM(dischargeAh), 0), COUNT(*), SUM(CASE WHEN battMaxV >= ? THEN 1 ELSE 0 END) " +
-            "FROM daily_summary WHERE batteryEpoch = ? AND quality = 'VERIFIED' AND rawPruned = 1", arrayOf<Any?>(absorb, p.epochId)).use { c ->
+            "FROM daily_summary WHERE batteryEpoch = ? AND installation = ? AND quality = 'VERIFIED' AND rawPruned = 1", arrayOf<Any?>(absorb, p.epochId,p.installation)).use { c ->
             if (c.moveToFirst()) { chargeAh += c.getDouble(0); dischargeAh += c.getDouble(1); days += c.getInt(2); fullDays += c.getInt(3) }
         }
         val nights = nights(db, p.installation).filter { it.epoch == p.epochId }
@@ -184,8 +208,8 @@ object BatteryLifetimeRepository {
     }
 
     /** Recomputes and keeps every bank's ledger in its profile (permanent, with the profile). */
-    fun refreshLedgers(db: HistoryDatabase, now: Long) {
-        for (p in db.experience().profiles("battery")) {
+    fun refreshLedgers(db: HistoryDatabase, now: Long, installation:String=DeviceLinkRepository.installationScope()) {
+        for (p in db.experience().profilesForInstallation("battery",installation)) {
             val l = runCatching { ledger(db, p, now) }.getOrNull() ?: continue
             val learned = runCatching { JSONObject(p.learned) }.getOrDefault(JSONObject())
             if (learned.optJSONObject("ledger")?.toString() == l.json().toString()) continue
@@ -196,6 +220,7 @@ object BatteryLifetimeRepository {
     /** Records the night [from]..[to] (epoch minutes) for the current bank from its own trusted readings. Idempotent. */
     fun record(db: HistoryDatabase, installation: String, from: Long, to: Long, now: Long): BatteryNight? {
         val epoch = EquipmentProfiles.batteryEpoch() ?: return null
+        if(EquipmentProfiles.active(db,"battery",installation,epoch)==null)return null
         val p = SystemProfile.current()
         val month = java.time.Instant.ofEpochSecond(from * 60).atZone(MeterAccounting.zone).monthValue
         val rows = History.trusted(db, from, to)

@@ -32,7 +32,7 @@ data class IntentAck(val mode: String, val gen: Long, val duplicate: Boolean)
 data class PairResult(val deviceId: String, val token: String, val role: String, val recovered: Boolean)
 data class PairingCode(val code: String, val expiresAt: Long, val link: String?)
 data class PhoneInfo(val id: String, val name: String, val revoked: Boolean, val controller: Boolean)
-data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?)
+data class AiStatus(val enabled: Boolean, val capMicroUsd: Long, val spentMicroUsd: Long, val remainingMicroUsd: Long, val suspended: String?, val intensive: IntensiveStatus? = null)
 data class AiReport(val key: String, val summary: String, val findings: List<Pair<String, String>>, val generatedAt: String, val evidenceUsed: List<String>,
                     val evidence: List<Pair<String, String>> = emptyList())
 data class AiOutcome(val status: String, val report: AiReport?)
@@ -197,6 +197,12 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
     }
 
     /** Audit item 3: the server's sealed credential vault (ciphertext; healthy controller only). */
+    fun financialBackup(seq:Long?=null,offset:Long=0):LinkResult<FinancialBackupPage>{
+        require(offset>=0 && (seq==null&&offset==0L || seq!=null&&seq>0))
+        val query=if(seq==null) "" else "?seq="+seq+"&offset="+offset
+        return call("GET","/api/device/intensive-backup"+query,null){FinancialBackupPage.parse(it,seq,offset)}
+    }
+
     fun vault(): LinkResult<String> = call("GET", "/api/device/vault", null) { j -> j.optString("vault").takeIf { j.optBoolean("ok") && it.isNotEmpty() } }
 
     /** FINAL-07: the optional AI. Read-only; never a path to equipment or settings. */
@@ -261,8 +267,21 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
 
     fun aiStatus(): LinkResult<AiStatus> = call("GET", "/api/device/ai/status", null) { j ->
         AiStatus(j.getBoolean("enabled"), j.getLong("capMicroUsd"), j.getLong("spentMicroUsd"), j.getLong("remainingMicroUsd"),
-            j.text("suspended"))
+            j.text("suspended"), if (j.has("intensive")) IntensiveStatus.parse(j.getJSONObject("intensive")) else null)
     }
+
+    /** No provider call: immutable, paginated receipts from the central campaign journal. */
+    fun intensiveReceipts(campaignId:String,after:Long):LinkResult<IntensiveReceiptPage>{
+        require(IntensiveReceiptPage.campaignPattern.matches(campaignId)&&after>=0)
+        return call("GET","/api/device/ai/intensive/receipts?campaignId="+campaignId+"&after="+after+"&limit=4",null){
+            IntensiveReceiptPage.parse(it,campaignId,after)
+        }
+    }
+
+    fun intensiveReviews(campaignId:String):LinkResult<List<IntensiveDayReview>> =
+        call("GET","/api/device/ai/intensive/reviews",null){IntensiveDayReview.parse(it,campaignId)}
+    fun intensiveSummary(campaignId:String):LinkResult<IntensiveCompletion> =
+        call("GET","/api/device/ai/intensive/summary",null){IntensiveCompletion.parse(it,campaignId)}
 
     fun aiReports(): LinkResult<List<AiReport>> = call("GET", "/api/device/ai/reports", null) { j ->
         val a = j.getJSONArray("reports"); (0 until a.length()).mapNotNull { parseReport(a.getJSONObject(it).getJSONObject("report")) }

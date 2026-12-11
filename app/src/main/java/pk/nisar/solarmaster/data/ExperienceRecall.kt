@@ -55,7 +55,7 @@ object ExperienceRecall {
             val a = CaseBasedReasoning.assess(current, pastCases(sc.installation))
             val db = ExperienceRepository.database()
             val epochs = mapOf("battery" to sc.battery, "array" to sc.array)
-            val all = db?.let { KnowledgeRepository.activeAll(it, epochs) }.orEmpty().mapValues { (_, v) -> v.first.revision to v.second }
+            val all = db?.let { KnowledgeRepository.activeAll(it, epochs,sc.installation) }.orEmpty().mapValues { (_, v) -> v.first.revision to v.second }
             // Only stored when the equipment is still the same as when this recall began.
             if (runCatching { currentScope() == sc }.getOrDefault(false)) {
                 assessmentRaw = a; principlesRaw = all

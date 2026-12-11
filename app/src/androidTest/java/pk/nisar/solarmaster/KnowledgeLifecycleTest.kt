@@ -151,4 +151,52 @@ class KnowledgeLifecycleTest {
         BatteryLifetimeRepository.refreshLedgers(db, 5L)
         assertEquals(100.0, JSONObject(db.experience().profiles("battery").single().learned).getJSONObject("ledger").getDouble("chargeAh"), 1e-6)
     }
+
+    @Test fun revisionsAndMeasuredOutcomesNeverRetireAnotherInstallationsKnowledge(){
+        val p=Principle(PrincipleKind.GRID_BUDGET,mapOf("budgetHeadroomPct" to 10.0))
+        fun addFor(installation:String,stamp:Long)=KnowledgeRepository.addPrinciple(db,p,KnowledgeStatus.OBSERVED,
+            "LOCAL",JSONObject(),installation,null,"fixture",stamp)
+        val old=addFor("installation-A",100)
+        val other=addFor("installation-B",200)
+        val new=addFor("installation-A",300)
+        val history=db.experience().knowledgeHistory(p.kind.key)
+        assertEquals(3,history.size)
+        assertFalse(history.first{it.id==old.id}.current)
+        val preserved=history.first{it.id==other.id}
+        assertTrue(preserved.current);assertEquals(200L,preserved.updatedAt)
+        assertTrue(history.first{it.id==new.id}.current)
+        KnowledgeRepository.recordOutcome(db,p.kind,other.revision,false,400,"installation-A")
+        assertEquals(preserved,db.experience().knowledgeHistory(p.kind.key).first{it.id==other.id})
+        assertEquals(new.id,KnowledgeRepository.active(db,p.kind,emptyMap(),"installation-A")!!.first.id)
+        assertEquals(other.id,KnowledgeRepository.active(db,p.kind,emptyMap(),"installation-B")!!.first.id)
+    }
+
+    @Test fun equipmentAndLearningRecordsAreReadOnlyWithinTheSelectedInstallation(){
+        val inst=DeviceLinkRepository.installationScope()
+        val other="different-installation"
+        fun profile(id:String,site:String,retired:Long?=null)=EquipmentProfile(id,"battery",site,100,retired,null,"{}","OWNER_ENTERED","{}",100)
+        val p=profile("own-bank",inst)
+        val q=profile("foreign-bank",other)
+        db.experience().insertProfile(p);db.experience().insertProfile(q)
+        assertEquals(p,EquipmentProfiles.active(db,"battery",inst,p.epochId))
+        assertNull(EquipmentProfiles.active(db,"battery",inst,q.epochId))
+        assertTrue(EquipmentProfiles.profileConflict(db,inst,"battery",q.epochId))
+        assertFalse(EquipmentProfiles.profileConflict(db,inst,"battery",p.epochId))
+        val retired=profile("old-bank",inst,200)
+        db.experience().insertProfile(retired)
+        assertTrue(EquipmentProfiles.profileConflict(db,inst,"battery",retired.epochId))
+        val principle=Principle(PrincipleKind.GRID_BUDGET,mapOf("budgetHeadroomPct" to 10.0))
+        KnowledgeRepository.addPrinciple(db,principle,KnowledgeStatus.OBSERVED,"LOCAL",JSONObject(),inst,null,"own",100)
+        KnowledgeRepository.addPrinciple(db,principle,KnowledgeStatus.OBSERVED,"LOCAL",JSONObject(),other,null,"foreign",200)
+        fun receipt(site:String,stamp:Long)=AiConsultation(requestKey=site,installation=site,trigger="UNFAMILIAR",schemaVersion=2,
+            evidence="{}",provider="anthropic",model=site,response="{}",validation="REJECTED",validationReason="",costMicroUsd=1200,createdAt=stamp,answeredAt=stamp+1)
+        db.experience().insertConsultation(receipt(inst,100));db.experience().insertConsultation(receipt(other,200))
+        val v=IntelligenceOverview.load(inst)
+        assertEquals(inst,v.installation)
+        assertEquals(listOf(inst),v.consultations.map{it.model})
+        assertEquals(1,v.knowledge.size)
+        assertEquals(2,v.banks.size)
+        assertEquals(q,db.experience().profileByEpoch(q.epochId))
+        assertTrue(runCatching{IntelligenceOverview.load(other)}.isFailure)
+    }
 }

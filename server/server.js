@@ -22,7 +22,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -62,6 +62,21 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     link: `solarmaster://pair?s=${encodeURIComponent(publicUrl)}&c=${r.code}` + (tls ? `&p=${encodeURIComponent(tls.pin)}&i=${tls.installation}` : ''),
     ...(tls ? { fingerprint: tls.hello().fingerprint, installation: tls.installation } : {}) } : r);
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
+  const normalAiAllowed = () => !!ai && (!intensive || (!!ai.advisor.enabled && intensive.normalAllowed()));
+  const aiStatus = (context=null) => {
+    const normal = { enabled: normalAiAllowed() && !!ai?.advisor.enabled, capMicroUsd: ai?.budget.cap ?? 0,
+      spentMicroUsd: ai?.budget.spent() ?? 0, remainingMicroUsd: ai?.budget.remaining() ?? 0, suspended: ai?.budget.suspended ?? null };
+    if (!intensive) return normal;
+    const s=intensive.status();
+    if(context&&s.state==='active')s.eventOpportunity=intensive.eventOpportunity(context,s);
+    if (s.provider==='anthropic') return { enabled:true, capMicroUsd:s.allowanceMicroUsd-s.marginMicroUsd,
+      spentMicroUsd:s.consumedMicroUsd+s.reservedMicroUsd, remainingMicroUsd:s.remainingMicroUsd, suspended:null, intensive:s };
+    return {...normal,intensive:s};
+  };
+  const intensiveContext = (id,credential) => ({authority,shared,history,financeProjection,id,credential,generation:authority?.generation});
+  const observeIntensive = (id,credential) => {
+    try { intensive?.observe(intensiveContext(id,credential)); } catch (_) { /* campaign fault must not interrupt monitoring */ }
+  };
 
   const handle = async (req, res) => {
     // One owner, one passcode: lock out by account, not by network address (behind a proxy every visitor shares one address).
@@ -96,21 +111,41 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         // API key. FINAL-07: only the controller submits report evidence (its own qualified evidence); another phone gets a cached
         // report or nothing. Questions are answered from the controller's shared snapshot held here, never from the asking phone,
         // once per question and evidence for every phone, inside the one central monthly budget.
-        if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
-        if (req.method === 'GET' && req.url === '/api/device/ai/status')
-          return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended });
-        if (req.method === 'GET' && req.url === '/api/device/ai/reports') return send(res, 200, { reports: ai.budget.listReports() });
+        if (!ai && !intensive) return send(res, 404, { error: 'AI advisor is not configured' });
+        if (req.method === 'GET' && req.url === '/api/device/ai/status') return send(res, 200, aiStatus(intensiveContext(me,credential)));
+        if(req.method==='GET'&&req.url.startsWith('/api/device/ai/intensive/receipts')){
+          const u=new URL(req.url,'http://localhost'),q=u.searchParams;
+          if(u.pathname!=='/api/device/ai/intensive/receipts')return send(res,404,{status:'not_found'});
+          if([...q.keys()].some(k=>!['campaignId','after','limit'].includes(k)||q.getAll(k).length!==1))
+            return send(res,400,{status:'invalid_request'});
+          const num=(k,d)=>q.has(k)?(/^\d+$/.test(q.get(k))?Number(q.get(k)):NaN):d;
+          const r=intensive?.receiptPage({campaignId:q.get('campaignId'),after:num('after',0),limit:num('limit',4)});
+          return send(res,r?.status==='ok'?200:r?.status==='invalid_request'?400:r?409:404,r??{status:'not_configured'});
+        }
+        if(req.method==='GET'&&req.url==='/api/device/ai/intensive/summary'){
+          const r=intensive?.summary();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
+        }
+        if (req.method === 'GET' && req.url === '/api/device/ai/intensive/reviews') {
+          const r=intensive?.reviews();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
+        }
+        if (req.method === 'GET' && req.url === '/api/device/ai/reports') return send(res, 200, { reports: ai?.budget.listReports() ?? [] });
         if (req.method === 'POST' && req.url === '/api/device/ai/consult') {
           // LAI-03: only the controller consults; another phone reads the shared result. One answer per evidence for all phones.
           let body; try { body = JSON.parse(await readBody(req, 16 * 1024)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
           if (me !== authority.controllerId) return send(res, 403, { status: 'not_controller' });
-          const r = await ai.advisor.consult(body);
+          // Delayed campaign requests must not be interpreted as normal-provider spending permission.
+          const normal=normalAiAllowed();
+          if(body?.providerMode==='intensive' && (!intensive || normal))return send(res,409,{status:'campaign_changed'});
+          if(body?.providerMode==='normal' && !normal)return send(res,409,{status:'campaign_changed'});
+          const r = intensive && !normal ? await intensive.consult(body,intensiveContext(me,credential)) :
+            ai ? await ai.advisor.consult(body) : {status:'disabled'};
           return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' ? 400 : 409, r);
         }
         if (req.method === 'POST' && (req.url === '/api/device/ai/report' || req.url === '/api/device/ai/question')) {
           let body; try { body = JSON.parse(await readBody(req, 16 * 1024)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
           if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          if (!normalAiAllowed()) return send(res, 409, {status:'campaign_reports_not_yet_available'});
           let r;
           if (req.url === '/api/device/ai/report') {
             if (me !== authority.controllerId) {
@@ -146,6 +181,14 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       if (req.method === 'GET' && req.url === '/api/device/vendor/credentials') {
         if (me !== authority.controllerId || !authority.status().controllerHealthy) return send(res, 403, { ok: false, reason: 'not_controller' });
         return send(res, 200, { ok: true, generation: authority.generation, you: me, inverterKey: apiKey || null, tuya: tuya ? { id: tuya.id, key: tuya.key } : null });
+      }
+      if(req.method==='GET'&&req.url.startsWith('/api/device/intensive-backup')){
+        if(me!==authority.controllerId||!authority.status().controllerHealthy)return send(res,403,{status:'not_controller'});
+        const u=new URL(req.url,'http://localhost'),q=u.searchParams;
+        if(u.pathname!=='/api/device/intensive-backup'||[...q.keys()].some(k=>!['seq','offset'].includes(k)||q.getAll(k).length!==1))return send(res,400,{status:'invalid_request'});
+        const num=(k,d)=>q.has(k)?(/^\d+$/.test(q.get(k))?Number(q.get(k)):NaN):d;
+        const r=intensive?.backupPage({seq:num('seq',null),offset:num('offset',0)})??{status:'backup_not_configured'};
+        return send(res,r.status==='ok'?200:r.status==='invalid_request'?400:r.status==='backup_not_configured'?404:409,r);
       }
       // Audit item 3: the sealed credential vault, for the healthy controller to store in the owner's Drive. Ciphertext only: no phone
       // holds the vault key, and the OpenAI key inside never reaches a phone in readable form.
@@ -233,6 +276,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           let b;try{b=JSON.parse(await readBody(req,64*1024));}catch(_){return send(res,400,{ok:false,reason:'invalid'});}
           if(authority.authenticate(credential)!==me)return send(res,401,{ok:false,reason:'unknown_device'});
           const r=history.append(me,b);
+          if(r.ok && r.accepted>0)observeIntensive(me,credential);
           return send(res,r.ok?200:r.reason==='invalid'?400:r.reason==='not_controller'?403:409,r);
         }
         return send(res,404,{ok:false,reason:'not_found'});
@@ -255,6 +299,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           const r = req.url === '/api/device/shared/event'
             ? shared.write({ deviceId: me, generation: b.generation, opId: b.opId, type: b.type, expectedRev: b.expectedRev === undefined ? null : b.expectedRev, payload: b.payload })
             : req.url === '/api/device/shared/telemetry' ? shared.putTelemetry(me, b.generation, b.snapshot) : null;
+          if (r?.ok && req.url === '/api/device/shared/telemetry')observeIntensive(me,credential);
           if (r) return send(res, r.ok ? 200 : r.reason === 'invalid' ? 400 : 409, r);
         }
         return send(res, 404, { error: 'Not found' });
@@ -312,12 +357,26 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       }
       return send(res, 404, { error: 'Not found' });
     }
+    if (req.url.startsWith('/api/ai/intensive/')) {
+      // Owner session already authenticated above. Devices have no route to authorize or stop spending.
+      if (!intensive) return send(res,404,{status:'not_configured'});
+      if (req.method==='GET' && req.url==='/api/ai/intensive/status')return send(res,200,intensive.ownerStatus());
+      if (req.method==='POST' && req.url==='/api/ai/intensive/authorize') {
+        try {const b=JSON.parse(await readBody(req));return send(res,200,intensive.authorize(b));}
+        catch (_) {return send(res,409,{status:'authorization_refused'});}
+      }
+      if (req.method==='POST' && req.url==='/api/ai/intensive/stop') {
+        try {return send(res,200,intensive.stop());}catch(_){return send(res,409,{status:'campaign_unavailable'});}
+      }
+      return send(res,404,{status:'not_found'});
+    }
     if (req.url.startsWith('/api/ai/')) {
       // Optional, read-only advisor. It never receives or returns anything that can drive equipment.
-      if (!ai) return send(res, 404, { error: 'AI advisor is not configured' });
-      if (req.method === 'GET' && req.url === '/api/ai/status')
-        return send(res, 200, { enabled: ai.advisor.enabled, capMicroUsd: ai.budget.cap, spentMicroUsd: ai.budget.spent(), remainingMicroUsd: ai.budget.remaining(), suspended: ai.budget.suspended, note: 'Application ledger, not the provider balance.' });
+      if (!ai && !intensive) return send(res, 404, { error: 'AI advisor is not configured' });
+      if (req.method === 'GET' && req.url === '/api/ai/status')return send(res,200,{...aiStatus(),note:'Application ledger, not the provider balance.'});
+      if (!ai) return send(res,409,{status:'disabled'});
       if (req.method === 'POST' && req.url === '/api/ai/report') {
+        if (!normalAiAllowed())return send(res,409,{status:'campaign_reports_not_yet_available'});
         let body; try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         const r = await ai.advisor.report({ kind: body && body.kind, period: body && body.period, evidence: body && body.evidence });
         return send(res, r.status === 'ok' || r.status === 'cached' ? 200 : r.status === 'invalid_request' || r.status === 'no_evidence' || r.status === 'period_incomplete' || r.status === 'insufficient_coverage' ? 400 : 409, r);
@@ -401,7 +460,11 @@ if (require.main === module) {
   // Hourly: a vault initialised after start-up, or a changed configuration, is sealed within the hour (unchanged = no new copy).
   resealVault(); setInterval(resealVault, 3_600_000);
   const vault = { current: () => vaultCurrent };
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault });
+  const { createIntensiveRuntime } = require('./intensive-runtime');
+  const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,vaultState,openAiConfigured:!!ai?.advisor.enabled,
+    defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl')});
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
+  if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
     try { tls.completeRotationIfDue(); tls.ensureCertificate(); server.setSecureContext(tls.serverOptions()); }

@@ -59,6 +59,8 @@ interface SyncStore {
     /** LAI-11: permanent knowledge rows this controller has not sent yet: (payload, (table, updatedAt) to mark). */
     fun knowledge(limit: Int): List<Pair<JSONObject, Pair<String, Long>>> = emptyList()
     fun markKnowledgeSent(table: String, updatedAt: Long) {}
+    /** Acknowledge this exact row, not every row sharing its timestamp. */
+    fun markKnowledgeRow(payload: JSONObject, table: String, updatedAt: Long) = markKnowledgeSent(table,updatedAt)
     fun applyKnowledge(payload: JSONObject) {}
     /** GAP-07: the owner's budget exception opened or closed. */
     fun applyBudget(type: String, payload: JSONObject) {}
@@ -187,15 +189,32 @@ class SharedSyncEngine(private val link: DeviceLink, private val store: SyncStor
                 Sent.STOP -> return stopped("The server did not take the equipment book.")
             }
         }
-        // LAI-11: permanent knowledge, oldest change first; a stale copy refused by the server is simply superseded.
+        // LAI-11: acknowledge exact records, including every equal-time row across partial batches.
         if (isMaster()) for ((p, mark) in store.knowledge(BATCH)) {
             if (!more()) return partial()
-            // LAI-FINAL-06: authority is checked for every row, not once per batch (the server also refuses a stale generation).
             if (!isMaster()) break
-            when (send("knowledge.row", p, "kn-" + Integer.toHexString((p.getString("table") + "|" + p.getString("key")).hashCode()) + "-" + p.getLong("updatedAt")) { }) {
-                Sent.OK, Sent.REFUSED -> { store.markKnowledgeSent(mark.first, mark.second); pushed++ }
-                Sent.LATER -> { later++; break }
-                Sent.STOP -> return stopped("The server did not take the learned knowledge.")
+            val key=p.getString("key")
+            // A stable digest covers the writer and entire payload, not a collidable 32-bit key hash.
+            val op="kn-"+java.security.MessageDigest.getInstance("SHA-256")
+                .digest((me+"|"+store.installNonce+"|"+p.toString()).toByteArray(Charsets.UTF_8))
+                .take(30).joinToString(""){"%02x".format(it)}
+            var why=""
+            val result=if(key.length>200 || p.getJSONObject("row").toString().length>24_000) {
+                why="knowledge_row_too_large";Sent.REFUSED
+            } else send("knowledge.row",p,op){why=it}
+            when(result){
+                Sent.OK->{store.markKnowledgeRow(p,mark.first,mark.second);pushed++}
+                Sent.REFUSED->{
+                    // Only a genuinely newer server revision supersedes a local row. All other
+                    // refusals remain visible conflicts; the original local record is retained.
+                    if(why!="stale_revision"){
+                        store.recordConflict(SyncConflict(mark.first,key.take(200),why,clock()))
+                        conflicts+="knowledge "+key.take(200)+": "+why;skipped++
+                    }
+                    store.markKnowledgeRow(p,mark.first,mark.second)
+                }
+                Sent.LATER->{later++;break}
+                Sent.STOP->return stopped("The server did not take the learned knowledge.")
             }
         }
         // Preferences: a value changed on this phone since it last saw the server's value is sent; the server keeps the latest write.

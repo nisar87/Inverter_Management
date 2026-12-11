@@ -6,6 +6,7 @@ local.properties
 captures/
 *.apk
 server/ai-ledger.jsonl
+server/intensive-campaign.jsonl*
 server/authority.jsonl
 server/shared.jsonl*
 server/minute-history.jsonl*
@@ -22,3 +23,5 @@ server/*.env
 *.smd
 vault-state.json
 server/vault-state.json
+
+*.smf

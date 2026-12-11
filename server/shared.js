@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { acquireLock, loadAndRepair, appendDurable } = require('./journal');
 const {ledgerStamp}=require('./finance-projection');
+const {prospectiveRecord}=require('./intensive-outcomes');
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -214,6 +215,21 @@ const TYPES = {
 };
 
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
+// A revision's conclusion and provenance are historical facts, not last-writer-wins fields.
+const KNOWLEDGE_IMMUTABLE=['scope','equipmentEpoch','topic','statement','parameters','applicability','origin','createdAt'];
+function sameProvenance(a,b){
+  if(a===b)return true;
+  try{
+    const x=JSON.parse(a),y=JSON.parse(b);
+    if(!x||!y||typeof x!=='object'||typeof y!=='object'||Array.isArray(x)||Array.isArray(y))return false;
+    delete x.statusNote;delete y.statusNote;return canon(x)===canon(y);
+  }catch(_){return false;}
+}
+function sameKnowledgeIdentity(table,a,b){
+  if((a.installation??null)!==(b.installation??null))return false;
+  if(table!=='knowledge_item')return true;
+  return KNOWLEDGE_IMMUTABLE.every(k=>canon(a[k]??null)===canon(b[k]??null))&&sameProvenance(a.provenance,b.provenance);
+}
 const colOf = (spec, p) => (typeof spec.col === 'function' ? spec.col(p) : spec.col);
 const col0 = colOf;
 
@@ -233,6 +249,8 @@ class SharedLog {
     this.rev = 0; this.colRev = {}; this.events = []; this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.equipment = new Map();
     this.commands = new Map(); this.requests = new Map(); this.floors = {}; this.lastObs = new Map(); this.latestBills=new Map();
     this.financeLedgerCache=null;
+    // Derived only from accepted events, rebuilt on journal replay and compaction.
+    this.prospectivePlans=new Map();
     this.telemetry = null; this.telemetryMono = null; this.corrupt = null; this.fault = null; this.lock = null; this.compactions = 0; this.sysSeq = 0;
     if (file) {
       this.lock = acquireLock(file);
@@ -284,6 +302,10 @@ class SharedLog {
     this.ops.set(e.opId, { fp: e.fp, result: { ok: true, rev: e.rev } });
     const n = spec.natural && spec.natural(p); if (n) this.naturals.set(`${e.type}|${n}`, canon(p));
     const u = spec.upsert && spec.upsert(p); if (u !== undefined && u !== null) this.upserts.set(`${e.type}|${u}`, { rev: e.rev, c: canon(p) });
+    if(e.type==='knowledge.row'&&p.table==='experience_episode'){
+      const original=prospectiveRecord(e);
+      if(original&&!this.prospectivePlans.has(original.key))this.prospectivePlans.set(original.key,original);
+    }
     if (e.type === 'meter.row' && p.kind === 'observation') this.lastObs.set(p.meter, { value: p.value, atMs: p.atMs, generation: p.generation, selectionId:p.selectionId });
     if(e.type==='bill.record'){
       const key=p.meter+'|'+(p.accountEpoch||'-')+'|'+p.readingDate,old=this.latestBills.get(key);
@@ -392,7 +414,21 @@ class SharedLog {
     if (n && this.naturals.has(n)) return this.naturals.get(n) === canon(payload) ? { ok: true, duplicate: true, rev: this.rev } : { ok: false, reason: 'fact_conflict' };
     const u = spec.upsert && `${type}|${spec.upsert(payload)}`;
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
-    if (type === 'knowledge.row' && u && this.upserts.has(u) && JSON.parse(this.upserts.get(u).c).updatedAt > payload.updatedAt) return { ok: false, reason: 'stale_revision' };
+    if (type === 'knowledge.row' && u && this.upserts.has(u)) {
+      const prior=JSON.parse(this.upserts.get(u).c);
+      if(!sameKnowledgeIdentity(payload.table,prior.row,payload.row))return {ok:false,reason:'knowledge_identity_conflict'};
+      if(prior.updatedAt>payload.updatedAt)return {ok:false,reason:'stale_revision'};
+      if(prior.updatedAt===payload.updatedAt)return {ok:false,reason:'knowledge_revision_conflict'};
+      const terminals={
+        ai_consultation:['ACCEPTED_AS_HYPOTHESIS','REJECTED','UNAVAILABLE','RECOVERED_REVIEW','RECEIPT_RECORDED','DUPLICATE_RECEIPT','DEFERRED'],
+        experience_episode:['OBSERVED','VERIFIED','NOT_COMPARABLE','EXPIRED'],
+        knowledge_item:['CONTRADICTED','REJECTED','RETIRED']};
+      const field={ai_consultation:'validation',experience_episode:'outcomeStatus',knowledge_item:'status'}[payload.table];
+      if(field && terminals[payload.table].includes(prior.row[field]) && !terminals[payload.table].includes(payload.row[field]))
+        return {ok:false,reason:'knowledge_revision_regression'};
+      if(payload.table==='equipment_profile' && prior.row.retiredAt!=null && payload.row.retiredAt==null)
+        return {ok:false,reason:'knowledge_revision_regression'};
+    }
     if (type === 'equipment.asset' && u && this.upserts.has(u)) {
       // An older revision of an asset never replaces a newer one (a delayed retry after an edit).
       const prev = JSON.parse(this.upserts.get(u).c);
@@ -422,7 +458,9 @@ class SharedLog {
       const prev = this.latestBills.get(payload.meter + '|' + (payload.accountEpoch || '-') + '|' + payload.readingDate);
       if (payload.revision !== (prev ? prev.revision + 1 : 1)) return { ok: false, reason: 'bill_predecessor_mismatch' };
     }
-    let gen, ig;
+    // Persist the actual controller generation on new knowledge events. The
+    // phone's opaque row.authority text alone does not establish provenance.
+    let gen=type==='knowledge.row'?generation:undefined, ig;
     if (type === 'grid.switch' && payload.requestId) {
       const rq = this.requests.get(payload.requestId);
       if (!rq || rq.kind !== 'grid' || rq.value !== payload.action) return { ok: false, reason: 'switch_without_request' };
@@ -647,11 +685,12 @@ class SharedLog {
     const keepUpsert = new Map();
     this.upserts.forEach((v, k) => keepUpsert.set(k, v.rev));
     const lastBefore = new Map();
+    const retainedPredictions=new Set([...this.prospectivePlans.values()].filter(p=>t<=p.retainUntil).map(p=>p.event.rev));
     const keep = [];
     for (const e of this.events) {
       const p = e.payload; let k = true;
       if (e.type === 'meter.row' && p.kind === 'observation' && p.atMs < floorOf(p.meter)) { k = false; lastBefore.set(p.meter, e); }
-      else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev; }
+      else if (TYPES[e.type].upsert) { const key = `${e.type}|${TYPES[e.type].upsert(p)}`; k = keepUpsert.get(key) === e.rev || retainedPredictions.has(e.rev); }
       else if (e.type === 'grid.switch' && p.atMs < t - 400 * DAY) k = false;
       else if (e.type === 'provider.cooldown' && t - e.at > 2 * DAY && e.at <= t) k = false;
       else if (e.type === 'alert.event' && p.atMs < t - 60 * DAY) k = false;
@@ -686,7 +725,7 @@ class SharedLog {
     }
     // Rebuild derived state from what was kept.
     const keepRevs = new Set(keep.map((e) => e.rev));
-    this.events = keep; this.floors = floors; this.compactions++; this.financeLedgerCache=null;
+    this.events = keep; this.floors = floors; this.compactions++; this.financeLedgerCache=null;this.prospectivePlans=new Map();
     this.ops = new Map(); this.naturals = new Map(); this.upserts = new Map(); this.lastObs = new Map(); this.latestBills=new Map();
     this.opTail = opTail; for (const [o, r] of opTail) this.ops.set(o, { fp: null, result: { ok: true, rev: r } });
     const reqs = this.requests, cmds = this.commands; this.requests = new Map(); this.commands = new Map();

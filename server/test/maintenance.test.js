@@ -23,12 +23,12 @@ test('the configuration file is refused unless only its owner can read it', { sk
   assert.throws(() => envFile.load(f, {}), /chmod 600/);
 });
 
-test('existing environment wins, unknown and non-OpenAI providers are refused, errors never contain values', () => {
+test('existing environment wins, unknown and unsupported providers are refused, errors never contain values', () => {
   const d = tmp(); const f = path.join(d, 'server.env');
   envFile.write(f, { SOLAR_API_KEY: 'from-file-value' });
   const env = { SOLAR_API_KEY: 'from-env' }; envFile.load(f, env);
   assert.strictEqual(env.SOLAR_API_KEY, 'from-env');
-  assert.throws(() => envFile.parse('GEMINI_API_KEY=secret-gemini-value'), (e) => /OpenAI is the only AI provider/.test(e.message) && !/secret-gemini-value/.test(e.message));
+  assert.throws(() => envFile.parse('GEMINI_API_KEY=secret-gemini-value'), (e) => /only OpenAI and Claude are supported/.test(e.message) && !/secret-gemini-value/.test(e.message));
   assert.throws(() => envFile.parse('SOMETHING_ELSE=abc'), /unknown setting/);
   assert.throws(() => envFile.parse('not a setting line with secret-zz'), (e) => !/secret-zz/.test(e.message));
 });
@@ -135,4 +135,17 @@ test('fixed vector shared with the phone tests (VaultUploadTest reads its outlin
   const v = fs.readFileSync(path.join(__dirname, 'fixtures', 'vault-vector.json'), 'utf8');
   assert.deepStrictEqual(vault.outline(v), { installation: INST, seq: 1765400000, created: 1765400000000 });
   assert.deepStrictEqual(vault.toServerSettings(vault.open(v, 'ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-23').contents), { SOLAR_API_KEY: 'vector-inverter-key' });
+});
+
+test('Claude server-only settings seal and restore with the existing vault, never authorization or runtime financial state', () => {
+  const claude={ANTHROPIC_API_KEY:'test-only-claude-key',CLAUDE_MODEL:'claude-sonnet-5-5',CLAUDE_INPUT_USD_PER_MTOK:'2',CLAUDE_OUTPUT_USD_PER_MTOK:'10'};
+  const cfg={...FAKE,...claude};
+  const parsed=envFile.parse(Object.entries(cfg).map(([k,v])=>k+'='+v).join('\n'));
+  assert.deepStrictEqual(parsed,cfg);
+  assert.throws(()=>envFile.parse('ANTHROPIC_UNKNOWN=private-value'),e=>!e.message.includes('private-value'));
+  assert.throws(()=>envFile.parse('INTENSIVE_AUTO_ACTIVATE=1'),/unknown setting/);
+  const k=vault.newKeys(100000);
+  const sealed=vault.seal(vault.fromServerSettings({...cfg,INTENSIVE_LEDGER_FILE:'/private/ledger',INTENSIVE_AUTO_ACTIVATE:'1'}),k.dataKey,k.wrap,{installation:INST,seq:7});
+  assert.ok(!sealed.includes(claude.ANTHROPIC_API_KEY));
+  assert.deepStrictEqual(vault.toServerSettings(vault.open(sealed,k.recovery).contents),cfg);
 });

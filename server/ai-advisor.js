@@ -294,10 +294,55 @@ const CONSULT2_SCHEMA = { type: 'object', additionalProperties: false,
       properties: { statement: short(240), appliesWhen: short(240) } } },
     measurements: { type: 'array', maxItems: 5, items: short(160) }, confidence: { type: 'string', enum: ['low', 'medium', 'high'] } } };
 
-function sanitizeConsultation(req) {
-  if (!req || typeof req !== 'object' || !TRIGGERS.has(req.trigger) || !req.evidence || typeof req.evidence !== 'object') return null;
+function sanitizeConsultation(req, intensive = false) {
+  if (!req || typeof req !== 'object' || !(TRIGGERS.has(req.trigger) || (intensive && ['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW','CAMPAIGN_EVENT'].includes(req.trigger))) || !req.evidence || typeof req.evidence !== 'object') return null;
   const e = {};
   for (const [k, r] of Object.entries(CONSULT_RANGES)) { const v = req.evidence[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= r[0] && v <= r[1]) e[k] = Math.round(v * 1000) / 1000; }
+  if (intensive) {
+    const {ranges,planningRanges}=require('./intensive-evidence');
+    const {ranges:financeRanges}=require('./intensive-finance');
+    const bounds = { ...ranges,...planningRanges,...financeRanges,observedMinutes:[1,30], observedLoadMeanW:[0,150000], observedPvMeanW:[0,150000],
+      observedBatteryMinV:[0.000001,500], observedBatteryMaxV:[0.000001,500] };
+    for (const [k,r] of Object.entries(bounds)) {
+      const v=req.evidence[k];
+      if(typeof v==='number' && Number.isFinite(v) && v>=r[0] && v<=r[1]) e[k]=Math.round(v*1000)/1000;
+    }
+  }
+  if(intensive && req.trigger==='CAMPAIGN_EVENT'){
+    const {TYPES,validEvent}=require('./intensive-events');
+    const eventTypes=TYPES;
+    const {eventType,eventBefore,eventAfter}=req.evidence;
+    if(!eventTypes.includes(eventType)||![eventBefore,eventAfter].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=150000))return null;
+    Object.assign(e,{eventType,eventBefore,eventAfter});
+    const {OUTCOME_TYPES,validOutcome}=require('./intensive-outcomes');
+    if(OUTCOME_TYPES.includes(eventType)){
+      const {eventExpectedMinutes,eventCoveredMinutes,eventUpperKwh}=req.evidence;
+      if(!validOutcome({type:eventType,before:eventBefore,after:eventAfter,expectedMinutes:eventExpectedMinutes,
+        coveredMinutes:eventCoveredMinutes,upperKwh:eventUpperKwh}))return null;
+      Object.assign(e,{eventExpectedMinutes,eventCoveredMinutes,eventUpperKwh});
+    }
+    const {TYPE:RECOVERY_TYPE,validRecovery}=require('./intensive-recovery');
+    if(eventType===RECOVERY_TYPE){
+      const {eventBeforeNetMinutes,eventAfterNetMinutes}=req.evidence;
+      if(!validRecovery({type:eventType,before:eventBefore,after:eventAfter,beforeNetMinutes:eventBeforeNetMinutes,afterNetMinutes:eventAfterNetMinutes}))return null;
+      Object.assign(e,{eventBeforeNetMinutes,eventAfterNetMinutes});
+    }
+  }
+  if(intensive && req.trigger==='CAMPAIGN_DAILY_REVIEW'){
+    const reviewBounds={reviewDay:[1,25],reviewExpectedMinutes:[1,1440],reviewPairedMinutes:[0,1440],
+      reviewLoadMinutes:[0,1440],reviewPvMinutes:[0,1440],reviewBatteryMinutes:[0,1440],
+      reviewLoadSampleKwh:[0,3600],reviewPvSampleKwh:[0,3600],reviewBatteryMinV:[0,500],reviewBatteryMaxV:[0,500],
+      reviewChargeMinutes:[0,1440],reviewDischargeMinutes:[0,1440],reviewChargeSampleAh:[0,12000],reviewDischargeSampleAh:[0,12000]};
+    for(const name of ['PlansJudged','DemandAboveBand','DemandCompared','ReserveCompared','KnowledgeNew','KnowledgeReviewed','KnowledgeContradicted','Consultations','HeldResponses'])reviewBounds['review'+name]=[0,1e6];
+    for(const [k,r] of Object.entries(reviewBounds)){
+      const v=req.evidence[k];if(typeof v==='number'&&Number.isFinite(v)&&v>=r[0]&&v<=r[1])e[k]=Math.round(v*1000)/1000;
+    }
+  }
+  if(intensive&&req.evidence.consolidation!==undefined){
+    const {validConsolidation}=require('./intensive-consolidation');
+    if(!validConsolidation(req.evidence.consolidation))return null;
+    e.consolidation=req.evidence.consolidation;
+  }
   if (typeof req.evidence.season === 'string' && ['winter', 'spring', 'summer', 'monsoon', 'autumn'].includes(req.evidence.season)) e.season = req.evidence.season;
   if (typeof req.evidence.familiarity === 'string' && ['FAMILIAR', 'PARTIAL', 'UNFAMILIAR'].includes(req.evidence.familiarity)) e.familiarity = req.evidence.familiarity;
   const alts = Array.isArray(req.evidence.alternatives) ? req.evidence.alternatives.slice(0, 3).filter((a) => a && STRATEGIES.includes(a.strategy) && typeof a.feasible === 'boolean')
@@ -395,4 +440,4 @@ AiAdvisor.prototype.consult = async function consult(req) {
   return consultation ? { status: 'ok', consultation, key, costMicroUsd: actual } : { status: 'rejected_output', costMicroUsd: actual, key };
 };
 
-module.exports = { sanitizeConsultation, parseConsultation, parseConsultation2, PRINCIPLES, TRIGGERS, ESSENTIAL_TRIGGERS, ROUTINE_SHARE, CONSULT2_VERSION, CONSULT2_SCHEMA, CONSULT_SCHEMA_VERSION, CONSULT_SCHEMA, sanitizeQuestion, evidenceFromIntelligence, parseAnswer, QUESTION_SYSTEM, periodComplete, inconsistent, MIN_COVERAGE, AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };
+module.exports = { sanitizeConsultation, parseConsultation, parseConsultation2, PRINCIPLES, TRIGGERS, ESSENTIAL_TRIGGERS, ROUTINE_SHARE, CONSULT2_VERSION, CONSULT2_SCHEMA, CONSULT2_SYSTEM, CONSULT_SCHEMA_VERSION, CONSULT_SCHEMA, sanitizeQuestion, evidenceFromIntelligence, parseAnswer, QUESTION_SYSTEM, periodComplete, inconsistent, MIN_COVERAGE, AiAdvisor, PROVIDER_OVERHEAD_TOKENS, PERIOD_DAYS, sanitizeEvidence, parseReport, validPeriod, REPORT_SCHEMA, SYSTEM };

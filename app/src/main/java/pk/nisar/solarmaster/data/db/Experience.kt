@@ -127,6 +127,8 @@ interface ExperienceDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT) fun insertKnowledge(k: KnowledgeItem): Long
     @Query("UPDATE knowledge_item SET current = 0, updatedAt = :at WHERE knowledgeKey = :key AND current = 1") fun retireCurrent(key: String, at: Long): Int
+    @Query("UPDATE knowledge_item SET current = 0, updatedAt = :at WHERE knowledgeKey = :key AND installation = :installation AND current = 1")
+    fun retireCurrentForInstallation(key:String, installation:String, at:Long):Int
     @Query("SELECT * FROM knowledge_item WHERE knowledgeKey = :key AND current = 1 LIMIT 1") fun currentKnowledge(key: String): KnowledgeItem?
     @Query("SELECT * FROM knowledge_item WHERE knowledgeKey = :key ORDER BY revision") fun knowledgeHistory(key: String): List<KnowledgeItem>
     @Query("SELECT * FROM knowledge_item WHERE current = 1 AND topic = :topic") fun currentByTopic(topic: String): List<KnowledgeItem>
@@ -136,11 +138,18 @@ interface ExperienceDao {
     @Update fun updateConsultation(c: AiConsultation): Int
     @Query("SELECT * FROM ai_consultation WHERE requestKey = :key LIMIT 1") fun consultation(key: String): AiConsultation?
     @Query("SELECT * FROM ai_consultation ORDER BY createdAt DESC LIMIT :limit") fun consultations(limit: Int): List<AiConsultation>
+    @Query("SELECT * FROM ai_consultation WHERE installation = :installation ORDER BY createdAt DESC LIMIT :limit")
+    fun consultationsForInstallation(installation:String,limit:Int):List<AiConsultation>
 
     @Insert(onConflict = OnConflictStrategy.ABORT) fun insertProfile(p: EquipmentProfile)
     @Update fun updateProfile(p: EquipmentProfile): Int
     @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND retiredAt IS NULL LIMIT 1") fun activeProfile(kind: String): EquipmentProfile?
     @Query("SELECT * FROM equipment_profile WHERE kind = :kind ORDER BY startedAt") fun profiles(kind: String): List<EquipmentProfile>
+    @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND installation = :installation AND retiredAt IS NULL ORDER BY startedAt DESC, epochId")
+    fun activeProfilesForInstallation(kind:String,installation:String):List<EquipmentProfile>
+    @Query("SELECT * FROM equipment_profile WHERE kind = :kind AND installation = :installation ORDER BY startedAt")
+    fun profilesForInstallation(kind:String,installation:String):List<EquipmentProfile>
+    @Query("SELECT * FROM equipment_profile WHERE epochId = :epoch LIMIT 1") fun profileByEpoch(epoch:String):EquipmentProfile?
 }
 
 /**

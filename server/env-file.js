@@ -7,9 +7,10 @@ const fs = require('fs');
 
 const KEYS = new Set(['SOLAR_API_KEY', 'TUYA_DEVICE_ID', 'TUYA_LOCAL_KEY', 'PASSCODE_HASH', 'PORT', 'TLS_MODE', 'HOST_NAMES', 'TLS_DIR', 'PUBLIC_URL',
   'OPENSSL', 'AI_ENABLED', 'OPENAI_API_KEY', 'AI_MODEL', 'AI_INPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK', 'AI_CAP_MICRO_USD', 'AI_LEDGER_FILE',
+  'ANTHROPIC_API_KEY', 'CLAUDE_MODEL', 'CLAUDE_INPUT_USD_PER_MTOK', 'CLAUDE_OUTPUT_USD_PER_MTOK', 'INTENSIVE_LEDGER_FILE', 'INTENSIVE_LIVE_ENABLED',
   'AUTHORITY_FILE', 'SHARED_FILE', 'MINUTE_HISTORY_FILE', 'BILLING_EVIDENCE_FILE', 'VAULT_STATE_FILE']);
-// Only OpenAI is supported as the AI provider; other providers' keys are refused so they cannot be configured by mistake.
-const FORBIDDEN = /^(GEMINI|GOOGLE_AI|ANTHROPIC|MISTRAL|COHERE|GROQ)_/;
+// Only OpenAI and explicitly allowlisted Anthropic settings are supported. No activation flag is restored.
+const FORBIDDEN = /^(GEMINI|GOOGLE_AI|MISTRAL|COHERE|GROQ)_/;
 
 function parse(text) {
   const out = {};
@@ -19,7 +20,7 @@ function parse(text) {
     const m = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
     if (!m) throw new Error(`line ${i + 1} is not KEY=VALUE`);
     const [, key, value] = m;
-    if (FORBIDDEN.test(key)) throw new Error(`line ${i + 1}: ${key} is not supported (OpenAI is the only AI provider)`);
+    if (FORBIDDEN.test(key)) throw new Error(`line ${i + 1}: ${key} is not supported (only OpenAI and Claude are supported)`);
     if (!KEYS.has(key)) throw new Error(`line ${i + 1}: unknown setting ${key}`);
     out[key] = value.replace(/^"(.*)"$/, '$1');
   }

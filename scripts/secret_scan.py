@@ -32,7 +32,7 @@ RULES = [
     ("assignment", re.compile(r"(?i)\b(?:api[_-]?key|apikey|secret|password|passwd|token|local[_-]?key|tuya[_-]?key|access[_-]?key|client[_-]?secret|private[_-]?key)\w*\s*[:=]\s*[\"']([^\"'\s$]{12,})[\"']")),
     # signing passwords are often short words: any literal value counts (Gradle/Groovy signing configs)
     ("signing-password", re.compile(r"(?i)\b(?:storePassword|keyPassword|store_password|key_password)\s*[:=(]\s*[\"']([^\"'$]{3,})[\"']")),
-    ("env-assignment", re.compile(r"(?m)^\s*(?:export\s+)?(?:SOLAR_API_KEY|OPENAI_API_KEY|TUYA_LOCAL_KEY|TUYA_DEVICE_ID|KEYSTORE_PASSWORD|KEY_PASSWORD|DIAG_PRIVATE_KEY|GDRIVE_SA_JSON|PASSCODE_HASH)\s*=\s*([^\s#$\"'<>.]{8,})")),
+    ("env-assignment", re.compile(r"(?m)^\s*(?:export\s+)?(?:SOLAR_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|TUYA_LOCAL_KEY|TUYA_DEVICE_ID|KEYSTORE_PASSWORD|KEY_PASSWORD|DIAG_PRIVATE_KEY|GDRIVE_SA_JSON|PASSCODE_HASH)\s*=\s*([^\s#$\"'<>.]{8,})")),
 ]
 BINARY_SUSPECTS = (".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".env")
 PLACEHOLDER = re.compile(r"(?i)^(x+|\*+|\.+|test|dummy|fake|example|placeholder|changeme|redacted|your[_-].*|<.*>|\$\{?.*\}?|null|none|0+)$|\.\.\.")
