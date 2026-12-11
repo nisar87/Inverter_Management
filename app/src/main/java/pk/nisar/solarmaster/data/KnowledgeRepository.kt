@@ -51,7 +51,9 @@ object KnowledgeRepository {
         var item: KnowledgeItem? = null
         db.runInTransaction(Runnable {
             val next = (dao.knowledgeHistory(p.kind.key).maxOfOrNull { it.revision } ?: 0) + 1
-            dao.retireCurrent(p.kind.key, now)
+            // A new revision may supersede only this installation's current pointer.
+            // Keep legacy/global revision numbers for backward-compatible archive keys.
+            dao.retireCurrentForInstallation(p.kind.key, installation, now)
             val scope = when (p.kind.transfer) { Transfer.HOUSEHOLD -> "INSTALLATION"; else -> "EQUIPMENT" }
             val k = KnowledgeItem(knowledgeKey = p.kind.key, revision = next, scope = scope, installation = installation, equipmentEpoch = epoch,
                 topic = p.kind.topic, statement = statement.take(600), parameters = p.json().toString(),

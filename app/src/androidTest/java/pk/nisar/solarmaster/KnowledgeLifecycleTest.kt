@@ -151,4 +151,23 @@ class KnowledgeLifecycleTest {
         BatteryLifetimeRepository.refreshLedgers(db, 5L)
         assertEquals(100.0, JSONObject(db.experience().profiles("battery").single().learned).getJSONObject("ledger").getDouble("chargeAh"), 1e-6)
     }
+
+    @Test fun revisionsAndMeasuredOutcomesNeverRetireAnotherInstallationsKnowledge(){
+        val p=Principle(PrincipleKind.GRID_BUDGET,mapOf("budgetHeadroomPct" to 10.0))
+        fun addFor(installation:String,stamp:Long)=KnowledgeRepository.addPrinciple(db,p,KnowledgeStatus.OBSERVED,
+            "LOCAL",JSONObject(),installation,null,"fixture",stamp)
+        val old=addFor("installation-A",100)
+        val other=addFor("installation-B",200)
+        val new=addFor("installation-A",300)
+        val history=db.experience().knowledgeHistory(p.kind.key)
+        assertEquals(3,history.size)
+        assertFalse(history.first{it.id==old.id}.current)
+        val preserved=history.first{it.id==other.id}
+        assertTrue(preserved.current);assertEquals(200L,preserved.updatedAt)
+        assertTrue(history.first{it.id==new.id}.current)
+        KnowledgeRepository.recordOutcome(db,p.kind,other.revision,false,400,"installation-A")
+        assertEquals(preserved,db.experience().knowledgeHistory(p.kind.key).first{it.id==other.id})
+        assertEquals(new.id,KnowledgeRepository.active(db,p.kind,emptyMap(),"installation-A")!!.first.id)
+        assertEquals(other.id,KnowledgeRepository.active(db,p.kind,emptyMap(),"installation-B")!!.first.id)
+    }
 }

@@ -69,7 +69,7 @@ object PlanOutcomeRepository {
             val updated = e.copy(outcome = o.put("evidence", ev).toString(), updatedAt = now)
             db.experience().updateEpisode(updated)
             PrincipleOutcomes.usedRevision(PrincipleKind.SOLAR_RELIANCE, updated)?.let { rev ->
-                PrincipleOutcomes.supported(PrincipleKind.SOLAR_RELIANCE, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, PrincipleKind.SOLAR_RELIANCE, rev, it, now) } }
+                PrincipleOutcomes.supported(PrincipleKind.SOLAR_RELIANCE, rev, updated)?.let { KnowledgeRepository.recordOutcome(db, PrincipleKind.SOLAR_RELIANCE, rev, it, now,updated.installation) } }
         }
     }
 

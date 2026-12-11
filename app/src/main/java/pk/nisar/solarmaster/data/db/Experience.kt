@@ -127,6 +127,8 @@ interface ExperienceDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT) fun insertKnowledge(k: KnowledgeItem): Long
     @Query("UPDATE knowledge_item SET current = 0, updatedAt = :at WHERE knowledgeKey = :key AND current = 1") fun retireCurrent(key: String, at: Long): Int
+    @Query("UPDATE knowledge_item SET current = 0, updatedAt = :at WHERE knowledgeKey = :key AND installation = :installation AND current = 1")
+    fun retireCurrentForInstallation(key:String, installation:String, at:Long):Int
     @Query("SELECT * FROM knowledge_item WHERE knowledgeKey = :key AND current = 1 LIMIT 1") fun currentKnowledge(key: String): KnowledgeItem?
     @Query("SELECT * FROM knowledge_item WHERE knowledgeKey = :key ORDER BY revision") fun knowledgeHistory(key: String): List<KnowledgeItem>
     @Query("SELECT * FROM knowledge_item WHERE current = 1 AND topic = :topic") fun currentByTopic(topic: String): List<KnowledgeItem>
