@@ -181,7 +181,7 @@ object PrincipleValidation {
                 when {
                     tested.evaluated < 14 -> KnowledgeStatus.HYPOTHESIS to "Too few replayable nights (${tested.evaluated}) to test it."
                     tested.unsafeNights != base.unsafeNights -> KnowledgeStatus.REJECTED to "It changed the safety outcome of saved nights, which a ranking rule must never do."
-                    else -> KnowledgeStatus.SIMULATION_TESTED to "Replayed on ${tested.evaluated} saved nights: it only ranks options already safe; unsafe nights unchanged (${tested.unsafeNights}). The replay has no meter balance or tariff, so this shows safety only, NOT a saving."
+                    else -> KnowledgeStatus.SIMULATION_TESTED to "Replayed on ${tested.evaluated} saved nights: it only ranks options already safe; unsafe nights unchanged (${tested.unsafeNights})."
                 }
             }
         }

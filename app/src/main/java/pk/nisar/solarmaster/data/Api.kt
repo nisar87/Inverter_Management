@@ -27,7 +27,7 @@ data class ApiCall(val time: Long, val what: String, val result: String, val ms:
  */
 object SolarApi {
     private const val BASE = "https://smartsolar.net.pk/api/inverter/"
-    const val MAX_PER_MIN = 20   // the provider allows 30 a minute per key and bans for an hour above it; 5 s checks use 12, the rest stays well under
+    const val MAX_PER_MIN = 8
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)

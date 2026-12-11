@@ -15,7 +15,7 @@ object Backup {
             value.length in 1..80 && value.none { it.isISOControl() }
         "live" -> value is Boolean
         "intent_mode" -> value is String && value in setOf("AUTO", "KEEP_ON", "KEEP_OFF")
-        "poll_sec" -> value is Int && value in 5..600
+        "poll_sec" -> value is Int && value in 30..600
         "reading_day","switch_a","switch_b" -> value is Int && value in 1..31
         "rate","pump_month","limit" -> value is Float && value.isFinite() && value >= 0
         else -> false

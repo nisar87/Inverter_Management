@@ -120,7 +120,7 @@ $('campaign-stop').onclick=async()=>{
 };
 function show(){$('login').hidden=!!token;$('app').hidden=!token;if(!token){campaignSetup=null;resetCampaignForm();$('campaign').hidden=true;$('campaign-msg').textContent=''}}
 async function refresh(){try{const s=await api('/api/status');const d=s.status&&s.status.data||{};
-const ac=parseFloat(d.AC_Volt);$('grid').textContent=isNaN(ac)?'Grid unknown':(ac>=180?'Grid ON '+Math.round(ac)+' V':'Grid OFF');
+const ac=parseFloat(d.AC_Volt)||0;$('grid').textContent=ac>=180?'Grid ON '+Math.round(ac)+' V':'Grid OFF';
 const n=(x,u)=>{const v=parseFloat(x);return isNaN(v)?'-':Math.round(v*10)/10+' '+u};
 $('batt').textContent=n(d.Batt_Status,'%')+'  '+n(d.Batt_Volt,'V');$('load').textContent=n(d.Output_Load_W,'W');$('pv').textContent=n(d.PV_Watt,'W');
 $('upd').textContent=d.Last_Update||'';$('problem').hidden=!s.error;$('problem').textContent=s.error||'';

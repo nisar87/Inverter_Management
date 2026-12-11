@@ -149,7 +149,7 @@ object SimController {
         val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
         val mono = repo.monoClock()
         val link = repo.state.value
-        val policy = Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct)
+        val policy = Policy(reservePct = profile.reservePct)
         val d: Decision; val mode: Intent; val roleText: String
         if (repo.member) {
             val shared = repo.decisionIntent(mono)
@@ -228,7 +228,7 @@ object SimController {
             ls.lastEpisodeThroughMs?.let { ((now - it) / 60_000L).toInt().coerceAtLeast(0) },
             PumpProtection.trainingState(ls.trained && comparable, ls.trainedAtMs, now), ls.pattern.takeIf { comparable })
         val profile = SystemProfile.current()
-        val policy = Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct)
+        val policy = Policy(reservePct = profile.reservePct)
         val est = pk.nisar.solarmaster.data.BatteryRepository.simulationEstimate(now)
         val low = est?.takeIf { it.uncertaintyPct.isFinite() && it.uncertaintyPct <= policy.maxReserveUncertaintyPct }?.lowPct
         val st = Engine.status.value
@@ -255,7 +255,7 @@ object SimController {
         val mono = pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock()
         clockOk = clock.observe(now, mono)
         // Requests reach this from an owner's phone: they are manual by construction.
-        return CommandInterlocks.check(on, scopedEvidence(now, mono, otherUnresolved, manual = true), Policy(pvMinV = SystemProfile.current().pvMinV, reservePct = SystemProfile.current().reservePct))
+        return CommandInterlocks.check(on, scopedEvidence(now, mono, otherUnresolved, manual = true), Policy(reservePct = SystemProfile.current().reservePct))
     }
 
     /** The current open cause for the current scope; UNKNOWN once observation has lapsed. */
