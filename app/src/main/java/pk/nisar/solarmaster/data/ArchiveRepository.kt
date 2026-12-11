@@ -362,7 +362,7 @@ object ArchiveRepository {
             }
             Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
             STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
-            Store.quiet(k("id"), archiveId); Store.quiet(k("keyring"), ringText); Store.quiet("archive_owner_scope", here)
+            Store.quiet(k("id"), archiveId); Store.quiet(k("keyring"), ring.json().toString()); Store.quiet("archive_owner_scope", here)
             Store.quiet(k("installation"), archiveInstallation ?: ""); Store.quiet(ADOPT_REFUSED, "")
             // Final acceptance item 2: nothing on this phone counts as archived yet — neither what was already here nor what was written
             // during the restore. The chain continues from the archive's newest record, but "verified through" stays empty and
