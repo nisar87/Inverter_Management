@@ -5,6 +5,7 @@ const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('cry
 const {sealFinance,openFinance,openFinanceWithDataKey,FINANCE_MAX_BYTES,FINANCE_JOURNAL_MAX,writeAtomic}=require('./vault');
 const {acquireLock}=require('./journal');
 const {IntensiveCampaign}=require('./intensive-campaign');
+const {financialSummary}=require('./intensive-summary');
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const CHUNK=96*1024;
 const backupFile=file=>file+'.finance-sealed';
@@ -31,12 +32,14 @@ class FinancialBackup{
     if(!o||o.installation!==this.installation)throw Error('financial checkpoint not authenticated');
     // Do not retain a second plaintext journal in memory.
     const {journal,...outline}=o;
+    if(this.cached&&(outline.seq<this.cached.outline.seq||
+      outline.seq===this.cached.outline.seq&&sealed!==this.cached.sealed))throw Error('financial checkpoint rollback or conflict');
     this.cached={sealed,outline,sha:hash(Buffer.from(sealed)),keyMark};
     return this.cached;
   }
-  integrity(){
+  integrity({required=false}={}){
     try{
-      const h=this.verifiedHead();if(!h)return this.cached===null;
+      const h=this.verifiedHead();if(!h)return !required&&this.cached===null;
       const j=privateRead(this.file,FINANCE_JOURNAL_MAX);
       return j.length>=h.outline.journalBytes&&hash(j.subarray(0,h.outline.journalBytes))===h.outline.journalHash;
     }catch(_){return false;}
@@ -53,7 +56,7 @@ class FinancialBackup{
     const now=this.now(),seq=Math.max((old?.outline.seq??0)+1,now);
     const sealed=sealFinance(bytes.toString('utf8'),key,state.wrap,{installation:this.installation,seq,now});
     writeAtomic(backupFile(this.file),sealed);
-    this.cached=null;return this.verifiedHead();
+    return this.verifiedHead();
   }
   // Freeze the checkpoint on a manifest request. Chunks always name that exact sequence.
   // Concurrent replacement refuses the old request rather than mixing two encrypted files.
@@ -73,43 +76,75 @@ class FinancialBackup{
     }catch(_){return {status:'backup_unavailable'};}
   }
 }
-/** Authenticate and replay in an isolated directory first. The source is never changed.
- * A restored journal permanently carries an archive_restore event; the separate hold is
- * written before anything else on the destination. Neither a restart nor the live flag
- * permits dispatch. Even valid backups may omit charges made after their capture time. */
-function restoreFinancial({text,recovery,installation,file,now=Date.now}){
-  const o=openFinance(text,recovery);
-  if(!o||o.installation!==installation)throw Error('financial backup or installation not authenticated');
-  if(!path.isAbsolute(file))throw Error('absolute destination required');
-  const lock=acquireLock(file);
+/** Replay only an authenticated copy, in a private scratch directory. A historical
+ * open reservation becomes unknown in this COPY, never an automatic refund.
+ * The source remains byte-for-byte unchanged, including on validation failure. */
+function withVerifiedCopy(o,now,fn){
   let tmp,c;
   try{
-    if([file,file+'.witness',backupFile(file),holdFile(file)].some(exists))throw Error('restore requires empty financial state');
     tmp=fs.mkdtempSync(path.join(os.tmpdir(),'finance-verify-'));
     const verify=path.join(tmp,'journal');
     writeAtomic(verify,o.journal);writeAtomic(verify+'.witness',o.journalHash+'\n');
-    c=new IntensiveCampaign({file:verify,guardFile:verify+'.witness',installation,now});
-    if(!c.checkIntegrity()||!c.authorization||c.authorization.installation!==installation||c.archivalOnly)
+    c=new IntensiveCampaign({file:verify,guardFile:verify+'.witness',installation:o.installation,now});
+    if(!c.checkIntegrity()||!c.authorization||c.authorization.installation!==o.installation||c.archivalOnly)
       throw Error('invalid financial journal');
-    c.markArchiveRestore(o.seq,o.journalHash);
-    const marker={v:1,installation,campaignId:c.authorization.campaignId,sourceSeq:o.seq,snapshotAt:o.created,sourceHash:o.journalHash};
-    const journal=privateRead(verify,FINANCE_JOURNAL_MAX);
-    writeAtomic(holdFile(file),JSON.stringify(marker));
-    writeAtomic(file,journal);
-    writeAtomic(file+'.witness',hash(journal)+'\n');
-    return marker;
-  }finally{c?.close();if(tmp)fs.rmSync(tmp,{recursive:true,force:true});lock.release();}
+    return fn(c,verify);
+  }finally{c?.close();if(tmp)fs.rmSync(tmp,{recursive:true,force:true});}
+}
+function authenticate(text,recovery,installation){
+  const o=openFinance(text,recovery);
+  if(!o||o.installation!==installation)throw Error('financial backup or installation not authenticated');
+  return o;
+}
+/** Historical, read-only accounting. Do not advance campaign time, create a final
+ * report retroactively, expose credentials or declare later charges reconciled. */
+function inspectFinancial({text,recovery,installation}){
+  const o=authenticate(text,recovery,installation);
+  return withVerifiedCopy(o,()=>o.created,c=>({
+    schema:1,mode:'ARCHIVE_ONLY',snapshotAt:o.created,sourceSeq:o.seq,sourceHash:o.journalHash,
+    campaignId:c.authorization.campaignId,startedAt:c.startedAt??null,completedAt:c.completedAt??null,
+    completionReason:c.stopReason??null,observationWindows:c.slots?.size??0,
+    dailyReviews:c.dailyReviews?.size??0,finalReportPresent:!!c.finalSummary,
+    financial:financialSummary(c),laterChargesReconciled:false,paidProvidersAuthorized:false
+  }));
+}
+/** Restore the verified journal with a permanent archive_restore event. The
+ * separate hold is written FIRST. Neither restart nor live flag permits dispatch.
+ * A valid old copy may omit charges made after capture. */
+function restoreFinancial({text,recovery,installation,file,now=Date.now}){
+  const o=authenticate(text,recovery,installation);
+  if(!path.isAbsolute(file))throw Error('absolute destination required');
+  const lock=acquireLock(file);
+  try{
+    if([file,file+'.witness',backupFile(file),holdFile(file)].some(exists))throw Error('restore requires empty financial state');
+    // Check replay at the historical capture instant before accepting a destination
+    // clock. A valid envelope cannot give a later-dated journal an earlier stamp.
+    return withVerifiedCopy(o,()=>o.created,(c,verify)=>{
+      c.now=now;
+      if(!c.checkIntegrity()||now()<o.created)throw Error('invalid recovery clock');
+      c.markArchiveRestore(o.seq,o.journalHash);
+      const marker={v:1,installation,campaignId:c.authorization.campaignId,sourceSeq:o.seq,snapshotAt:o.created,sourceHash:o.journalHash};
+      const journal=privateRead(verify,FINANCE_JOURNAL_MAX);
+      writeAtomic(holdFile(file),JSON.stringify(marker));
+      writeAtomic(file,journal);
+      writeAtomic(file+'.witness',hash(journal)+'\n');
+      return marker;
+    });
+  }finally{lock.release();}
 }
 function hasRecoveryHold(file){
   try{return exists(holdFile(file));}catch(_){return true;}
 }
-module.exports={FinancialBackup,restoreFinancial,hasRecoveryHold,backupFile,holdFile,CHUNK};
+module.exports={FinancialBackup,inspectFinancial,restoreFinancial,hasRecoveryHold,backupFile,holdFile,CHUNK};
 if(require.main===module){
   try{
     const [cmd,source,installation,file]=process.argv.slice(2);
-    if(cmd!=='restore' || !source || !installation || !file)throw Error('invalid arguments');
+    if(!source||!installation||!['inspect','restore'].includes(cmd)||(cmd==='restore'?!file:!!file))throw Error('invalid arguments');
     const text=privateRead(source,FINANCE_MAX_BYTES).toString('utf8'),recovery=fs.readFileSync(0,'utf8').trim();
-    const marker=restoreFinancial({text,recovery,installation,file});
-    console.log('Recovered financial snapshot #'+marker.sourceSeq+' in ARCHIVE ONLY mode. Paid providers remain disabled. Reconcile later charges with the provider.');
-  }catch(_){console.error('Financial restore refused. Usage: node intensive-backup.js restore <private-backup.smf> <installation> <absolute-ledger-path> (vault recovery key on stdin). Check key, installation, permissions and empty destination.');process.exitCode=1;}
+    if(cmd==='inspect')console.log(JSON.stringify(inspectFinancial({text,recovery,installation}),null,2));
+    else{
+      const marker=restoreFinancial({text,recovery,installation,file});
+      console.log('Recovered financial snapshot #'+marker.sourceSeq+' in ARCHIVE ONLY mode. Paid providers remain disabled. Reconcile later charges with the provider.');
+    }
+  }catch(_){console.error('Financial inspection/recovery refused. Usage: node intensive-backup.js inspect <private-backup.smf> <installation> OR restore <private-backup.smf> <installation> <absolute-ledger-path> (vault recovery key on stdin). Check key, installation, permissions, clock and empty destination.');process.exitCode=1;}
 }

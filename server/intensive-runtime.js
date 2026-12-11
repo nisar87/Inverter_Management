@@ -93,7 +93,7 @@ class IntensiveRuntime {
   }
   configurationValid(){
     return this.liveEnabled===true && !this.campaign.archivalOnly && !hasRecoveryHold(this.campaign.file) && this.campaign.checkIntegrity() &&
-      (!this.financialBackup||(this.financialBackup.integrity()&&(!this.campaign.authorization||this.financialBackup.ready()))) && !this.history.reason() && this.history.streamId===this.historyStream &&
+      (!this.financialBackup||(this.financialBackup.integrity({required:!!this.campaign.authorization})&&(!this.campaign.authorization||this.financialBackup.ready()))) && !this.history.reason() && this.history.streamId===this.historyStream &&
       (!this.campaign.authorization || this.campaign.authorization.binding===this.binding);
   }
   status() {

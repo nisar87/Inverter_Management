@@ -24,3 +24,7 @@ The separate \`SolarMaster-finance\` folder uses the same installation scope has
 - Re-enroll the phones as required by the normal recovery procedure. Restore the permanent knowledge archive separately. Recovered AI suggestions are not electrical instructions or automatically validated planning knowledge.
 
 The final acceptance gates include the full Android build/device suites, fake-provider recovery and authority tests, and an authorized owner-controlled real backup/restore drill with no live paid requests.
+
+### Read-only recovery inspection
+
+Before restoring, run `node intensive-backup.js inspect <private-backup.smf> <installation>` with the recovery key on stdin. It authenticates and replays a temporary private copy at the capture instant and prints only historical accounting, review/response counts, token counters and the source digest. It does not mutate the backup, start a provider, infer later charges, or create a new completion report. A missing checkpoint after authorization blocks paid consultations and provider transition even after a restart. An older checkpoint replacing the current process's authenticated checkpoint also blocks further learning; simultaneous rollback/loss of all independent evidence still requires manual reconciliation.
