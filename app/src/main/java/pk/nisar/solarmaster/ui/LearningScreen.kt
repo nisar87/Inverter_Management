@@ -142,7 +142,7 @@ fun LearningScreen() {
             Line("Reconciled cost: "+money(c.reconciledMicroUsd)+"; estimated cost: "+money(c.estimatedMicroUsd)+"; outstanding reservations: "+money(c.outstandingMicroUsd)+".")
             Line("Remaining safe allowance: "+money(c.remainingMicroUsd)+". Provider balance is not verified by this report.")
             Line(c.attempts.toString()+" attempts; "+c.eventResponses+" measured-event responses; "+c.heldResponses+" responses held; "+c.dailyAnalyses+" AI day reviews.")
-            Line("Reported tokens: "+c.inputTokens+" input, "+c.outputTokens+" output (missing counters excluded).")
+            Line("Reported usage: "+c.inputTokens+" input tokens, "+c.outputTokens+" output tokens (missing counters excluded).")
             if(c.knowledge==null)Line("Synchronized knowledge counts were unavailable when this report was recorded.")
             else{
                 val k=c.knowledge
