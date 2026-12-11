@@ -8,7 +8,7 @@ or the user code. State (token) is kept in a 0600 file inside a temporary folder
   probe.py inspect                    list devices and the data points of the breaker
   probe.py watch   <seconds> [poll]   listen to MQTT pushes, optionally compare with REST polls
 """
-import json, os, sys, time, statistics
+import json, os, sys, time, statistics, logging
 
 # Home Assistant's registered public client. Feasibility test only; a product needs its own.
 CLIENT_ID = "HA_3y9q4ak7g4ephrvke"
@@ -124,9 +124,21 @@ def cmd_watch(seconds, poll=0):
         def remove_device(self, device_id, *a, **k):
             pass
 
+    if os.environ.get("TP_DEBUG"):
+        logging.basicConfig(level=logging.DEBUG, format="DBG %(asctime)s %(name)s %(message)s")
+        logging.getLogger("urllib3").setLevel(logging.WARNING)
     m = make_manager()
     m.add_device_listener(L())
     m.refresh_mq()
+    mq = getattr(m, "mq", None)
+    print("MQ_OBJECT:", type(mq).__name__, [a for a in dir(mq) if not a.startswith("__")][:25] if mq else None, flush=True)
+    cl = getattr(mq, "mq_client", None) or getattr(mq, "client", None)
+    if cl is not None:
+        time.sleep(3)
+        try:
+            print("MQ_CONNECTED:", cl.is_connected(), flush=True)
+        except Exception as e:
+            print("MQ_CONNECTED_CHECK_ERROR", type(e).__name__, flush=True)
     for d in breaker_devices(m):
         last_vals.update(d.status)
     print("WATCHING %ds (poll=%ss). Breaker status at start: %d codes" % (seconds, poll, len(last_vals)), flush=True)
