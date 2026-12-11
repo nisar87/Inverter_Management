@@ -88,7 +88,7 @@ object PlanOutcomeRepository {
             if (!still()) return@run
             val changes = EquipmentProfiles.ensure(db, current.installation, now)
             val validationEvidence by lazy { ValidationEvidence(runCatching { PlanReplayRepository.days(now, 60) }.getOrNull(), SystemProfile.current().bankWh,
-                Policy(reservePct = SystemProfile.current().reservePct), runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())) }
+                Policy(pvMinV = SystemProfile.current().pvMinV, reservePct = SystemProfile.current().reservePct), runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())) }
             val evidenceFor = { validationEvidence }
             // Independently qualified server events are considered before routine or daily paid requests.
             if(activeCampaign&&campaign!=null&&still())campaign.eventOpportunity?.takeIf{it.fresh(now)&&AiConsultant.eventOpportunity(campaign,current.installation,now)?.let{key->AiConsultant.nextIntensiveAttempt(db,key,now)!=null}==true}?.let{event->
@@ -139,7 +139,7 @@ object PlanOutcomeRepository {
                 if (DeviceLinkRepository.member && !activeCampaign) runCatching {
                     val profile = SystemProfile.current()
                     AiConsultant.consider(db, ctx, plan, current.installation, EquipmentProfiles.batteryEpoch(), now,
-                        { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(reservePct = profile.reservePct), ::still)
+                        { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct), ::still)
                 }
             }
             // After independently qualified events, prioritize the completed-day review
@@ -157,7 +157,7 @@ object PlanOutcomeRepository {
             if(activeCampaign && ctx!=null && plan!=null && still() && System.currentTimeMillis()-ctx.atMs in 0..120_000L) runCatching {
                 val profile=SystemProfile.current()
                 AiConsultant.consider(db,ctx,plan,current.installation,EquipmentProfiles.batteryEpoch(),now,
-                    { runCatching { PlanReplayRepository.days(now,60) }.getOrNull() },profile.bankWh,Policy(reservePct=profile.reservePct),::still,
+                    { runCatching { PlanReplayRepository.days(now,60) }.getOrNull() },profile.bankWh,Policy(pvMinV=profile.pvMinV,reservePct=profile.reservePct),::still,
                     expectedCampaign=campaign?.campaignId)
             }
 

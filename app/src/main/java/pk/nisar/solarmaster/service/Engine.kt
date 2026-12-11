@@ -27,12 +27,12 @@ object Engine {
     private val statusMutex = Mutex()
     @Volatile private var lastPoll = 0L
 
-    /** One check at a time. A second caller that arrives within 20 seconds gets the result just fetched. */
+    /** One check at a time. A second caller that arrives within 80 % of the check interval (at most 20 s) gets the result just fetched. */
     suspend fun pollStatus(ctx: Context): Status? = withContext(Dispatchers.IO) {
         statusMutex.withLock {
             val cached = status.value
             val now = System.currentTimeMillis()
-            if (now - lastPoll in 0..19_999L) return@withLock cached
+            if (now - lastPoll in 0..minOf(19_999L, Store.pollSec * 800L)) return@withLock cached   // follows the owner's check interval (5 s allowed)
             lastPoll = now
             // Observe the LAN breaker independently of vendor cloud availability.
             val master = pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()

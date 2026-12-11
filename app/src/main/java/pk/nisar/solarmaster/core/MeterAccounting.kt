@@ -78,7 +78,13 @@ object MeterAccounting {
         if (live != null) { var k = 1L; while (!live.periodStart.plusMonths(k).isAfter(today) && k < 24) { cycle = live.periodStart.plusMonths(k); k++ } }
         val billed = live?.let {
             if (cycle == it.periodStart) window(meter, readings, it.atMs, it.used, it.uncertain)
-            else window(meter, readings, startOf(cycle!!), 0, requireRecentAnchor = false)
+            else {
+                // The next reading date is an estimate and real readings move by a few days (audit S-3). Count the days around it as
+                // uncertain, not as zero: start 3 days early and reserve everything seen since against both meters until the owner enters the new bill.
+                (window(meter, readings, startOf(cycle!!.minusDays(3)), 0, requireRecentAnchor = false)
+                    ?: window(meter, readings, startOf(cycle), 0, requireRecentAnchor = false))
+                    ?.let { w -> WindowUsage(0, w.assigned + w.uncertain, w.complete) }
+            }
         }
         return MeterAllowance(plan, billed, cycle ?: bill?.periodStart)
     }

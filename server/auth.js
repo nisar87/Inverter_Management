@@ -15,6 +15,12 @@ function verifyPasscode(passcode, stored) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
+const GLOBAL_MAX = 30;
+function isLocalAddress(ip) {
+  const a = String(ip || '').replace(/^::ffff:/, '');
+  return a === '::1' || a === '127.0.0.1' || /^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2\d|3[01])\./.test(a) || /^f[cd][0-9a-f]{2}:/i.test(a) || /^fe80:/i.test(a);
+}
+
 // Same schedule as the phone app: 5 wrong tries lock 1 minute, 6 lock 5 minutes, more lock 15 minutes.
 function lockMillis(fails) {
   if (fails < 5) return 0;
@@ -32,7 +38,12 @@ class Sessions {
   login(ip, passcode, stored, now = Date.now()) {
     this.prune(now);
     if (this.waitLeft(ip, now) > 0) return { ok: false, locked: true };
+    // One overall limit (audit S-4): many addresses cannot add up to unlimited guesses. After GLOBAL_MAX wrong tries in an hour,
+    // only addresses on the home network may try until the count drops.
+    this.global = (this.global || []).filter(t => now - t < 3600_000);
+    if (this.global.length >= GLOBAL_MAX && !isLocalAddress(ip)) return { ok: false, locked: true };
     if (!verifyPasscode(passcode, stored)) {
+      this.global.push(now);
       const f = this.fails.get(ip) || { count: 0, last: 0 };
       this.fails.set(ip, { count: f.count + 1, last: now });
       return { ok: false, locked: false };

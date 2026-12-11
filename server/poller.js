@@ -18,10 +18,11 @@ class Poller {
     const shared = this.cooldownMs();
     if (m < this.pausedMono || shared > 0) { this.pausedUntil = t + Math.max(this.pausedMono - m, shared); return 'paused'; }
     if (this.lastRun !== null && m - this.lastRun < this.intervalMs - 1000) return 'too-soon';
-    this.lastRun = m;
+    if (this.inFlight) return 'busy';          // one request at a time: a slow answer cannot overlap the next tick (audit A03)
+    this.inFlight = true; this.lastRun = m;
     const pause = (ms, reason, why) => { this.pausedMono = m + ms; this.pausedUntil = t + ms; this.error = why; this.onCooldown(ms, reason); };
     try {
-      const r = await this.fetch(BASE + 'status.php', { headers: { 'X-API-KEY': this.apiKey, Accept: 'application/json' } });
+      const r = await this.fetch(BASE + 'status.php', { headers: { 'X-API-KEY': this.apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
       if (r.status === 403) { pause(65 * 60_000, 'forbidden', 'Vendor answered 403. Paused for 65 minutes.'); return '403'; }
       if (r.status === 429) {
         const ms = retryAfterMs(r.headers && typeof r.headers.get === 'function' ? r.headers.get('retry-after') : null, t);
@@ -29,14 +30,18 @@ class Poller {
       }
       if (!r.ok) { this.error = `Vendor answered ${r.status}`; return 'error'; }
       const body = await r.json();
-      this.latest = { fetchedAt: t, data: body.data || {} };
+      if (!body || typeof body.data !== 'object' || body.data === null || Array.isArray(body.data)) { this.error = 'Vendor answer had no data'; return 'error'; }
+      this.latest = { fetchedAt: t, data: body.data };
       this.error = null;
       const d = this.latest.data;
-      this.history.push({ t, pv: num(d.PV_Watt), load: num(d.Output_Load_W), batt: num(d.Batt_Status) });
+      const pv = num(d.PV_Watt), load = num(d.Output_Load_W), batt = num(d.Batt_Status);
+      // Only a sample with real numbers counts towards energy; an unreadable one is not stored as zero.
+      if (pv !== null && load !== null) this.history.push({ t, pv, load, batt });
       const cutoff = t - 24 * 3600_000;
       while (this.history.length && this.history[0].t < cutoff) this.history.shift();
       return 'ok';
     } catch (e) { this.error = 'Connection problem'; return 'error'; }
+    finally { this.inFlight = false; }
   }
 }
 
@@ -48,7 +53,8 @@ function retryAfterMs(h, now) {
   return Math.min(65 * 60_000, Math.max(60_000, ms));
 }
 
-function num(v) { const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return Number.isFinite(n) ? n : 0; }
+// A missing or unreadable field is unknown (null), never 0 (audit A02): a zero would be stored as a real measurement.
+function num(v) { const t = String(v ?? '').trim(); if (!/^-?\d+(\.\d+)?\s*[A-Za-z%°]*$/.test(t)) return null; const n = parseFloat(t); return Number.isFinite(n) ? n : null; }
 
 function summary(history, now = Date.now()) {
   // Rough energy for the last 24 hours from the one-minute samples (kWh = W * minutes / 60000).

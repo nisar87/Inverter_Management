@@ -192,7 +192,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
             Text("Reads the energy counter of the Tuya breaker over your home Wi-Fi. This build cannot switch it.", color = C.dim, fontSize = T.cap)
             SwitchItem("Read the breaker", "Once a minute while the app checks the inverter", Store.b("tuya_on", false)) { Store.set("tuya_on", it) }
-            SwitchItem("Send the refresh signal", "About once a minute the app sends one harmless refresh signal (data point 106) so the breaker reports fresh numbers. Turn off if your electrician advises; readings may then be older.", Store.b("tuya_refresh", true)) { Store.set("tuya_refresh", it) }
+            SwitchItem("Send the refresh signal", "About once a minute the app sends one harmless refresh signal (data point 106) so the breaker reports fresh numbers. If you turn it off, the app cannot tell that a reading is fresh, so the meter budget (protected-unit tracking) stops counting. Keep it on unless your electrician says otherwise.", Store.b("tuya_refresh", true)) { Store.set("tuya_refresh", it) }
             RowItem("Device ID", if (Store.tuyaId.isEmpty()) "Not set" else "Saved", "Kept in encrypted storage") {
                 edit = Edit("Device ID", "", "Paste the device ID", KeyboardType.Text) { if (it.length > 8) Store.tuyaId = it }
             }
@@ -224,8 +224,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 Store.set("live", it)
                 if (it) Engine.startService(ctx) else Engine.stopService(ctx)
             }
-            RowItem("Check every", "${Store.pollSec} s", "30 to 600 seconds. The provider allows 30 requests a minute; this app never sends more than ${SolarApi.MAX_PER_MIN}.") {
-                int("Check every (seconds)", "poll_sec", Store.pollSec, min = 30, max = 600)
+            RowItem("Check every", "${Store.pollSec} s", "5 to 600 seconds (a phone that is not paired with the server uses at least 30). The provider allows 30 requests a minute and blocks the key for an hour above that; this app never sends more than ${SolarApi.MAX_PER_MIN}.") {
+                int("Check every (seconds)", "poll_sec", Store.pollSec, min = 5, max = 600)
             }
             RowItem("Requests in the last minute", "${SolarApi.requestsLastMinute}")
         }

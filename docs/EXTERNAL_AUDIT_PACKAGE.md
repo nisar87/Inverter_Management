@@ -55,3 +55,11 @@ Prepared 11 December 2026 for an independent reviewer. The author of the code is
 ## What the owner asks the auditor to deliver
 
 A written report with findings ranked by severity, the evidence for each, and a list of anything the project claims that the reviewer could not confirm.
+
+## Candidate 5 notes (after the audit of 6b25c8f)
+- Candidate 4 (6b25c8f) had lost the 5-second changes because of a stale local branch. Candidate 5 restores them: default check every 5 s, at most 20 provider requests a minute per phone, strict server poller, safe reserve clamp.
+- A phone that is NOT paired with the server checks at most every 30 s (so two unpaired phones with one key cannot pass the provider's 30 a minute).
+- S-1: the refresh-signal switch text now says the meter budget stops when it is off.
+- S-3: when the estimated next reading date passes, the days around it count as uncertain (reserved), not zero.
+- S-4: one overall login limit (30 wrong tries an hour for all outside addresses); the home network can still sign in. Proxy mode still shares one address counter.
+- pvMinV now reaches the main plan, the interlock, the plan replays and the outcome checks.

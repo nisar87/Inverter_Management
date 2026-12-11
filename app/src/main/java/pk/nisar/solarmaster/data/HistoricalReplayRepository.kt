@@ -43,7 +43,7 @@ object PlanReplayRepository {
         val profile = SystemProfile.current()
         val bank = profile.bankWh.takeIf { it > 0 } ?: return null
         val list = days(now, days) ?: return null
-        return PlanReplay.run(list, bank, Policy(reservePct = profile.reservePct)).takeIf { ProductAnalysis.allowed() }
+        return PlanReplay.run(list, bank, Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct)).takeIf { ProductAnalysis.allowed() }
     }
 
     /** The replayable days (each built only from that day's and night's own measurements). Off the main thread. */

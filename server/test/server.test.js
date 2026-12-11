@@ -45,7 +45,7 @@ test('a 403 pauses the poller for 65 minutes', async () => {
 
 test('helpers', () => {
   assert.strictEqual(num("1200 W"), 1200);
-  assert.strictEqual(num(null), 0);
+  assert.strictEqual(num(null), null); assert.strictEqual(num("n/a"), null); assert.strictEqual(num(""), null);
   assert.strictEqual(summary([{ pv: 60000, load: 30000 }], 5).solarKwh, 1);
 });
 
@@ -64,4 +64,15 @@ test('web api needs a session and rejects unknown paths', async () => {
     assert.strictEqual((await fetch(base + '/api/nothing', { headers: { Authorization: 'Bearer ' + token } })).status, 404);
     assert.strictEqual((await fetch(base + '/')).status, 200);
   } finally { server.close(); }
+});
+
+test('many addresses cannot add up to unlimited guesses; the home network can still sign in', () => {
+  const stored = hashPasscode('123456');
+  const s = new Sessions();
+  const now = Date.now();
+  for (let i = 0; i < 30; i++) s.login(`203.0.113.${i}`, 'wrong', stored, now);
+  assert.strictEqual(s.login('203.0.113.99', 'wrong', stored, now).locked, true);   // a new outside address is refused
+  assert.strictEqual(s.login('203.0.113.99', '123456', stored, now).locked, true);  // even with the right passcode, until the count drops
+  assert.ok(s.login('192.168.1.20', '123456', stored, now).ok);                      // the owner at home still gets in
+  assert.ok(s.login('203.0.113.99', '123456', stored, now + 3600_001).ok);           // an hour later it is open again
 });
