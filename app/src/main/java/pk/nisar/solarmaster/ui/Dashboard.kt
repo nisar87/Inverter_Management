@@ -185,7 +185,7 @@ private fun LiveLine(p: pk.nisar.solarmaster.core.HomePower, now: Long, connecti
     val ageSec = at?.let { ((now - it) / 1000L).coerceAtLeast(0L) }
     val live = !connectionProblem && ageSec != null && ageSec <= 180 &&
         (p.quality == pk.nisar.solarmaster.core.HomeReadingQuality.LIVE || p.quality == pk.nisar.solarmaster.core.HomeReadingQuality.PARTIAL)
-    val dot = if (live) C.battery else C.warn
+    val dot = if (live) C.batt else C.warn
     val head = when {
         connectionProblem -> "Needs attention"
         live -> "Everything is fine"
