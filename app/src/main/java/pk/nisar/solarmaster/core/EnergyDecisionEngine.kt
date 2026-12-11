@@ -29,11 +29,15 @@ data class Snapshot(
      * Item 5: the unified plan's strategy for the coming night, present only inside the planning window and only in Auto. It
      * changes what the engine prefers once every safety, data, dwell, load, pump and reserve gate has passed; it never relaxes one.
      */
-    val plannedStrategy: Strategy? = null
+    val plannedStrategy: Strategy? = null,
+    /** Fresh PV string voltage; null = unknown. Below the inverter's tracking range the sun is not real (dawn, dusk, heavy cloud). */
+    val pvVolt: Double? = null
 )
 
 data class Policy(
     val solarOffW: Double = 500.0, val solarOnW: Double = 400.0, val dwellMin: Int = 10,
+    /** Lower end of the inverter's MPPT range (Inverex Yukon 3.2 kW datasheet: 120-450 V). */
+    val pvMinV: Double = 120.0,
     val maxTransitionsPerHour: Int = 2, val maxDataAgeSec: Long = 180,
     val reservePct: Double = 45.0, val heavyExternalW: Double = 1500.0,
     val minDeficitW: Double = 150.0, val deficitSustainedMin: Int = 5, val minDischargeW: Double = 150.0,
@@ -103,7 +107,7 @@ object EnergyDecisionEngine {
 
         if (closed) {
             // Grid is on. Candidate OFF only on a stable surplus with a safe reserve and no grid-only load.
-            val surplus = s.solarW >= p.solarOffW && s.solarW >= s.loadW
+            val surplus = s.solarW >= p.solarOffW && s.solarW >= s.loadW && (s.pvVolt == null || s.pvVolt >= p.pvMinV)
             // The plan may move the evening onto the battery: only a battery strategy, with the same gates as a surplus opening,
             // and with a margin above the requirement so the grid is not closed again moments later.
             val planBattery = s.plannedStrategy == Strategy.SOLAR_BATTERY_THROUGH_NIGHT || s.plannedStrategy == Strategy.SOLAR_BATTERY_THEN_GRID
