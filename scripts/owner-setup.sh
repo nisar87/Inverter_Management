@@ -161,7 +161,7 @@ stage_verify() {
   echo "repository-level secrets: $(gh secret list --repo "$R" --json name -q '[.[].name]|join(", ")')"
   echo "variables: $(gh variable list --repo "$R" --json name -q '[.[].name]|join(", ")')"
   for repo in solar-master-intake solar-master-ledger; do
-    v=$(gh api "repos/$OWNER/$repo" -q .visibility 2>/dev/null || echo missing)
+    v=$(gh api "repos/$OWNER/$repo" -q .visibility 2>/dev/null) || { echo "$repo: not created yet"; continue; }
     echo "$repo: $v; secrets: $(gh secret list --repo "$OWNER/$repo" --json name -q '[.[].name]|join(", ")' 2>/dev/null); variables: $(gh variable list --repo "$OWNER/$repo" --json name -q '[.[].name]|join(", ")' 2>/dev/null)"
   done
 }
