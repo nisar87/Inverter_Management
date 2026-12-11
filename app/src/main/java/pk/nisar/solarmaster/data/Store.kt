@@ -251,6 +251,7 @@ object Store {
     fun set(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply(); bump() }
     /** Set without notifying the UI (for high-frequency bookkeeping). */
     /** Writes the request stamps and the progress mark together and waits for the disk, so a crash cannot lose a reservation (audit NEW-01). */
+    @android.annotation.SuppressLint("ApplySharedPref")
     fun commitBudget(k1: String, v1: String, k2: String, v2: Long) { p.edit().putString(k1, v1).putLong(k2, v2).commit() }
     fun quiet(k: String, v: Long) { p.edit().putLong(k, v).apply() }
     fun quiet(k: String, v: Int) { p.edit().putInt(k, v).apply() }
