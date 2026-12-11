@@ -825,6 +825,16 @@ object DeviceLinkRepository {
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
     @Volatile var actuator: GridActuator = NoActuator
+    /** The real breaker switch exists only while the owner has turned it on in Settings AND the breaker is configured; otherwise [actuator] (NoActuator). */
+    private fun liveActuator(): GridActuator {
+        if (!Store.b("breaker_switch_enabled", false) || !pk.nisar.solarmaster.service.TuyaMonitor.configured) return actuator
+        return pk.nisar.solarmaster.core.TuyaActuator({ Store.b("breaker_switch_enabled", false) && pk.nisar.solarmaster.service.TuyaMonitor.configured }, {
+            try {
+                val sock = pk.nisar.solarmaster.core.TuyaSocket(Store.s("tuya_ip", ""))
+                pk.nisar.solarmaster.core.TuyaSession(sock, Store.tuyaId, Store.tuyaKey).also { it.connect() }
+            } catch (e: Exception) { null }
+        })
+    }
     /** Held while a command is dispatched, and briefly by anything that changes this phone's role, so the two can never interleave. */
     internal val dispatchLock = Any()
     fun runRequests() {
@@ -833,7 +843,7 @@ object DeviceLinkRepository {
         if (!mayRunAutonomous() || st.status==null) return
         val solar = pk.nisar.solarmaster.service.Engine.status.value?.pvWatt
         try {
-            RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
+            RequestExecutor(link(id), liveActuator(), { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
                 interlocks = { on, other -> pk.nisar.solarmaster.service.SimController.interlocksFor(on, other) },
                 onPage = { u -> state.value.status?.generation?.let { g -> gridUnresolved = Triple(u, monoClock(), g) } }).process()
         } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "command.process", e) }

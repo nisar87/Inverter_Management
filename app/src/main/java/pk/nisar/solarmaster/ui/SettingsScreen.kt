@@ -193,6 +193,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             Text("Reads the energy counter of the Tuya breaker over your home Wi-Fi. This build cannot switch it.", color = C.dim, fontSize = T.cap)
             SwitchItem("Read the breaker", "Once a minute while the app checks the inverter", Store.b("tuya_on", false)) { Store.set("tuya_on", it) }
             SwitchItem("Send the refresh signal", "About once a minute the app sends one harmless refresh signal (data point 106) so the breaker reports fresh numbers. If you turn it off, the app cannot tell that a reading is fresh, so the meter budget (protected-unit tracking) stops counting. Keep it on unless your electrician says otherwise.", Store.b("tuya_refresh", true)) { Store.set("tuya_refresh", it) }
+            SwitchItem("Let the app switch the breaker", "OFF by default. When ON, the app may open or close the grid breaker by itself, but only after every safety check passes (fresh data, battery reserve, meter allowance, one change at a time). You can turn this off at any time and nothing more is sent. Use it only after you have watched the app's decisions for a few days.", Store.b("breaker_switch_enabled", false)) { Store.set("breaker_switch_enabled", it) }
             RowItem("Device ID", if (Store.tuyaId.isEmpty()) "Not set" else "Saved", "Kept in encrypted storage") {
                 edit = Edit("Device ID", "", "Paste the device ID", KeyboardType.Text) { if (it.length > 8) Store.tuyaId = it }
             }

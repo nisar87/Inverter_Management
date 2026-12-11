@@ -106,3 +106,27 @@ class TuyaProtocolTest {
         assertTrue(TuyaProtocol.parseDps("{}").isEmpty())
     }
 }
+
+class TuyaSwitchTest {
+    private val key = "0123456789abcdef"
+    private fun dps() = mutableMapOf<String, Any?>("1" to 82957L, "16" to true)
+
+    @Test fun switchSendsOnlyDps16AndOnlyWithAValidFence() {
+        val sim = SimBreaker(key.toByteArray(), "dev1", dps())
+        val s = TuyaSession(sim, "dev1", key, clock = { 1_700_000_000_000L }); s.connect()
+        assertFalse(TuyaSwitch.send(s, false, DispatchFence { false }))
+        assertEquals(0, sim.writes.size)                                           // no valid grant: nothing leaves the phone
+        assertTrue(TuyaSwitch.send(s, false, DispatchFence { true }))
+        assertEquals(1, sim.writes.size)
+        assertEquals("{\"protocol\":5,\"t\":1700000000,\"data\":{\"dps\":{\"16\":false}}}", sim.writes[0])
+    }
+
+    @Test fun theActuatorDoesNothingUntilTheOwnerTurnsItOn() {
+        val sim = SimBreaker(key.toByteArray(), "dev1", dps())
+        var on = false
+        val a = TuyaActuator({ on }, { TuyaSession(sim, "dev1", key).also { it.connect() } })
+        assertFalse(a.switchTo(false, DispatchFence { true })); assertEquals(0, sim.writes.size); assertNull(a.readState())
+        on = true
+        assertTrue(a.switchTo(true, DispatchFence { true })); assertEquals(1, sim.writes.size)
+    }
+}
