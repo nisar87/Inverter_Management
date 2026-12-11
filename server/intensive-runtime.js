@@ -32,10 +32,9 @@ function qualifyObservation({ authority, shared, history, id, generation, now })
       typeof s.lastUpdate!=='string' || !s.lastUpdate.trim() ||
       !number(s.oPvW) || s.oPvW<0 || !number(s.oLoadW) || s.oLoadW<0 ||
       !number(s.oBattV) || s.oBattV<=0) return null;
-  // Scan the bounded recent tail only: no old backfill can create a fresh observation.
-  const lower=Math.max(0,history.rows.length-180);
-  for(let i=history.rows.length-1;i>=lower;i--){
-    const r=history.rows[i], v=r.sample, atMs=v.minute*60000;
+  // Look up the actual recent minutes, not the latest uploaded rows (which may be historical backfill).
+  for(const r of history.rowsInRange(Math.max(1,Math.ceil((now-FRESH)/60000)),Math.floor(now/60000)+1).reverse()){
+    const v=r.sample, atMs=v.minute*60000;
     if(r.by!==id || r.generation!==generation || !recent(r.receivedAt,now) || !recent(atMs,now) ||
        Math.abs(atMs-s.fetchedAt)>FRESH)continue;
     if(v.pvW===s.oPvW && v.loadW===s.oLoadW && v.battV===s.oBattV)return {atMs};
@@ -68,8 +67,9 @@ function observationSummary({history,shared,id,generation,now}) {
   const minute=Math.floor(now/60000);
   const from=Math.max(minute-29, Math.ceil(Math.max(0,...['inverter','array','breaker'].map(k=>shared.equipment.get(k)?.atMs??0))/60000));
   const values=[];
-  for(let i=history.rows.length-1;i>=Math.max(0,history.rows.length-240);i--){
-    const r=history.rows[i],s=r.sample;
+  if(from>minute)return null;
+  for(const r of history.rowsInRange(Math.max(1,from),minute+1)){
+    const s=r.sample;
     if(r.by!==id||r.generation!==generation||s.minute<from||s.minute>minute)continue;
     if(number(s.pvW)&&s.pvW>=0&&number(s.loadW)&&s.loadW>=0&&number(s.battV)&&s.battV>0)values.push(s);
   }

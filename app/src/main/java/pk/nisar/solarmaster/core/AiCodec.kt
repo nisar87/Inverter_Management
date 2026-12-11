@@ -18,7 +18,7 @@ object AiCodec {
     /** User-facing reason for a refusal; never shows provider errors verbatim. */
     fun reason(code: String?): String = when (code) {
         "disabled", "not_configured" -> "AI is not turned on for this installation."
-        "over_cap" -> "The current AI allowance cannot cover this request."
+        "over_cap" -> "The current AI budget cannot cover this request."
         "campaign_changed", "campaign-inactive", "campaign_stopped", "complete" -> "The intensive campaign is not accepting this request."
         "no_qualified_observation", "awaiting_observation", "stale_observation" -> "Waiting for current, qualified measurements."
         "routine_cooldown", "rate_limited", "in_flight", "already_attempted" -> "Another learning opportunity has already been recorded."

@@ -86,3 +86,21 @@ test('real HTTP route authenticates every read and accepts batches only from cur
   assert.equal((await call('/api/device/history?after=0&after=1',vb.token)).code,400);
   a.revoke(A);assert.equal((await call('/api/device/history',ma.token)).code,401);
 });
+
+
+test('chronological evidence lookup survives backfill, restart and sparse coverage without changing revision order',t=>{
+  const f=fixture(t);
+  assert.ok(f.write([sample(M-1),sample(M)]).ok);
+  for(let i=300;i>0;i-=60){
+    const oldest=M-i-2;
+    assert.ok(f.write(Array.from({length:60},(_,j)=>sample(oldest+j))).ok);
+  }
+  const want=[M-1,M];
+  const check=()=>{
+    assert.deepEqual(f.h.rowsInRange(M-1,M+1).map(r=>r.sample.minute),want);
+    assert.equal(f.h.rowsInRange(M-301,M+1).length,302);
+    assert.equal(f.h.rowsInRange(M-1441,M+1).length,0);
+    assert.deepEqual(f.h.read({limit:2}).rows.map(r=>r.sample.minute),want);
+  };
+  check();f.restart();check();
+});

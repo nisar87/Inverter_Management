@@ -31,7 +31,7 @@ function buildReview({campaign,history,shared,day,now}){
   const from=campaign.startedAt+(day-1)*DAY,to=from+DAY;
   if(!int(day,25)||day<1||!Number.isSafeInteger(from)||to>now||!history||history.reason())return null;
   const first=Math.ceil(from/60000),end=Math.floor(to/60000);
-  const samples=history.rows.filter(r=>r.receivedAt<=now&&r.sample.minute>=first&&r.sample.minute<end).map(r=>r.sample);
+  const samples=history.rowsInRange(first,end).filter(r=>r.receivedAt<=now).map(r=>r.sample);
   const usable=(k,lo,hi)=>samples.map(s=>s[k]).filter(v=>num(v,lo,hi));
   const load=usable('loadW',0,150000),pv=usable('pvW',0,150000),battery=usable('battV',0.000001,500);
   const charge=usable('chargeA',0,500),discharge=usable('dischargeA',0,500);
