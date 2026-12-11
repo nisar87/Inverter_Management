@@ -369,7 +369,7 @@ object RecoveryRepository {
         val where=if(afterKey==null) "$time >= ?" else "($time > ? OR ($time = ? AND ($key) COLLATE BINARY > ?))"
         val args=if(afterKey==null) arrayOf<Any>(since) else arrayOf<Any>(since,since,afterKey)
         val scopeClause=if(installation==null) "" else {require("installation" in cols);" AND installation = ?"}
-        val bindArgs=if(installation==null)args else args+arrayOf<Any>(installation)
+        val bindArgs: Array<Any> = if(installation==null)args else args.toList().plus(installation).toTypedArray()
         return sql.query("SELECT * FROM "+table+" WHERE ("+where+")"+scopeClause+" ORDER BY "+time+", ("+key+") COLLATE BINARY LIMIT "+limit,bindArgs).use { c ->
             buildList { while (c.moveToNext()) { val o = JSONObject(); cols.forEachIndexed { i, col -> if (col != "id") o.put(col, cell(c, i, table, col)) }
                 add(updated.split("|").first { !o.isNull(it) }.let { o.getLong(it) } to o) } }
