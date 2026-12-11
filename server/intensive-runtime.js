@@ -237,7 +237,7 @@ class IntensiveRuntime {
     if(!authTag || authority.authenticate(credential)!==id)return {status:'not_controller'};
     if(!epoch)return {status:'unknown_equipment'};
     const q=qualifyObservation({...context,now:this.now()});
-    if(!q)return {status:'no_qualified_observation'};
+    if(!q)return {status:'no_qualified_observation',retrySafe:true};
     this.observe(context);
     const finance=financeContext({...context,now:this.now()});
     const current=()=>this.configurationValid() && authority.authenticate(credential)===id &&
@@ -248,7 +248,7 @@ class IntensiveRuntime {
     const window={...context,now:this.now(),qualifiedAt:q.atMs,startedAt:this.campaign.startedAt,installation:this.campaign.installation};
     const measured=observationSummary(window);
     const wider=contextEvidence(window);
-    if(!measured||!wider)return {status:'no_qualified_observation'};
+    if(!measured||!wider)return {status:'no_qualified_observation',retrySafe:true};
     const observed={...measured,...wider,...finance};
     let reviewDay=null,event=null;
     let evidence={...phoneEvidence(body?.evidence),...observed};

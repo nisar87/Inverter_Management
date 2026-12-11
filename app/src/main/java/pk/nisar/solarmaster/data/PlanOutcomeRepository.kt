@@ -87,10 +87,11 @@ object PlanOutcomeRepository {
             fun still() = AsyncAuthority.still(token)
             if (!still()) return@run
             val changes = EquipmentProfiles.ensure(db, current.installation, now)
-            val evidenceFor = { ValidationEvidence(runCatching { PlanReplayRepository.days(now, 60) }.getOrNull(), SystemProfile.current().bankWh,
+            val validationEvidence by lazy { ValidationEvidence(runCatching { PlanReplayRepository.days(now, 60) }.getOrNull(), SystemProfile.current().bankWh,
                 Policy(reservePct = SystemProfile.current().reservePct), runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())) }
+            val evidenceFor = { validationEvidence }
             // Independently qualified server events are considered before routine or daily paid requests.
-            if(activeCampaign&&campaign!=null&&still())campaign.eventOpportunity?.takeIf{it.fresh(now)}?.let{event->
+            if(activeCampaign&&campaign!=null&&still())campaign.eventOpportunity?.takeIf{it.fresh(now)&&AiConsultant.eventOpportunity(campaign,current.installation,now)?.let{key->AiConsultant.nextIntensiveAttempt(db,key,now)!=null}==true}?.let{event->
                 runCatching{AiConsultant.consult(db,"CAMPAIGN_EVENT",JSONObject(),current.installation,now,evidenceFor(),::still,
                     expectedCampaign=campaign.campaignId,eventKey=event.key)}
             }
@@ -141,12 +142,16 @@ object PlanOutcomeRepository {
                         { runCatching { PlanReplayRepository.days(now, 60) }.getOrNull() }, profile.bankWh, Policy(reservePct = profile.reservePct), ::still)
                 }
             }
-            // Existing significant daytime opportunities get first consideration, then ordinary campaign discovery.
-            if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
-            if(activeCampaign && campaign!=null && (campaign.slot(now)?:0L)>=48L && still())runCatching {
+            // After independently qualified events, prioritize the completed-day review
+            // ahead of ordinary paid opportunities. A local preflight avoids expensive
+            // replay work after an attempt is terminal or still in its retry cooldown.
+            if(activeCampaign&&campaign!=null&&still()&&AiConsultant.reviewOpportunity(campaign,current.installation,now)
+                ?.let{AiConsultant.nextIntensiveAttempt(db,it,now)!=null}==true)runCatching{
                 AiConsultant.consult(db,"CAMPAIGN_DAILY_REVIEW",JSONObject(),current.installation,now,evidenceFor(),::still,
                     expectedCampaign=campaign.campaignId)
             }
+            // Existing local drift checks and ordinary daytime opportunities are preserved.
+            if (ctx != null && still()) runCatching { DaytimeIntelligence.run(db, ctx, current.installation, now, evidenceFor, ::still) }
             // Intensive discovery uses the same worker and validation pipeline, including before night forecasts exist.
             // The server owns actual cadence and measured observation qualification.
             if(activeCampaign && ctx!=null && plan!=null && still() && System.currentTimeMillis()-ctx.atMs in 0..120_000L) runCatching {

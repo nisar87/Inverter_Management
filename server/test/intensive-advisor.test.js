@@ -117,3 +117,26 @@ test('a different campaign phase receives a fresh phase-specific interpretation 
   assert.equal((await f.consult()).status,'ok');assert.equal(f.calls,2);
   f.advance(SLOT);f.observe();assert.equal((await f.consult()).status,'cached');assert.equal(f.calls,2);
 });
+
+
+test('only pre-reservation cooldowns are explicitly safe to retry',async t=>{
+  const f=fixture(t);f.observe();
+  assert.equal((await f.consult()).status,'ok');
+  const different={...request,evidence:{...request.evidence,nightHighKwh:4}};
+  const early=await f.consult(different);
+  assert.deepEqual(early,{status:'rate_limited',retrySafe:true});
+  assert.equal(f.campaign.entries.size,1);assert.equal(f.calls,1);
+  f.advance(90000);f.observe();
+  assert.deepEqual(await f.consult(different),{status:'routine_cooldown',retrySafe:true});
+  assert.equal(f.campaign.entries.size,1);assert.equal(f.calls,1);
+  f.advance(SLOT);f.observe();
+  assert.equal((await f.consult(different)).status,'ok');assert.equal(f.calls,2);
+});
+test('provider errors and unknown charged reservations cannot authorize retries',async t=>{
+  const f=fixture(t,async()=>{throw Error('unknown dispatch outcome')});f.observe();
+  const failure=await f.consult();
+  assert.equal(failure.status,'provider_error');assert.equal(failure.retrySafe,undefined);
+  const repeat=await f.consult();
+  assert.equal(repeat.retrySafe,undefined);assert.equal(f.calls,1);
+  assert.equal(f.campaign.status().uncertain,1);
+});

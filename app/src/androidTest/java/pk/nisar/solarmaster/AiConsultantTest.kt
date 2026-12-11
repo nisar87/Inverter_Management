@@ -211,4 +211,35 @@ class AiConsultantTest {
         assertEquals("REJECTED",db.experience().consultations(5).first().validation)
         assertEquals(2,db.experience().knowledgeHistory(PrincipleKind.NIGHT_DEMAND.key).size)
     }
+
+    @Test fun campaignCooldownRetryPreservesAttemptsAndNeverRepeatsUnknownDispatch(){
+        val start=System.currentTimeMillis()-86_400_000L-3_600_000L
+        val now=start+86_400_000L
+        val id="12345678-1234-1234-1234-123456789abc"
+        Store.set("server_url","https://solar.example.com");Store.set("device_token_origin","https://solar.example.com");Store.deviceToken="tok"
+        val inst=DeviceLinkRepository.installationScope()
+        val campaign=IntensiveStatus("active","anthropic",id,start,start+25*86_400_000L,start+25*86_400_000L,
+            2,"household_discovery",1,49,100_000_000,0,0,99_000_000,0,0,false,"claude-sonnet-5-5",null)
+        fun status(){DeviceLinkRepository.state.value=LinkState(ai=AiStatus(true,99_000_000,0,99_000_000,null,campaign),aiStatusAtMono=DeviceLinkRepository.monoClock())}
+        status()
+        val base=AiConsultant.reviewOpportunity(campaign,inst,now)!!
+        val ev=ValidationEvidence(days,9600.0,Policy())
+        fun run(at:Long):String{status();return AiConsultant.consult(db,"CAMPAIGN_DAILY_REVIEW",JSONObject(),inst,at,ev,expectedCampaign=id)}
+        AiConsultant.transport={body->
+            calls++;assertEquals(1,body.getInt("reviewDay"))
+            "rate_limited" to JSONObject().put("status","rate_limited").put("retrySafe",true)
+        }
+        assertEquals("rate_limited",run(now))
+        val first=db.experience().consultation(base)!!
+        assertEquals("DEFERRED",first.validation);assertNull(first.costMicroUsd)
+        val retryAt=first.answeredAt!!+IntensiveRetry.DELAY_MS
+        assertEquals("already-slot",run(retryAt-1));assertEquals(1,calls)
+        AiConsultant.transport={calls++;null}
+        assertEquals("unreachable",run(retryAt));assertEquals(2,calls)
+        val second=db.experience().consultation(base+"|retry|1")!!
+        assertEquals("UNAVAILABLE",second.validation)
+        assertEquals(first,db.experience().consultation(base))
+        assertEquals("already-slot",run(second.answeredAt!!+IntensiveRetry.DELAY_MS))
+        assertEquals(2,calls)
+    }
 }

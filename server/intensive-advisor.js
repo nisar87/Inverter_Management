@@ -80,6 +80,11 @@ class IntensiveAdvisor {
     if (!r.ok) {
       if (r.reason === 'cached' && r.report && !r.report.validationHold && isCurrent(current) && !signal?.aborted)
         return { status:'cached', consultation:r.report, key };
+      // Only the admission path can assert that this invocation never reserved
+      // or dispatched a provider call. Never mark unknown outcomes, existing
+      // in-flight keys, provider errors or ledger failures as retryable.
+      if(['rate_limited','routine_cooldown','event_cooldown','stale_observation'].includes(r.reason))
+        return {status:r.reason,retrySafe:true};
       return deny(r.reason === 'cached' ? 'authority_changed' : r.reason);
     }
     if (!isCurrent(current) || signal?.aborted) {

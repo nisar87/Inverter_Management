@@ -71,6 +71,17 @@ object AiConsultant {
         return out
     }
 
+    internal fun nextIntensiveAttempt(db:HistoryDatabase,base:String,now:Long):String? =
+        IntensiveRetry.nextKey(base,now){key->db.experience().consultation(key)?.let{IntensiveRetry.Attempt(it.validation,it.answeredAt)}}
+
+    internal fun reviewOpportunity(campaign:IntensiveStatus,installation:String,now:Long):String? =
+        campaign.slot(now)?.let{it/48}?.takeIf{it>=1}?.let{installation+"|il-daily|"+campaign.campaignId+"|"+it}
+
+    internal fun eventOpportunity(campaign:IntensiveStatus,installation:String,now:Long):String? =
+        campaign.eventOpportunity?.takeIf{campaign.slot(now)!=null&&it.fresh(now)}?.let{
+            installation+"|il-event|"+campaign.campaignId+"|"+it.key
+        }
+
     /** Runs synchronously on the experience worker. Returns what happened, for logs and tests. */
     fun consider(db: HistoryDatabase, ctx: PlanningContext, plan: IntelligencePlan, installation: String, batteryEpoch: String?, now: Long,
                  days: () -> List<ReplayDay>?, bankWh: Double, policy: Policy, valid: () -> Boolean = { true }, expectedCampaign: String? = null): String {
@@ -83,7 +94,7 @@ object AiConsultant {
         val campaign=DeviceLinkRepository.currentAiStatus()?.intensive
         val active=campaign?.slot(now)!=null
         if(expectedCampaign!=null && (!active || campaign?.campaignId!=expectedCampaign))return "campaign_changed"
-        if(active && campaign?.attemptKey(installation,now)?.let { db.experience().consultation(it)!=null }==true)return "already-slot"
+        if(active && campaign?.attemptKey(installation,now)?.let { nextIntensiveAttempt(db,it,now)==null }==true)return "already-slot"
         val t = trigger(a, recent.firstOrNull()?.reserveConservative == false, newBattery, ExperienceModel.confidence(plan), sig)
             ?: if(active) "CAMPAIGN_DISCOVERY" else return "no-trigger"
         val month = java.time.Instant.ofEpochMilli(now).atZone(MeterAccounting.zone).monthValue
@@ -127,9 +138,10 @@ object AiConsultant {
         if(t=="CAMPAIGN_DAILY_REVIEW" && (reviewDay==null||reviewDay<1))return "invalid_review_day"
         val event=if(t=="CAMPAIGN_EVENT")campaign?.eventOpportunity?.takeIf{slot!=null&&it.key==eventKey&&it.fresh(now)} else null
         if(t=="CAMPAIGN_EVENT"&&event==null)return "event_not_qualified"
-        val requestKey=if(event!=null) installation+"|il-event|"+campaign!!.campaignId+"|"+event.key
+        val baseKey=if(event!=null) installation+"|il-event|"+campaign!!.campaignId+"|"+event.key
             else if(reviewDay!=null) installation+"|il-daily|"+campaign!!.campaignId+"|"+reviewDay
             else if(slot!=null) campaign!!.attemptKey(installation,now)!! else "$installation|$t|$day"
+        val requestKey=if(slot!=null)nextIntensiveAttempt(db,baseKey,now) ?:return "already-slot" else baseKey
         if(db.experience().consultation(requestKey)!=null)return if(slot!=null) "already-slot" else "already-today"
         val body=JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger",t).put("evidence",evidence.put("currentPrinciples",currentPrinciples(db,installation,epochs)))
         if(linked)body.put("providerMode",if(slot!=null) "intensive" else "normal")
@@ -155,6 +167,11 @@ object AiConsultant {
             (event==null||(receipt==event.key&&c.optString("eventType")==event.type&&c.optLong("eventAt")==event.atMs))))
         val reply=if(status in setOf("ok","cached") && matchingCampaign) c?.optJSONObject("response")?.let { ConsultCodec.parse(it, ConsultCodec.SCHEMA2) } else null
         if (reply == null) {
+            val deferred=slot!=null&&IntensiveRetry.safe(status,payload)
+            if(deferred){
+                db.experience().updateConsultation(row.copy(validation="DEFERRED",validationReason="Server refused before reservation or dispatch: "+status,answeredAt=answeredAt))
+                return status
+            }
             Diag.warn(DiagCat.AI, "consult.unanswered", ctx = mapOf("status" to status, "validated" to false))
             db.experience().updateConsultation(row.copy(validation = if (status == "ok" || status == "cached") "REJECTED" else "UNAVAILABLE",
                 validationReason = if (status == "ok" || status == "cached") "Reply did not pass validation on the phone." else AiCodec.reason(status), answeredAt=answeredAt))

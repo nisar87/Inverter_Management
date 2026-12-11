@@ -420,7 +420,7 @@ class SharedLog {
       if(prior.updatedAt>payload.updatedAt)return {ok:false,reason:'stale_revision'};
       if(prior.updatedAt===payload.updatedAt)return {ok:false,reason:'knowledge_revision_conflict'};
       const terminals={
-        ai_consultation:['ACCEPTED_AS_HYPOTHESIS','REJECTED','UNAVAILABLE','RECOVERED_REVIEW','RECEIPT_RECORDED','DUPLICATE_RECEIPT'],
+        ai_consultation:['ACCEPTED_AS_HYPOTHESIS','REJECTED','UNAVAILABLE','RECOVERED_REVIEW','RECEIPT_RECORDED','DUPLICATE_RECEIPT','DEFERRED'],
         experience_episode:['OBSERVED','VERIFIED','NOT_COMPARABLE','EXPIRED'],
         knowledge_item:['CONTRADICTED','REJECTED','RETIRED']};
       const field={ai_consultation:'validation',experience_episode:'outcomeStatus',knowledge_item:'status'}[payload.table];
