@@ -126,3 +126,11 @@ Status of everything below: requirement recorded in the master specification onl
 - From the VM, IPv4 reaches GitHub, Smart Solar, the Tuya EU API gateways and the AI provider. IPv6 fails to all of them because the VM has no global IPv6 address; GitHub itself has no IPv6.
 - The VM carries an ephemeral external IPv4 address. Google lists in-use external IPv4 on a standard VM at 0.005 USD per hour (about 3.65 USD per month); the free tier does not cover it. A zero-cost continuous server is therefore NOT established. Owner approval is required for this charge or for any alternative; no paid resource was allocated by this work.
 - Open: Tuya QR/Device Sharing proof (needs the owner's Smart Life authorization), data points of the real breaker, LAN comparison, phone-to-server tests on Wi-Fi and mobile data, billing alert configuration.
+
+### Same-phone re-authorization (G08, owner request 12 December 2026; NOT implemented, feasibility unverified)
+
+- Automatic token renewal stays the primary mechanism. Manual authorization is needed only when automatic recovery fails.
+- Goal: the whole re-authorization works on the one phone with no second screen or computer: a fresh login code is generated automatically, a prominent Copy Code button, an Open Tuya Smart button, paste into the Tuya app, automatic detection of success and automatic resume of monitoring, automatic regeneration of expired codes (the code lives about 180 s), and QR scanning kept as an alternative.
+- Facts so far: the SDK returns one login token; the QR content is the text `tuyaSmart--qrLogin?token=<token>`. No documented manual-code entry exists in the SDK or the Tuya app's login flow. Whether the owner's Tuya Smart app accepts the token or the full text by paste, or opens it from a link, is UNVERIFIED and needs a test on the owner's phone.
+- Re-authorization must keep all settings, history and learned intelligence (the login is only a credential on the server; nothing else depends on it).
+- Implementation waits for the feasibility result and the server architecture (the server runs the SDK and holds the encrypted token; the phone only shows the code and status).
