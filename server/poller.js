@@ -5,9 +5,9 @@
 const BASE = 'https://smartsolar.net.pk/api/inverter/';
 
 class Poller {
-  constructor({ apiKey, fetchImpl = fetch, now = () => Date.now(), mono = null, intervalMs = 60_000, cooldownMs = () => 0, onCooldown = () => {} }) {
-    this.apiKey = apiKey; this.fetch = fetchImpl; this.now = now; this.intervalMs = intervalMs;
-    this.mono = mono || (now === Date.now || !now ? () => Number(process.hrtime.bigint() / 1_000_000n) : now);
+  constructor({ apiKey, fetchImpl = fetch, now = null, mono = null, intervalMs = 60_000, cooldownMs = () => 0, onCooldown = () => {} }) {
+    this.apiKey = apiKey; this.fetch = fetchImpl; this.now = now || (() => Date.now()); this.intervalMs = intervalMs;
+    this.mono = mono || (!now ? () => Number(process.hrtime.bigint() / 1_000_000n) : this.now);   // real runs use the monotonic clock (audit NEW-05)
     this.cooldownMs = cooldownMs; this.onCooldown = onCooldown;
     this.latest = null; this.error = null; this.pausedUntil = 0; this.pausedMono = 0; this.lastRun = null;
     this.history = []; // {t, pv, load, batt}, one per poll, last 24 h

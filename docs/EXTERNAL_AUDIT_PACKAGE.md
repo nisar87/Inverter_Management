@@ -63,3 +63,10 @@ A written report with findings ranked by severity, the evidence for each, and a 
 - S-3: when the estimated next reading date passes, the days around it count as uncertain (reserved), not zero.
 - S-4: one overall login limit (30 wrong tries an hour for all outside addresses); the home network can still sign in. Proxy mode still shares one address counter.
 - pvMinV now reaches the main plan, the interlock, the plan replays and the outcome checks.
+
+## Candidate 6 notes (second re-audit of 6b25c8f)
+- NEW-02: OkHttp no longer retries a connection failure on its own, so one counted call is one HTTP attempt.
+- NEW-01 (partly): request stamps and the progress mark are saved in one synchronous write before each call. Not done: a boot identity; after a reboot the old mark stays conservative.
+- NEW-05: the server poller uses the monotonic clock by default.
+- NEW-07: the billing cycle can move forward for up to 100 years of months. A13: the unknown-bank return can no longer be below the owner's reserve. A32: archive restore stops if the key cannot be saved.
+- Open and not changed: NEW-03 (reserve budget for a whole manual command), NEW-04 (split display fetch from other work), NEW-06, A35 (max_charging_current ceiling, no manufacturer limit guessed), A36, A06 widget, A05/A12 residuals. These are for the owner's decision.

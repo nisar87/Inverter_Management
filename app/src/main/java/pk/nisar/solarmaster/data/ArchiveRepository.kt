@@ -360,7 +360,7 @@ object ArchiveRepository {
                 return "Recovered ${plan.size} archive parts ($added rows). This backup belongs to another installation, so it is not continued here; " +
                     "set up backups for this installation. Pair this phone again to get authority; keys are not part of a backup."
             }
-            Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))
+            check(Store.secureSet(k("key"), java.util.Base64.getEncoder().encodeToString(key))) { "secure storage is not available" }   // audit A32
             STRINGS.forEach { Store.quiet(k(it), "") }; LONGS.forEach { Store.quiet(k(it), 0L) }
             Store.quiet(k("id"), archiveId); Store.quiet(k("keyring"), ring.json().toString()); Store.quiet("archive_owner_scope", here)
             Store.quiet(k("installation"), archiveInstallation ?: ""); Store.quiet(ADOPT_REFUSED, "")

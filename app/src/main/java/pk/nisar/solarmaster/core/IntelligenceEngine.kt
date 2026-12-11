@@ -89,7 +89,7 @@ object IntelligenceEngine {
         val p = c.policy; val reasons = mutableListOf("BASE")
         var pct = p.reservePct
         val bank = c.effectiveBankWh?.takeIf { it > 0 && it.isFinite() }
-        if (bank == null) { reasons += "BANK_UNKNOWN"; return (pct + UNKNOWN_DEMAND_MARGIN_PCT).coerceAtMost(MAX_RESERVE_PCT) to reasons }
+        if (bank == null) { reasons += "BANK_UNKNOWN"; return maxOf(pct, (pct + UNKNOWN_DEMAND_MARGIN_PCT).coerceAtMost(MAX_RESERVE_PCT)) to reasons }
         val night = c.plannedNightHighKwh?.takeIf { it.isFinite() && it >= 0 }
         if (night == null) { pct += UNKNOWN_DEMAND_MARGIN_PCT; reasons += "NIGHT_DEMAND_UNQUALIFIED" }
         else {

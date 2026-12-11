@@ -31,7 +31,7 @@ object SolarApi {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+        .callTimeout(30, TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     private val writeClient = client.newBuilder().retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build()
     private val stamps = ArrayDeque<Long>()
@@ -100,7 +100,7 @@ object SolarApi {
         if (stamps.size >= MAX_PER_MIN) throw ApiException(-1, "Safety limit: too many requests, wait a minute")
         stamps.addLast(m)
         // Persisted as monotonic stamps with a progress mark: neither a restart, a reboot nor a wall-clock change can reset the window.
-        if (Store.ready) { Store.quiet("api_stamps_mono", RateWindow.encode(stamps.toList())); advanceMark(m) }
+        if (Store.ready) Store.commitBudget("api_stamps_mono", RateWindow.encode(stamps.toList()), "budget_mono_mark", maxOf(m, mark()))   // one durable write before the call (audit NEW-01)
     }
 
     private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {

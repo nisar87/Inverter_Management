@@ -75,7 +75,7 @@ object MeterAccounting {
         // reading date has passed the old bill no longer counts: the new cycle starts there with nothing used, like the calendar month.
         val live = bill?.takeIf { it.atMs <= now && !it.periodStart.isAfter(today) }
         var cycle = live?.periodStart
-        if (live != null) { var k = 1L; while (!live.periodStart.plusMonths(k).isAfter(today) && k < 24) { cycle = live.periodStart.plusMonths(k); k++ } }
+        if (live != null) { var k = 1L; while (!live.periodStart.plusMonths(k).isAfter(today) && k < 1200) { cycle = live.periodStart.plusMonths(k); k++ } }
         val billed = live?.let {
             if (cycle == it.periodStart) window(meter, readings, it.atMs, it.used, it.uncertain)
             else {
