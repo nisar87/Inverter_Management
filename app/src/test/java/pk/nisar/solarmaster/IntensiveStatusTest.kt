@@ -47,4 +47,17 @@ class IntensiveStatusTest {
         assertTrue(runCatching{IntensiveStatus.parse(JSONObject(j.toString()).put("provider","openai").put("normalAllowed",true))}.isFailure)
         assertTrue(runCatching{IntensiveStatus.parse(JSONObject(j.toString()).put("transitionBlockReason","unknown"))}.isFailure)
     }
+
+    @Test fun qualifiedDailyReviewDayIsServerOwnedAndBoundToCurrentCampaignDay(){
+        val day2=active().put("day",2).put("observedSlots",1).put("possibleSlots",49)
+        val now=start+86_400_000L
+        val withheld=IntensiveStatus.parse(JSONObject(day2.toString()).put("reviewOpportunityDay",0))
+        assertNull(withheld.reviewDay(now))
+        val ready=IntensiveStatus.parse(JSONObject(day2.toString()).put("reviewOpportunityDay",1))
+        assertEquals(1,ready.reviewDay(now))
+        assertNull(ready.reviewDay(start));assertNull(ready.reviewDay(now+86_400_000L))
+        assertEquals(1,IntensiveStatus.parse(day2).reviewDay(now))
+        assertTrue(runCatching{IntensiveStatus.parse(JSONObject(day2.toString()).put("reviewOpportunityDay",2))}.isFailure)
+        assertTrue(runCatching{IntensiveStatus.parse(JSONObject(day2.toString()).put("reviewOpportunityDay","1"))}.isFailure)
+    }
 }

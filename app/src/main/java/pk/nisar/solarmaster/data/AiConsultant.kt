@@ -75,7 +75,7 @@ object AiConsultant {
         IntensiveRetry.nextKey(base,now){key->db.experience().consultation(key)?.let{IntensiveRetry.Attempt(it.validation,it.answeredAt)}}
 
     internal fun reviewOpportunity(campaign:IntensiveStatus,installation:String,now:Long):String? =
-        campaign.slot(now)?.let{it/48}?.takeIf{it>=1}?.let{installation+"|il-daily|"+campaign.campaignId+"|"+it}
+        campaign.reviewDay(now)?.let{installation+"|il-daily|"+campaign.campaignId+"|"+it}
 
     internal fun eventOpportunity(campaign:IntensiveStatus,installation:String,now:Long):String? =
         campaign.eventOpportunity?.takeIf{campaign.slot(now)!=null&&it.fresh(now)}?.let{
@@ -134,7 +134,7 @@ object AiConsultant {
         if(expectedCampaign!=null && (slot==null || campaign?.campaignId!=expectedCampaign))return "campaign_changed"
         if(linked && slot==null && (statusAtStart?.enabled!=true || campaign?.normalAllowed==false)) return "campaign-inactive"
         val day=MeterAccounting.date(now).toString()
-        val reviewDay=if(t=="CAMPAIGN_DAILY_REVIEW") slot?.let{(it/48).toInt()} else null
+        val reviewDay=if(t=="CAMPAIGN_DAILY_REVIEW") campaign?.reviewDay(now) else null
         if(t=="CAMPAIGN_DAILY_REVIEW" && (reviewDay==null||reviewDay<1))return "invalid_review_day"
         val event=if(t=="CAMPAIGN_EVENT")campaign?.eventOpportunity?.takeIf{slot!=null&&it.key==eventKey&&it.fresh(now)} else null
         if(t=="CAMPAIGN_EVENT"&&event==null)return "event_not_qualified"

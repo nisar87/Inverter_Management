@@ -523,3 +523,55 @@ test('terminal campaign with an interrupted unknown charge never starts the norm
   assert.equal(response.status,409);
   assert.deepEqual(f.calls,[0,0]);
 });
+
+
+test('late arriving qualified day refreshes insufficient review once before paid dispatch, including after restart',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  f.advance(DAY);f.record();f.rt.observe(f.context);
+  const initial=f.rt.reviews().reviews[0].review;
+  assert.equal(initial.pairedMinutes,1);assert.equal(f.rt.status().reviewOpportunityDay,0);
+  const body={schema:'consult-2',trigger:'CAMPAIGN_DAILY_REVIEW',providerMode:'intensive',
+    campaignId:f.rt.status().campaignId,reviewDay:1,evidence:{}};
+  assert.equal((await f.rt.consult(body,f.context)).status,'insufficient_coverage');
+  assert.deepEqual(f.calls,[0,0]);
+  f.advance(60000);f.restart();f.record();
+  const template=f.history.rows[0].sample;
+  for(let i=1;i<=720;i+=60){
+    const samples=Array.from({length:60},(_,j)=>({...template,minute:T/60000+i+j}));
+    assert.ok(f.history.append(A,{streamId:f.history.streamId,generation:f.context.generation,samples}).ok);
+  }
+  f.rt.observe(f.context);
+  assert.equal(f.rt.status().reviewOpportunityDay,1);
+  const updated=f.rt.reviews().reviews[0].review;
+  assert.equal(updated.pairedMinutes,721);assert.ok(updated.asOf>initial.asOf);
+  const events=fs.readFileSync(f.file,'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(events.filter(e=>e.t==='review').length,1);
+  assert.equal(events.filter(e=>e.t==='review_refresh').length,1);
+  f.restart();f.rt.observe(f.context);
+  assert.deepEqual(f.rt.reviews().reviews[0].review,updated);
+  const answer=await f.rt.consult(body,f.context);
+  assert.equal(answer.status,'ok');assert.equal(answer.consultation.evidence.reviewPairedMinutes,721);
+  assert.equal(f.rt.status().reviewOpportunityDay,0);
+  f.advance(60000);f.record();
+  assert.ok(f.history.append(A,{streamId:f.history.streamId,generation:f.context.generation,samples:[{...template,minute:T/60000+721}]}).ok);
+  f.rt.observe(f.context);
+  assert.deepEqual(f.rt.reviews().reviews[0].review,updated);
+  assert.equal((await f.rt.consult(body,f.context)).status,'cached');assert.deepEqual(f.calls,[1,0]);
+});
+test('unqualified day is not retroactively promoted after the two-hour grace period',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);f.record();f.rt.observe(f.context);
+  f.advance(DAY);f.record();f.rt.observe(f.context);
+  const original=f.rt.reviews().reviews[0].review;
+  f.advance(2*3600000+60000);f.record();f.rt.observe(f.context);
+  const template=f.history.rows[0].sample;
+  for(let i=1;i<=720;i+=60){
+    const samples=Array.from({length:60},(_,j)=>({...template,minute:T/60000+i+j}));
+    assert.ok(f.history.append(A,{streamId:f.history.streamId,generation:f.context.generation,samples}).ok);
+  }
+  assert.equal(f.rt.status().reviewOpportunityDay,0);
+  assert.deepEqual(f.rt.reviews().reviews[0].review,original);
+  f.rt.stop();
+  const final=f.rt.summary();assert.equal(final.status,'ok');assert.equal(final.report.dailyReviews,1);
+  f.restart();assert.deepEqual(f.rt.summary(),final);
+  assert.deepEqual(f.calls,[0,0]);
+});

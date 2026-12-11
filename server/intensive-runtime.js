@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
-const { buildReview,reviewEvidence } = require('./intensive-review');
+const { buildReview,reviewEvidence,qualifiedReview } = require('./intensive-review');
 const { detectEvents }=require('./intensive-events');
 const { detectOutcomes,OUTCOME_TYPES }=require('./intensive-outcomes');
 const { detectRecovery,TYPE:RECOVERY_TYPE }=require('./intensive-recovery');
@@ -102,7 +102,7 @@ class IntensiveRuntime {
     if(configured){
       try{
         this.captureReviews(s);
-        if(s.state==='complete'&&!this.campaign.finalSummary){
+        if(s.state==='complete'&&!this.campaign.finalSummary&&(this.campaign.dailyReviews?.size??0)===s.daysCompleted){
           const summary=buildCompletion({campaign:this.campaign,history:this.history,shared:this.shared,now:this.now()});
           if(summary)this.campaign.recordFinalSummary(summary);
         }
@@ -118,14 +118,19 @@ class IntensiveRuntime {
       !this.openAiConfigured?'normal_provider_unavailable':null;
     const normalAllowed=wantsReturn&&transitionBlockReason===null;
     const state=!configured ? 'reconciliation_required' : s.state;
-    return {...s,state,configured,normalAllowed,transitionBlockReason,
+    const reviewOpportunityDay=healthy&&s.state==='active'&&s.daysCompleted>=1&&
+      !this.campaign.dailyAttempts.has(s.daysCompleted)&&
+      qualifiedReview(this.campaign.dailyReviews.get(s.daysCompleted))?s.daysCompleted:0;
+    return {...s,state,configured,normalAllowed,transitionBlockReason,reviewOpportunityDay,
       provider:healthy && s.state==='active'?'anthropic':normalAllowed?'openai':'local',
       model:healthy && s.state==='active'?this.pricing.model:null,configuredClaudeModel:this.pricing.model};
   }
   captureReviews(s){
+    if(this.campaign.finalSummary||this.campaign.archivalOnly)return;
     for(let day=1;day<=s.daysCompleted;day++){
-      if(this.campaign.dailyReviews?.has(day))continue;
-      const review=buildReview({campaign:this.campaign,history:this.history,shared:this.shared,day,now:this.now()});
+      const prior=this.campaign.dailyReviews?.get(day),now=this.now();
+      if(prior&&!this.campaign.canRefreshReview(prior,now))continue;
+      const review=buildReview({campaign:this.campaign,history:this.history,shared:this.shared,day,now});
       if(review)this.campaign.recordReview(review);
     }
   }
@@ -256,7 +261,7 @@ class IntensiveRuntime {
       reviewDay=s.daysCompleted;
       if(s.state!=='active'||reviewDay<1||body.reviewDay!==reviewDay)return {status:'invalid_review_day'};
       const review=this.campaign.dailyReviews?.get(reviewDay);
-      if(!review||review.pairedMinutes*2<review.expectedMinutes)return {status:'insufficient_coverage'};
+      if(!qualifiedReview(review))return {status:'insufficient_coverage'};
       // The day, all measured aggregates and comparison counts are derived here. No phone can fabricate them.
       evidence={currentPrinciples:body?.evidence?.currentPrinciples,...observed,...reviewEvidence(review)};
     }

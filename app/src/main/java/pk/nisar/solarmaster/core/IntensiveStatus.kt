@@ -11,7 +11,8 @@ data class IntensiveStatus(
     val consumedMicroUsd:Long, val reservedMicroUsd:Long, val remainingMicroUsd:Long,
     val usableResponses:Int, val heldResponses:Int, val normalAllowed:Boolean, val model:String?,
     val completionReason:String?, val eventOpportunity: IntensiveEvent? = null,
-    val transitionBlockReason:String?=null
+    val transitionBlockReason:String?=null,
+    val reviewOpportunityDay:Int?=null
 ) {
     fun slot(now:Long):Long? {
         if(state!="active" || provider!="anthropic" || campaignId==null || startedAt==null || plannedEndAt==null || creditExpiresAt==null)return null
@@ -19,6 +20,11 @@ data class IntensiveStatus(
         return ((now-startedAt)/1_800_000L).takeIf { it in 0L..1199L }
     }
     fun attemptKey(installation:String, now:Long):String? = slot(now)?.let { installation+"|il|"+campaignId+"|"+it }
+    /** Absent on older servers; zero explicitly means no qualified review. */
+    fun reviewDay(now:Long):Int?{
+        val elapsedDay=slot(now)?.let{(it/48).toInt()}?.takeIf{it>=1}?:return null
+        return elapsedDay.takeIf{reviewOpportunityDay==null||reviewOpportunityDay==it}
+    }
     companion object {
         private val id=Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val states=setOf("not_authorized","awaiting_observation","active","finishing","complete","suspended","reconciliation_required")
@@ -50,12 +56,14 @@ data class IntensiveStatus(
             require(observed<=possible)
             val transition=text("transitionBlockReason")?.also{require(it in setOf("unreconciled_spending","completion_report_pending","normal_provider_unavailable"))}
             if(transition!=null)require(state=="complete"&&!normal&&provider=="local")
+            val reviewDay=num("reviewOpportunityDay",24)?.toInt()
+            if(reviewDay!=null&&reviewDay>0)require(active&&reviewDay==day-1)
             return IntensiveStatus(state,provider,campaign,start,end,credit,day,phase,observed,possible,
                 num("allowanceMicroUsd",100_000_000,active)?:0,num("consumedMicroUsd",Long.MAX_VALUE,active)?:0,
                 num("reservedMicroUsd",Long.MAX_VALUE,active)?:0,num("remainingMicroUsd",100_000_000,active)?:0,
                 num("usableResponses",1_000_000)?.toInt()?:0,num("heldResponses",1_000_000)?.toInt()?:0,
                 normal,model,text("completionReason")?.take(80),
-                if(active && !j.isNull("eventOpportunity"))IntensiveEvent.parse(j.getJSONObject("eventOpportunity")) else null,transition)
+                if(active && !j.isNull("eventOpportunity"))IntensiveEvent.parse(j.getJSONObject("eventOpportunity")) else null,transition,reviewDay)
         }
     }
 }

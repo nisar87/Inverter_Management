@@ -3,6 +3,7 @@
 // Snapshot only accepted minute data and already-synchronized outcome/knowledge records.
 // Sample-derived energy is NOT a whole-house or billing total and is never extrapolated.
 const DAY=86400000;
+const REVIEW_GRACE_MS=2*3600000;
 const int=(v,hi)=>Number.isSafeInteger(v)&&v>=0&&v<=hi;
 const num=(v,lo,hi)=>typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi;
 const round=v=>Math.round(v*1000)/1000;
@@ -27,6 +28,7 @@ function validReview(r){
   return r.demandAboveBand<=r.demandCompared&&r.demandCompared<=r.plansJudged&&r.reserveCompared<=r.plansJudged&&
     r.knowledgeContradicted<=r.knowledgeReviewed&&r.heldResponses<=r.consultations;
 }
+function qualifiedReview(r){return !!r&&r.expectedMinutes>0&&r.pairedMinutes*2>=r.expectedMinutes;}
 function buildReview({campaign,history,shared,day,now}){
   const from=campaign.startedAt+(day-1)*DAY,to=from+DAY;
   if(!int(day,25)||day<1||!Number.isSafeInteger(from)||to>now||!history||history.reason())return null;
@@ -81,4 +83,4 @@ function reviewEvidence(r){
     consultations:'reviewConsultations',heldResponses:'reviewHeldResponses'};
   return Object.fromEntries(Object.entries(names).filter(([k])=>r[k]!==null).map(([k,v])=>[v,r[k]]));
 }
-module.exports={buildReview,validReview,reviewEvidence};
+module.exports={buildReview,validReview,reviewEvidence,qualifiedReview,REVIEW_GRACE_MS};
