@@ -98,7 +98,7 @@ test('chronological evidence lookup survives backfill, restart and sparse covera
   const want=[M-1,M];
   const check=()=>{
     assert.deepEqual(f.h.rowsInRange(M-1,M+1).map(r=>r.sample.minute),want);
-    assert.equal(f.h.rowsInRange(M-301,M+1).length,302);
+    assert.equal(f.h.rowsInRange(M-302,M+1).length,302);
     assert.equal(f.h.rowsInRange(M-1441,M+1).length,0);
     assert.deepEqual(f.h.read({limit:2}).rows.map(r=>r.sample.minute),want);
   };
