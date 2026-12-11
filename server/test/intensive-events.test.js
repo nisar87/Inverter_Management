@@ -24,3 +24,20 @@ test('material load, PV and discharge-voltage changes remain descriptive; event 
   assert.equal(detect(rows,{fromMs:T+60000}).length,0);
   assert.ok(!detect([before,before,{...after,dischargeA:null},{...after,dischargeA:null}]).some(e=>e.type==='BATTERY_VOLTAGE_DECLINE'));
 });
+test('missing, late, foreign or unreliable telemetry never creates an event',()=>{
+  const lost=[{acV:230},{acV:230},{acV:0},{acV:0}];
+  assert.equal(detect(lost).length,1);
+  // A minute with no measurement inside the window.
+  const rows=lost.map((s,i)=>({by:A,generation:1,receivedAt:T+i*60000,sample:{minute:M+i,acV:null,loadW:null,pvW:null,battV:null,dischargeA:null,...s}}));
+  const run=(r,patch={})=>detectEvents({history:{reason:()=>null,rowsInRange:(lo,hi)=>r.filter(x=>x.sample.minute>=lo&&x.sample.minute<hi)},
+    id:A,generation:1,now:T+3*60000,qualifiedAt:T+3*60000,fromMs:T,campaignId:'campaign',equipmentEpoch:'epoch',...patch});
+  assert.equal(run(rows.filter((_,i)=>i!==2)).length,0);
+  // Samples received long after the minute they describe are not trusted.
+  assert.equal(run(rows.map(r=>({...r,receivedAt:r.receivedAt+300000})),{now:T+10*60000,qualifiedAt:T+3*60000}).length,0);
+  // Another phone's samples do not count for this device.
+  assert.equal(run(rows.map(r=>({...r,by:'phone-b'}))).length,0);
+  // A history that reports a problem, or no campaign / equipment epoch, yields nothing.
+  assert.equal(detectEvents({history:{reason:()=>'gap',rowsInRange:()=>rows},id:A,generation:1,now:T+3*60000,qualifiedAt:T+3*60000,fromMs:T,campaignId:'campaign',equipmentEpoch:'epoch'}).length,0);
+  assert.equal(run(rows,{campaignId:null}).length,0);
+  assert.equal(run(rows,{equipmentEpoch:null}).length,0);
+});

@@ -1,7 +1,7 @@
 'use strict';
 // IL-02/03/04/08 foundation: a single installation-scoped, non-renewing campaign ledger.
 // Reuses the existing fsynced AiBudget journal, lock, entry accounting and cache.
-// Not connected to production yet. Only trusted server code may authorize, qualify observations or reserve.
+// Wired into the server through intensive-runtime.js. Only trusted server code may authorize, qualify observations or reserve.
 const { AiBudget, validCap, monthOf } = require('./ai-budget');
 const { randomUUID, createHash } = require('crypto');
 const fs = require('fs');

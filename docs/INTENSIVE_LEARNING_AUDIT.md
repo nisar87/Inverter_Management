@@ -83,3 +83,31 @@ The new scoped profile code intentionally retains the existing global epoch and 
 ## Handover checkpoint
 
 The [integration handover report](INTENSIVE_LEARNING_REPORT.md) supersedes the older progress matrix where it describes later delivered features and explicitly lists remaining acceptance conditions. Read-only comparison at a80314d versus a6e8453 found two shared modified files (workflow and existing fixture allowlist). Full Android execution and actual Drive restoration remain unverified. No merge, release, deployment or paid dispatch authorized.
+
+## Final verification before merge (2026-12-11, integration review)
+
+Scope: the learning branch merged with the v2 integration branch. This section supersedes the older statements above.
+No live paid request, deployment of a server, or physical command was made.
+
+Verified by reading the production call paths and running the suites:
+
+- Server suite: 296 tests, all passing locally (node --test test/*.test.js), including the campaign, advisor, runtime, outcomes, backup and recovery suites.
+- Claude prices and model names in `server/ai-claude-pricing.js` match Anthropic's published pricing on 2026-12-11:
+  claude-sonnet-5-5 at 2 / 10 USD per million input / output tokens and claude-opus-5-5 at 4 / 20; cache-read and cache-write rates also match.
+  The owner still confirms the price at activation (`confirmedStandardPricing`).
+- The AI code has no path to the breaker, inverter settings, charging current, protection limits or controller authority.
+- Live Claude requests need `INTENSIVE_LIVE_ENABLED=1` and `ANTHROPIC_API_KEY` on the server, plus the owner's authorization of the allowance. Without all of them nothing is sent or spent.
+- The Android opt-in is scoped to the installation. Two instrumented tests selected a new installation after enabling AI; they were corrected to enable it afterwards. The production permission rule was not weakened.
+
+Decisions on items the brief lists but that are deliberately not separate paid triggers:
+
+- Meter-budget pressure and "efficiency opportunity" have no measured trigger rule that avoids speculation (the app holds no tariff slab limit to compare against).
+  The conditional finance estimate (projected units, partial modelled charge, days to meter reading) is included in every consultation and in the daily review, so the teacher sees it without a separate paid event.
+- Equipment replacement is handled by equipment-epoch isolation of knowledge, not by a paid event.
+
+Still not provable without the owner and real services (cannot be certified by fake-service tests):
+
+- A live Claude request, real credit eligibility and expiry, and a real OpenAI return after day 25.
+- Real Google Drive backup and restore of the encrypted financial archive.
+- Visual and accessibility review of the Learning screen on a phone.
+- Seasonal and long-term battery knowledge: 25 days cannot establish it.
