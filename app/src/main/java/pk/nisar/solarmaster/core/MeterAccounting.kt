@@ -69,6 +69,7 @@ object MeterAccounting {
                 window(meter, readings, calendar.atMs, calendar.used, calendar.uncertain)
             calendar.periodStart.isBefore(firstOfMonth) && calendar.atMs <= monthStart ->
                 window(meter, readings, monthStart, 0, requireRecentAnchor = false)
+                    ?.let { w -> if (readings.any { it.atMs >= monthStart }) w else WindowUsage(w.assigned, w.uncertain, false) }   // NEW-06
             else -> null
         }
         // The billing window ends at the next reading date (audit H-3). Bill periods repeat monthly from the saved one, so once a later
@@ -83,7 +84,7 @@ object MeterAccounting {
                 // uncertain, not as zero: start 3 days early and reserve everything seen since against both meters until the owner enters the new bill.
                 (window(meter, readings, startOf(cycle!!.minusDays(3)), 0, requireRecentAnchor = false)
                     ?: window(meter, readings, startOf(cycle), 0, requireRecentAnchor = false))
-                    ?.let { w -> WindowUsage(0, w.assigned + w.uncertain, w.complete) }
+                    ?.let { w -> WindowUsage(0, w.assigned + w.uncertain, w.complete && readings.any { it.atMs >= startOf(cycle) }) }   // not complete until a reading after the boundary exists (audit NEW-06)
             }
         }
         return MeterAllowance(plan, billed, cycle ?: bill?.periodStart)

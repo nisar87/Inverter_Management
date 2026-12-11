@@ -82,6 +82,10 @@ object SolarApi {
         Thread { runCatching { DeviceLinkRepository.publishCooldown(ms, reason) } }.start()
     }
 
+    /** True when at least [calls] more requests fit in the rolling minute. Does not take a permit. */
+    @Synchronized
+    fun hasBudget(calls: Int): Boolean = ProviderBudget.live(stamps.toList(), mono()).size + calls <= MAX_PER_MIN
+
     @Synchronized
     private fun permit() {
         val now = System.currentTimeMillis(); val m = mono()

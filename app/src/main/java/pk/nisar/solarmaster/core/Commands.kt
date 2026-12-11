@@ -122,6 +122,7 @@ object ProductionInverter : InverterPort {
     override fun settings(generation: String) = SolarApi.settings(generation)
     override fun status(generation: String) = SolarApi.status(generation)
     override fun write(key: String, value: String, generation: String) { SolarApi.setSetting(key, value, generation) }
+    override fun hasBudget(calls: Int) = SolarApi.hasBudget(calls)
 }
 
 /** The installation link and equipment identity, as the command door uses them. */

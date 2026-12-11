@@ -26,6 +26,7 @@ object Engine {
     private val mutex = Mutex()
     private val statusMutex = Mutex()
     @Volatile private var lastPoll = 0L
+    @Volatile private var lastSlow = 0L   // slow housekeeping runs at most every 30 s, whatever the check interval (audit NEW-04)
 
     /** One check at a time. A second caller that arrives within 80 % of the check interval (at most 20 s) gets the result just fetched. */
     suspend fun pollStatus(ctx: Context): Status? = withContext(Dispatchers.IO) {
@@ -34,6 +35,9 @@ object Engine {
             val now = System.currentTimeMillis()
             if (now - lastPoll in 0..minOf(19_999L, Store.pollSec * 800L)) return@withLock cached   // follows the owner's check interval (5 s allowed)
             lastPoll = now
+            val slowDue = now - lastSlow !in 0..29_999L; if (slowDue) lastSlow = now
+            // Leave room for a manual command (four requests) so the display never takes the last permits (audit NEW-03).
+            if (!pk.nisar.solarmaster.data.SolarApi.hasBudget(5)) return@withLock cached
             // Observe the LAN breaker independently of vendor cloud availability.
             val master = pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()
             val membership = pk.nisar.solarmaster.data.DeviceLinkRepository.member
@@ -57,11 +61,11 @@ object Engine {
                 (!membership || (recoverySession?.current?.invoke()==true && recoveryGeneration!=null &&
                     recoveryGeneration==pk.nisar.solarmaster.data.DeviceLinkRepository.state.value.status?.generation))
             pk.nisar.solarmaster.data.BatteryRepository.noteRecoveryLive(localObservation.takeIf{recoveryCurrent()},loadGeneration)
-            pk.nisar.solarmaster.data.db.MeterRepository.refresh()
+            if (slowDue) pk.nisar.solarmaster.data.db.MeterRepository.refresh()
             // Equipment identity follows the equipment book (durable recovery of a recorded replacement, CP1-04).
-            if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) try { pk.nisar.solarmaster.data.db.EquipmentBookRepository.reconcileIdentity() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "equipment.reconcile", e) }
+            if (slowDue && pk.nisar.solarmaster.data.DeviceLinkRepository.mayDecide()) try { pk.nisar.solarmaster.data.db.EquipmentBookRepository.reconcileIdentity() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "equipment.reconcile", e) }
             // Owner confirmations that arrived before this phone knew the identity are applied once it does (CP1-04).
-            try { pk.nisar.solarmaster.data.HistoryConfirmations.applyPending() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.confirmations", e) }
+            if (slowDue) try { pk.nisar.solarmaster.data.HistoryConfirmations.applyPending() } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.confirmations", e) }
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DB, "battery.refresh", 2000) { pk.nisar.solarmaster.data.BatteryRepository.refresh() } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "battery.refresh", e) }
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DB, "load.refresh", 2000) { pk.nisar.solarmaster.data.LoadRepository.refresh(s, loadGeneration) } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "load.refresh", e) }
             try { pk.nisar.solarmaster.data.ChargeRecoveryRepository.observe(localObservation.takeIf{recoveryCurrent()},loadGeneration) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "recovery.observe", e) }

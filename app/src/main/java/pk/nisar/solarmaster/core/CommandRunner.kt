@@ -27,6 +27,8 @@ interface InverterPort {
     fun settings(generation: String): List<Setting>
     fun status(generation: String): Status
     fun write(key: String, value: String, generation: String)
+    /** True when the whole command (settings, status, write, read-back) fits in the rolling-minute request budget (audit NEW-03). */
+    fun hasBudget(calls: Int): Boolean = true
 }
 
 /** The installation link and equipment identity, as the command door needs them. */
@@ -86,6 +88,8 @@ class CommandRunner(
             }
             // No new write to a setting whose earlier write is still uncertain: the owner reviews it first (Activity → Changes).
             check(dao.unconfirmed(key) == 0) { "An earlier change to this setting was never confirmed. Review it in Activity → Changes first." }
+            // The whole command needs four requests; if they do not fit, nothing starts, so the read-back can never be refused after a write.
+            check(inverter.hasBudget(5)) { "Too many requests just now. Wait a minute and try again. Nothing was sent." }
             val observed = inverter.settings(generation).singleOrNull { it.key == key }
             val status = inverter.status(generation)
             val t = now()
