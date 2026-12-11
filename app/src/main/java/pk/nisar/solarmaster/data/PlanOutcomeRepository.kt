@@ -89,6 +89,11 @@ object PlanOutcomeRepository {
             val changes = EquipmentProfiles.ensure(db, current.installation, now)
             val evidenceFor = { ValidationEvidence(runCatching { PlanReplayRepository.days(now, 60) }.getOrNull(), SystemProfile.current().bankWh,
                 Policy(reservePct = SystemProfile.current().reservePct), runCatching { ForecastAuditRepository.lowVersusMeasured(MeterAccounting.date(now)) }.getOrDefault(emptyList())) }
+            // Independently qualified server events are considered before routine or daily paid requests.
+            if(activeCampaign&&campaign!=null&&still())campaign.eventOpportunity?.takeIf{it.fresh(now)}?.let{event->
+                runCatching{AiConsultant.consult(db,"CAMPAIGN_EVENT",JSONObject(),current.installation,now,evidenceFor(),::still,
+                    expectedCampaign=campaign.campaignId,eventKey=event.key)}
+            }
             // LAI-FINAL-02: knowledge of replaced equipment carried over by the transfer rules; what is missing is asked about.
             for (c in changes.filter { it.kind == "battery" || it.kind == "array" }) {
                 if (!still()) return@run

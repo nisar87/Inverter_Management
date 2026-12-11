@@ -97,7 +97,7 @@ object AiConsultant {
      * equipment neither spends the allowance nor writes knowledge.
      */
     fun consult(db: HistoryDatabase, t: String, evidence: JSONObject, installation: String, now: Long, ev: ValidationEvidence, valid: () -> Boolean = { true },
-                epochs: Map<String, String?> = EquipmentProfiles.epochs(), expectedCampaign: String? = null): String {
+                epochs: Map<String, String?> = EquipmentProfiles.epochs(), expectedCampaign: String? = null, eventKey:String?=null): String {
         if (!AiRepository.optedIn) return "off"
         if (!valid()) return "not-controller"
         // Real linked work must have recently confirmed server permission. A local slot never grants spending.
@@ -110,13 +110,17 @@ object AiConsultant {
         val day=MeterAccounting.date(now).toString()
         val reviewDay=if(t=="CAMPAIGN_DAILY_REVIEW") slot?.let{(it/48).toInt()} else null
         if(t=="CAMPAIGN_DAILY_REVIEW" && (reviewDay==null||reviewDay<1))return "invalid_review_day"
-        val requestKey=if(reviewDay!=null) installation+"|il-daily|"+campaign!!.campaignId+"|"+reviewDay
+        val event=if(t=="CAMPAIGN_EVENT")campaign?.eventOpportunity?.takeIf{slot!=null&&it.key==eventKey&&it.fresh(now)} else null
+        if(t=="CAMPAIGN_EVENT"&&event==null)return "event_not_qualified"
+        val requestKey=if(event!=null) installation+"|il-event|"+campaign!!.campaignId+"|"+event.key
+            else if(reviewDay!=null) installation+"|il-daily|"+campaign!!.campaignId+"|"+reviewDay
             else if(slot!=null) campaign!!.attemptKey(installation,now)!! else "$installation|$t|$day"
         if(db.experience().consultation(requestKey)!=null)return if(slot!=null) "already-slot" else "already-today"
         val body=JSONObject().put("schema", ConsultCodec.SCHEMA2).put("trigger",t).put("evidence",evidence.put("currentPrinciples",currentPrinciples()))
         if(linked)body.put("providerMode",if(slot!=null) "intensive" else "normal")
         if(slot!=null)body.put("campaignId",campaign!!.campaignId)
         if(reviewDay!=null)body.put("reviewDay",reviewDay)
+        if(event!=null)body.put("eventKey",event.key)
         // Recorded before it is sent: an interruption leaves a PENDING row, never a silent repeat.
         val inserted=db.experience().insertConsultation(AiConsultation(requestKey = requestKey, installation = installation, trigger = t, schemaVersion = 2, evidence = body.toString(),
             provider = null, model = null, response = null, validation = "PENDING", validationReason = "", costMicroUsd = null, createdAt = now, answeredAt = null))
@@ -131,7 +135,8 @@ object AiConsultant {
         val receipt=if(slot!=null) payload?.optString("key")?.takeIf { it.matches(Regex("il:[a-f0-9]{56}")) } else null
         val matchingCampaign=slot==null || (receipt!=null && c!=null && c.optString("provider")=="anthropic" &&
             c.optString("campaignId")==campaign?.campaignId && c.optString("model")==campaign?.model && !c.has("validationHold") &&
-            (reviewDay==null||c.optInt("reviewDay",-1)==reviewDay))
+            (reviewDay==null||c.optInt("reviewDay",-1)==reviewDay) &&
+            (event==null||(receipt==event.key&&c.optString("eventType")==event.type&&c.optLong("eventAt")==event.atMs)))
         val reply=if(status in setOf("ok","cached") && matchingCampaign) c?.optJSONObject("response")?.let { ConsultCodec.parse(it, ConsultCodec.SCHEMA2) } else null
         if (reply == null) {
             Diag.warn(DiagCat.AI, "consult.unanswered", ctx = mapOf("status" to status, "validated" to false))

@@ -162,6 +162,7 @@ class IntensiveCampaign extends AiBudget {
         const v = this.entries.get(e.id); v.kind = e.kind; v.at = e.at;
         this.lastAttemptAt = e.at;
         if (e.kind === 'routine') this.lastRoutineAt = e.at;
+        if (e.kind === 'event') this.lastEventAt=e.at;
         if (e.kind === 'daily') this.dailyAttempts.add(Math.floor((e.at - this.startedAt) / DAY));
       } else if (e.t === 'fail' && e.charged) this.entries.get(e.id).uncertainDurable = true;
       else if (e.t === 'settle') {
@@ -259,6 +260,7 @@ class IntensiveCampaign extends AiBudget {
     if (this._open()) return no('in_flight');
     if (n - (this.lastAttemptAt ?? -Infinity) < 60000) return no('rate_limited');
     if (kind === 'routine' && n - (this.lastRoutineAt ?? -Infinity) < SLOT) return no('routine_cooldown');
+    if(kind==='event' && n-(this.lastEventAt??-Infinity)<5*60000)return no('event_cooldown');
     if (kind === 'daily' && this.dailyAttempts.has(Math.floor((n - this.startedAt) / DAY))) return no('daily_already_attempted');
     if (microUsd > this.remaining()) return no('over_cap');
     // Leave time for the bounded provider deadline to finish before expiry, including a small dispatch margin.

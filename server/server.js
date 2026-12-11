@@ -63,11 +63,12 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     ...(tls ? { fingerprint: tls.hello().fingerprint, installation: tls.installation } : {}) } : r);
   const tokenOf = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
   const normalAiAllowed = () => !!ai && (!intensive || (!!ai.advisor.enabled && intensive.normalAllowed()));
-  const aiStatus = () => {
+  const aiStatus = (context=null) => {
     const normal = { enabled: normalAiAllowed() && !!ai?.advisor.enabled, capMicroUsd: ai?.budget.cap ?? 0,
       spentMicroUsd: ai?.budget.spent() ?? 0, remainingMicroUsd: ai?.budget.remaining() ?? 0, suspended: ai?.budget.suspended ?? null };
     if (!intensive) return normal;
     const s=intensive.status();
+    if(context&&s.state==='active')s.eventOpportunity=intensive.eventOpportunity(context,s);
     if (s.provider==='anthropic') return { enabled:true, capMicroUsd:s.allowanceMicroUsd-s.marginMicroUsd,
       spentMicroUsd:s.consumedMicroUsd+s.reservedMicroUsd, remainingMicroUsd:s.remainingMicroUsd, suspended:null, intensive:s };
     return {...normal,intensive:s};
@@ -111,7 +112,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         // report or nothing. Questions are answered from the controller's shared snapshot held here, never from the asking phone,
         // once per question and evidence for every phone, inside the one central monthly budget.
         if (!ai && !intensive) return send(res, 404, { error: 'AI advisor is not configured' });
-        if (req.method === 'GET' && req.url === '/api/device/ai/status') return send(res, 200, aiStatus());
+        if (req.method === 'GET' && req.url === '/api/device/ai/status') return send(res, 200, aiStatus(intensiveContext(me,credential)));
         if (req.method === 'GET' && req.url === '/api/device/ai/intensive/reviews') {
           const r=intensive?.reviews();return send(res,r?.status==='ok'?200:r?409:404,r??{status:'not_configured'});
         }

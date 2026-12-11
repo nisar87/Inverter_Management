@@ -43,12 +43,12 @@ function setup(t){
   const auth={ownerAuthorized:true,firstCampaignConfirmed:true,eligibleCreditConfirmed:true,creditOnlyConfirmed:true,confirmedStandardPricing:true,
     model,inputUsdPerMTok:2,outputUsdPerMTok:10,allowanceMicroUsd:100000000,marginMicroUsd:1000000,creditExpiresAt:T+30*DAY,returnOpenAi:false};
   const context={authority,shared,history,id:A,credential:a.token,generation};
-  function record({status={},minute=Math.floor(now/60000),historyWrite=true}={}){
+  function record({status={},reading={},minute=Math.floor(now/60000),historyWrite=true}={}){
     authority.heartbeat(A,generation);
     assert.ok(shared.putTelemetry(A,generation,{atMs:now,status:{oPvW:0,oLoadW:700,oBattV:24.8,
       fetchedAt:now,updateAgeMin:0,lastUpdate:'00:00 11-Dec-26',...status}}).ok);
     if(historyWrite)assert.ok(history.append(A,{streamId:history.streamId,generation,samples:[{minute,acV:null,acHz:null,outV:null,
-      loadVA:null,loadW:700,loadPct:null,battV:24.8,chargeA:null,dischargeA:null,reportedSoc:null,pvV:null,pvW:0,temps:null,mode:null,faultCode:null}]}).ok);
+      loadVA:null,loadW:700,loadPct:null,battV:24.8,chargeA:null,dischargeA:null,reportedSoc:null,pvV:null,pvW:0,temps:null,mode:null,faultCode:null,...reading}]}).ok);
   }
   t.after(()=>{rt?.close();history.close();fs.rmSync(dir,{recursive:true,force:true});});
   return {get rt(){return rt;},ai,authority,shared,history,context,auth,env,file,a,b,record,
@@ -209,4 +209,28 @@ test('completed qualified day gets one separately reserved review and its server
   assert.equal((await f.rt.consult(body,f.context)).status,'cached');
   f.restart();assert.equal(f.rt.reviews().reviews[0].analysis.interpretation,sample.interpretation);
   assert.deepEqual(f.calls,[1,0]);
+});
+
+
+test('measured event uses a separate opportunity, cannot be fabricated and remains deduplicated after restart',async t=>{
+  const f=setup(t);f.rt.authorize(f.auth);
+  f.record({reading:{acV:0}});f.rt.observe(f.context);
+  const id=f.rt.status().campaignId;
+  const routine=await f.rt.consult(req,f.context);assert.equal(routine.status,'ok');
+  const forged={schema:'consult-2',trigger:'CAMPAIGN_EVENT',providerMode:'intensive',campaignId:id,eventKey:'il:'+'a'.repeat(56),evidence:{eventType:'GRID_RETURN',eventBefore:0,eventAfter:230}};
+  f.advance(60000);f.record({reading:{acV:0}});f.rt.observe(f.context);
+  assert.equal((await f.rt.consult(forged,f.context)).status,'event_not_qualified');
+  f.advance(60000);f.record({reading:{acV:230}});f.rt.observe(f.context);
+  assert.equal(f.rt.eventOpportunity(f.context),null); // only one after sample
+  f.advance(60000);f.record({reading:{acV:232}});f.rt.observe(f.context);
+  const event=f.rt.eventOpportunity(f.context);assert.equal(event.type,'GRID_RETURN');
+  assert.equal(event.before,0);assert.equal(event.after,231);
+  assert.equal(f.rt.eventOpportunity({...f.context,id:B,credential:f.b.token}),null);
+  const r=await f.rt.consult({...forged,eventKey:event.key,evidence:{eventType:'PV_DROP',eventBefore:999, eventAfter:0}},f.context);
+  assert.equal(r.status,'ok');assert.equal(r.key,event.key);assert.equal(r.consultation.eventType,'GRID_RETURN');
+  assert.equal(r.consultation.evidence.eventAfter,231);assert.deepEqual(f.calls,[2,0]);
+  f.restart();f.rt.observe(f.context);
+  assert.equal(f.rt.eventOpportunity(f.context),null);
+  assert.equal((await f.rt.consult({...forged,eventKey:event.key},f.context)).status,'event_not_qualified');
+  assert.deepEqual(f.calls,[2,0]);
 });

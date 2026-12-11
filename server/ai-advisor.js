@@ -295,7 +295,7 @@ const CONSULT2_SCHEMA = { type: 'object', additionalProperties: false,
     measurements: { type: 'array', maxItems: 5, items: short(160) }, confidence: { type: 'string', enum: ['low', 'medium', 'high'] } } };
 
 function sanitizeConsultation(req, intensive = false) {
-  if (!req || typeof req !== 'object' || !(TRIGGERS.has(req.trigger) || (intensive && ['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW'].includes(req.trigger))) || !req.evidence || typeof req.evidence !== 'object') return null;
+  if (!req || typeof req !== 'object' || !(TRIGGERS.has(req.trigger) || (intensive && ['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW','CAMPAIGN_EVENT'].includes(req.trigger))) || !req.evidence || typeof req.evidence !== 'object') return null;
   const e = {};
   for (const [k, r] of Object.entries(CONSULT_RANGES)) { const v = req.evidence[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= r[0] && v <= r[1]) e[k] = Math.round(v * 1000) / 1000; }
   if (intensive) {
@@ -305,6 +305,12 @@ function sanitizeConsultation(req, intensive = false) {
       const v=req.evidence[k];
       if(typeof v==='number' && Number.isFinite(v) && v>=r[0] && v<=r[1]) e[k]=Math.round(v*1000)/1000;
     }
+  }
+  if(intensive && req.trigger==='CAMPAIGN_EVENT'){
+    const eventTypes=['GRID_RETURN','GRID_LOSS','LOAD_STEP_UP','BATTERY_VOLTAGE_DECLINE','PV_DROP'];
+    const {eventType,eventBefore,eventAfter}=req.evidence;
+    if(!eventTypes.includes(eventType)||![eventBefore,eventAfter].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=150000))return null;
+    Object.assign(e,{eventType,eventBefore,eventAfter});
   }
   if(intensive && req.trigger==='CAMPAIGN_DAILY_REVIEW'){
     const reviewBounds={reviewDay:[1,25],reviewExpectedMinutes:[1,1440],reviewPairedMinutes:[0,1440],

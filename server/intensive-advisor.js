@@ -3,6 +3,7 @@
 // Reuses the consult-2 sanitizer, schema, validator and response shape. No actuation or raw database uploads.
 // The caller must derive authority from authenticated server generation and equipment identity, not client flags.
 const { createHash } = require('crypto');
+const { validEvent } = require('./intensive-events');
 const { sanitizeConsultation, parseConsultation2, CONSULT2_SYSTEM, CONSULT2_SCHEMA, CONSULT2_VERSION, ESSENTIAL_TRIGGERS } = require('./ai-advisor');
 const PHASE_FOCUS = Object.freeze({
   household_discovery: 'Prioritize observed household demand, generation, grid availability, missing readings and uncertain patterns.',
@@ -37,7 +38,7 @@ class IntensiveAdvisor {
   /** equipmentEpoch is a trusted opaque server-side identity used only in the local deduplication hash.
    * No installation or equipment identifiers are sent to Claude. The controller generation is NOT in the hash:
    * transfer alone must not create a new paid question. */
-  async consult(req, { current, equipmentEpoch, signal, eventQualified: reqEventQualified = false, reviewDay = null } = {}) {
+  async consult(req, { current, equipmentEpoch, signal, eventQualified: reqEventQualified = false, reviewDay = null, event=null } = {}) {
     if (!isCurrent(current) || signal?.aborted) return deny('not_controller');
     if (typeof equipmentEpoch !== 'string' || !equipmentEpoch || equipmentEpoch.length > 160) return deny('unknown_equipment');
     const clean = sanitizeConsultation(req, true);
@@ -47,17 +48,20 @@ class IntensiveAdvisor {
     if (status.state !== 'active') return deny(status.state);
     const daily=clean.trigger==='CAMPAIGN_DAILY_REVIEW';
     if(daily && (!Number.isInteger(reviewDay)||reviewDay<1||reviewDay!==status.daysCompleted||clean.evidence.reviewDay!==reviewDay))return deny('invalid_review_day');
-    const key=daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch);
+    const observedEvent=clean.trigger==='CAMPAIGN_EVENT';
+    if(observedEvent&&(!validEvent(event)||event.type!==clean.evidence.eventType||event.before!==clean.evidence.eventBefore||event.after!==clean.evidence.eventAfter))return deny('event_not_qualified');
+    const key=observedEvent?event.key:daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch);
     const focus = PHASE_FOCUS[status.phase];
     if (!focus) return deny('invalid_campaign_phase');
     const system = CONSULT2_SYSTEM + ' Campaign priority: ' + focus +
       ' Significant anomalies take precedence regardless of phase. Distinguish measured observations from hypotheses and unresolved uncertainty. ' +
       'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts.'+
+      (observedEvent?' A consecutive measured change was observed: grid voltage in V, load and PV in W, or battery voltage in V depending on eventType. The before and after values are two-minute means. This is a learning opportunity, not a confirmed fault, forecast error, battery charge estimate or permission to change electrical settings. Discuss causes only as hypotheses and request missing evidence.':'')+
       (daily?' Review this completed campaign day: compare measured coverage, sampled load and generation, battery behavior, plan comparisons, knowledge revisions and unresolved measurements. Sample energy is NOT a complete-day or whole-house total. Discuss missed opportunities only if supported; distinguish simulation, hypothesis and measured outcomes. Suggest the next evidence to collect.':'');
     const user = JSON.stringify(clean);
     // Essential describes priority, not proof of a newly observed event. A caller may supply a trusted
     // event qualification in a later production integration; absent that, use the regular opportunity cadence.
-    const kind = daily?'daily':ESSENTIAL_TRIGGERS.has(clean.trigger) && reqEventQualified === true ? 'event' : 'routine';
+    const kind = observedEvent?'event':daily?'daily':ESSENTIAL_TRIGGERS.has(clean.trigger) && reqEventQualified === true ? 'event' : 'routine';
     let reserve, r;
     try {
       reserve = this.pricing.reserve(this.maxOutputTokens);
@@ -93,7 +97,7 @@ class IntensiveAdvisor {
     const hold = stale ? 'authority_or_equipment_changed' : !actual || actual.anomalous || actual.microUsd > reserve ? 'usage_unreconciled' : null;
     const consultation = parsed ? { kind:'consultation', trigger:clean.trigger, response:parsed, provider:'anthropic',
       model:reply.model === this.pricing.model ? reply.model : null, generatedAt:new Date(this.campaign.now()).toISOString(),
-      evidence:clean.evidence, campaignId:status.campaignId, phase:status.phase, ...(daily?{reviewDay}:{}),
+      evidence:clean.evidence, campaignId:status.campaignId, phase:status.phase, ...(daily?{reviewDay}:{}), ...(observedEvent?{eventType:event.type,eventAt:event.atMs}:{}),
       costMicroUsd:actual?.microUsd ?? reserve, costEstimated:!actual || actual.estimated,
       ...(hold ? { validationHold:hold } : {}) } : undefined;
     try {

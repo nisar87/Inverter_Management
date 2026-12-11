@@ -10,7 +10,7 @@ data class IntensiveStatus(
     val observedSlots:Int, val possibleSlots:Int, val allowanceMicroUsd:Long,
     val consumedMicroUsd:Long, val reservedMicroUsd:Long, val remainingMicroUsd:Long,
     val usableResponses:Int, val heldResponses:Int, val normalAllowed:Boolean, val model:String?,
-    val completionReason:String?
+    val completionReason:String?, val eventOpportunity: IntensiveEvent? = null
 ) {
     fun slot(now:Long):Long? {
         if(state!="active" || provider!="anthropic" || campaignId==null || startedAt==null || plannedEndAt==null || creditExpiresAt==null)return null
@@ -51,7 +51,22 @@ data class IntensiveStatus(
                 num("allowanceMicroUsd",100_000_000,active)?:0,num("consumedMicroUsd",Long.MAX_VALUE,active)?:0,
                 num("reservedMicroUsd",Long.MAX_VALUE,active)?:0,num("remainingMicroUsd",100_000_000,active)?:0,
                 num("usableResponses",1_000_000)?.toInt()?:0,num("heldResponses",1_000_000)?.toInt()?:0,
-                normal,model,text("completionReason")?.take(80))
+                normal,model,text("completionReason")?.take(80),
+                if(active && !j.isNull("eventOpportunity"))IntensiveEvent.parse(j.getJSONObject("eventOpportunity")) else null)
+        }
+    }
+}
+
+
+/** A server-qualified, expiring advisory event. Its key identifies an observation, not an actuation permission. */
+data class IntensiveEvent(val key:String,val type:String,val atMs:Long){
+    fun fresh(now:Long)=now-atMs in 0L..300_000L
+    companion object{
+        fun parse(j:JSONObject):IntensiveEvent {
+            val key=j.getString("key");require(key.matches(Regex("il:[a-f0-9]{56}")))
+            val type=j.getString("type");require(type in setOf("GRID_RETURN","GRID_LOSS","LOAD_STEP_UP","BATTERY_VOLTAGE_DECLINE","PV_DROP"))
+            val at=j.getLong("atMs");require(at in 1L..4_000_000_000_000L)
+            return IntensiveEvent(key,type,at)
         }
     }
 }

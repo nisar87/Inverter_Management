@@ -7,6 +7,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { IntensiveCampaign, FRESH } = require('./intensive-campaign');
 const { buildReview,reviewEvidence } = require('./intensive-review');
+const { detectEvents }=require('./intensive-events');
 const { IntensiveAdvisor } = require('./intensive-advisor');
 const { createClaudeProvider } = require('./ai-claude');
 const { createClaudePricing } = require('./ai-claude-pricing');
@@ -120,6 +121,18 @@ class IntensiveRuntime {
     });
     return {status:'ok',campaignId:s.campaignId,reviews};
   }
+  eventOpportunity(context,s=this.status()){
+    if(s.state!=='active'||!this.configurationValid()||!context)return null;
+    const {authority,shared,history,id,generation,credential}=context, now=this.now();
+    if(history?.streamId!==this.historyStream||authority?.authenticate(credential)!==id||
+      this.campaign._open()||now-(this.campaign.lastAttemptAt??-Infinity)<60000||
+      now-(this.campaign.lastEventAt??-Infinity)<5*60000)return null;
+    const epoch=equipmentTag(shared), q=qualifyObservation({...context,now});
+    if(!epoch||!q)return null;
+    const fromMs=Math.max(s.startedAt,...['inverter','array','breaker'].map(k=>shared.equipment.get(k)?.atMs??0));
+    return detectEvents({history,id,generation,now,qualifiedAt:q.atMs,fromMs,campaignId:s.campaignId,equipmentEpoch:epoch})
+      .find(e=>!this.campaign.keys.has(e.key))??null;
+  }
   normalAllowed(){return this.status().normalAllowed===true;}
   authorize(body){
     if(!this.configurationValid() || this.campaign.authorization || !body || typeof body!=='object' || Array.isArray(body) ||
@@ -144,7 +157,7 @@ class IntensiveRuntime {
     const s=this.status();
     if(body?.providerMode==='normal' || (body?.providerMode==='intensive' && body.campaignId!==s.campaignId))
       return {status:'campaign_changed'};
-    if(['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW'].includes(body?.trigger) && body?.providerMode!=='intensive')return {status:'invalid_request'};
+    if(['CAMPAIGN_DISCOVERY','CAMPAIGN_DAILY_REVIEW','CAMPAIGN_EVENT'].includes(body?.trigger) && body?.providerMode!=='intensive')return {status:'invalid_request'};
     const {authority,shared,history,id,generation,credential}=context;
     if(history?.streamId!==this.historyStream)return {status:'reconciliation_required'};
     const authTag=authority?.advisoryAuthorityTag(id,generation), epoch=equipmentTag(shared);
@@ -159,7 +172,7 @@ class IntensiveRuntime {
     // Derive the observed fields here, independently of the requesting phone's evidence.
     const measured=observationSummary({...context,now:this.now()});
     if(!measured)return {status:'no_qualified_observation'};
-    let reviewDay=null;
+    let reviewDay=null,event=null;
     let evidence={...body?.evidence,...measured};
     if(body?.trigger==='CAMPAIGN_DAILY_REVIEW'){
       reviewDay=s.daysCompleted;
@@ -169,13 +182,19 @@ class IntensiveRuntime {
       // The day, all measured aggregates and comparison counts are derived here. No phone can fabricate them.
       evidence={currentPrinciples:body?.evidence?.currentPrinciples,...measured,...reviewEvidence(review)};
     }
-    // Event-rate privilege is intentionally not granted from phone-supplied trigger or flags.
-    return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch,reviewDay});
+    if(body?.trigger==='CAMPAIGN_EVENT'){
+      event=this.eventOpportunity(context,this.status());
+      if(!event||body.eventKey!==event.key)return {status:'event_not_qualified'};
+      evidence={currentPrinciples:body?.evidence?.currentPrinciples,...measured,
+        eventType:event.type,eventBefore:event.before,eventAfter:event.after};
+    }else if(body?.eventKey!==undefined)return {status:'invalid_request'};
+    // The phone can request the current opportunity, never grant itself event-rate privilege.
+    return this.advisor.consult({...body,evidence},{current,equipmentEpoch:epoch,reviewDay,event});
   }
   close(){this.campaign.close();}
 }
 function unavailable(){return {status:()=>({state:'reconciliation_required',provider:'local',configured:false,normalAllowed:false}),
-  normalAllowed:()=>false,reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
+  normalAllowed:()=>false,eventOpportunity:()=>null,reviews:()=>({status:'reconciliation_required'}),authorize:()=>{throw Error('campaign unavailable');},stop:()=>{throw Error('campaign unavailable');},
   observe:()=>false,consult:async()=>({status:'reconciliation_required'}),close:()=>{}};}
 
 /** Startup never authorizes or dispatches. An existing ledger, restored Claude configuration,
