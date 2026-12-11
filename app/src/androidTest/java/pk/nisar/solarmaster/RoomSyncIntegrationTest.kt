@@ -389,4 +389,29 @@ class RoomSyncIntegrationTest {
         assertEquals("the local row is untouched", 1, db.maintenance().pendingAfter(0, 50).size)
         assertTrue("the disagreement is on record for a person to settle", room.conflicts().isNotEmpty())
     }
+
+    @Test fun originalKnowledgeRevisionCannotBeReplacedByANewerConflictingCopy(){
+        val inst="installation-a"
+        val scope="immutable-"+java.util.UUID.randomUUID()
+        val store=RoomSyncStore("emu-master-0001",scope,inst)
+        val original=KnowledgeItem(knowledgeKey="night-plan-hypothesis",revision=1,scope="EQUIPMENT",
+            installation=inst,equipmentEpoch="bank-a",topic="night",statement="Original hypothesis",
+            parameters="{\"demandMarginFactor\":1.2,\"extraReservePct\":3}",applicability="{}",
+            status="SIMULATION_TESTED",origin="AI",provenance="{\"provider\":\"anthropic\",\"receipt\":\"fixture\",\"statusNote\":\"initial\"}",
+            support=0,contradict=0,current=true,createdAt=10,updatedAt=20)
+        db.experience().insertKnowledge(original)
+        val payload=store.knowledge(10).single().first
+        fun newer(at:Long,patch:(JSONObject)->Unit):JSONObject=JSONObject(payload.toString()).put("updatedAt",at).also{
+            it.getJSONObject("row").apply{put("updatedAt",at);patch(this)}
+        }
+        assertTrue(runCatching{store.applyKnowledge(newer(30){it.put("parameters","{}")})}.isFailure)
+        assertTrue(runCatching{store.applyKnowledge(newer(40){it.put("provenance","{\"provider\":\"openai\",\"receipt\":\"fixture\"}")})}.isFailure)
+        assertTrue(runCatching{store.applyKnowledge(newer(15){it.put("equipmentEpoch","bank-b")})}.isFailure)
+        assertEquals(original.parameters,db.experience().knowledgeHistory(original.knowledgeKey).single().parameters)
+        store.applyKnowledge(newer(50){it.put("support",1).put("status","OBSERVED")
+            .put("provenance","{\"receipt\":\"fixture\",\"provider\":\"anthropic\",\"statusNote\":\"observed\"}")})
+        val actual=db.experience().knowledgeHistory(original.knowledgeKey).single()
+        assertEquals(1,actual.support);assertEquals("OBSERVED",actual.status);assertEquals(original.parameters,actual.parameters)
+        assertEquals("anthropic",JSONObject(actual.provenance).getString("provider"))
+    }
 }

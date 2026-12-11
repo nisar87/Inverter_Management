@@ -55,6 +55,10 @@ fun LearningScreen() {
         if(v.profileConflicts.isNotEmpty()) Fold("Equipment history needs review","Older equipment records conflict with this installation.") {
             Line("Affected profiles: "+v.profileConflicts.joinToString(", ")+". Existing records have been preserved; no automatic reassignment or transfer was performed.")
         }
+        if(v.knowledgeConflicts.isNotEmpty())Fold("Knowledge reconciliation",v.knowledgeConflicts.size.toString()+" recent recorded synchronization conflicts."){
+            Line("Conflicting records are not automatically combined. Retain both recovery archives and have their original installation and revision identity reviewed before any migration.")
+            v.knowledgeConflicts.forEach{c->Line(c.table.replace('_',' ')+" · "+c.key+" · "+c.reason.replace('_',' '))}
+        }
         Fold("Household pattern", v.nightBand?.let { (l, t, h) -> "Nights use ${"%.1f".format(l)}–${"%.1f".format(h)} kWh (typically ${"%.1f".format(t)}), from ${v.nights} complete nights." }
             ?: "Not enough complete nights yet.") {
             Line("Situation tonight: " + when (v.familiarity) { "FAMILIAR" -> "familiar"; "PARTIAL" -> "partly familiar"; "UNFAMILIAR" -> "new"; else -> "not assessed yet" } +

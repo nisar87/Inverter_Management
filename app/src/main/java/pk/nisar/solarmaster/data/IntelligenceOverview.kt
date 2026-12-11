@@ -16,7 +16,8 @@ object IntelligenceOverview {
     data class Overview(val nightBand: Triple<Double, Double, Double>?, val nights: Int, val familiarity: String?, val correction: Double,
                         val decisions: List<NightRow>, val consultations: List<ConsultRow>, val knowledge: List<KnowledgeRow>, val banks: List<BankRow>,
                         val trend: BatteryTrendReport?, val forecast: String?, val backup: ArchiveRepository.Status,
-                        val installation:String="",val profileConflicts:List<String> = emptyList())
+                        val installation:String="",val profileConflicts:List<String> = emptyList(),
+                        val knowledgeConflicts:List<SyncConflict> = emptyList())
 
     private fun date(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(MeterAccounting.zone).toLocalDate().toString()
 
@@ -49,9 +50,10 @@ object IntelligenceOverview {
         val acc = WeatherRepository.state.value.accuracy?.let { a -> a.scores.firstOrNull { it.leadDays == 1 }?.let { s ->
             "Tomorrow's solar forecast, ${s.count} days checked: typical error ${"%.1f".format(s.maeLowKwh)}–${"%.1f".format(s.maeHighKwh)} kWh; inside the range on ${s.inside} of ${s.inside + s.outside} days." } }
         val conflicts=db?.let{EquipmentProfiles.conflicts(it,inst)}.orEmpty()
+        val knowledgeConflicts=DeviceLinkRepository.syncConflicts().filter{it.table in setOf("knowledge.row","knowledge_item","experience_episode","equipment_profile","ai_consultation")}.takeLast(20)
         require(inst==DeviceLinkRepository.installationScope())
         return Overview(demand?.let { Triple(it.lowKwh, it.typicalKwh, it.highKwh) }, demand?.nights ?: 0, ExperienceRecall.assessment?.familiarity?.name,
-            ExperienceRecall.correction(), decisions, consult, knowledge, banks, trend, acc, ArchiveRepository.status.value,inst,conflicts)
+            ExperienceRecall.correction(), decisions, consult, knowledge, banks, trend, acc, ArchiveRepository.status.value,inst,conflicts,knowledgeConflicts)
     }
 
     /** A principle's numbers in plain words. */

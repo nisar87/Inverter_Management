@@ -215,6 +215,21 @@ const TYPES = {
 };
 
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
+// A revision's conclusion and provenance are historical facts, not last-writer-wins fields.
+const KNOWLEDGE_IMMUTABLE=['scope','equipmentEpoch','topic','statement','parameters','applicability','origin','createdAt'];
+function sameProvenance(a,b){
+  if(a===b)return true;
+  try{
+    const x=JSON.parse(a),y=JSON.parse(b);
+    if(!x||!y||typeof x!=='object'||typeof y!=='object'||Array.isArray(x)||Array.isArray(y))return false;
+    delete x.statusNote;delete y.statusNote;return canon(x)===canon(y);
+  }catch(_){return false;}
+}
+function sameKnowledgeIdentity(table,a,b){
+  if((a.installation??null)!==(b.installation??null))return false;
+  if(table!=='knowledge_item')return true;
+  return KNOWLEDGE_IMMUTABLE.every(k=>canon(a[k]??null)===canon(b[k]??null))&&sameProvenance(a.provenance,b.provenance);
+}
 const colOf = (spec, p) => (typeof spec.col === 'function' ? spec.col(p) : spec.col);
 const col0 = colOf;
 
@@ -401,6 +416,7 @@ class SharedLog {
     if (u && this.upserts.has(u) && this.upserts.get(u).c === canon(payload)) return { ok: true, duplicate: true, rev: this.rev };
     if (type === 'knowledge.row' && u && this.upserts.has(u)) {
       const prior=JSON.parse(this.upserts.get(u).c);
+      if(!sameKnowledgeIdentity(payload.table,prior.row,payload.row))return {ok:false,reason:'knowledge_identity_conflict'};
       if(prior.updatedAt>payload.updatedAt)return {ok:false,reason:'stale_revision'};
       if(prior.updatedAt===payload.updatedAt)return {ok:false,reason:'knowledge_revision_conflict'};
       const terminals={

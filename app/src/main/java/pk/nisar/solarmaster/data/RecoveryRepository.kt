@@ -300,12 +300,52 @@ object RecoveryRepository {
     /** Inserts, or replaces the existing row with the same natural key when this copy is newer. Returns true when anything changed. */
     /** A row's time: the first non-null of the listed columns ("answeredAt|createdAt": a consultation changes when it is answered). */
     private fun timeSql(updated: String) = updated.split("|").let { c -> if (c.size == 1) "`${c[0]}`" else "COALESCE(${c.joinToString { "`$it`" }})" }
+    private val historicalTables=setOf("experience_episode","knowledge_item","ai_consultation","equipment_profile")
+    private val revisionIdentity=listOf("scope","equipmentEpoch","topic","statement","parameters","applicability","origin","createdAt")
+    private fun normalizedValue(v:Any?):Any?=when(v){
+        null,JSONObject.NULL->null
+        is Boolean->v
+        is Number->v.toDouble()
+        is JSONObject->v.keys().asSequence().associateWith{normalizedValue(v.get(it))}
+        is JSONArray->(0 until v.length()).map{normalizedValue(v.get(it))}
+        else->v
+    }
+    private fun sameCell(a:Any?,b:Any?):Boolean {
+        fun n(v:Any?)=if(v is Boolean)if(v)1.0 else 0.0 else normalizedValue(v)
+        return n(a)==n(b)
+    }
+    private fun sameProvenance(a:Any?,b:Any?):Boolean {
+        if(sameCell(a,b))return true
+        return runCatching{
+            val x=JSONObject(a as String);val y=JSONObject(b as String)
+            x.remove("statusNote");y.remove("statusNote")
+            normalizedValue(x)==normalizedValue(y)
+        }.getOrDefault(false)
+    }
+    internal class KnowledgeIdentityConflict:IllegalStateException("Existing knowledge identity or original revision differs; explicit reconciliation required")
+    /** A conflicting natural key must not win on a wall-clock timestamp.
+     * A conflicting archive restore rolls back instead of rewriting history. */
+    private fun verifyHistoricalIdentity(sql:SupportSQLiteDatabase,t:String,cols:List<String>,values:List<Any?>,
+        where:String,keyValues:List<Any?>){
+        if(t !in historicalTables)return
+        val check=(listOf("installation")+(if(t=="knowledge_item")revisionIdentity+"provenance" else emptyList())).filter{it in cols}
+        if(check.isEmpty())return
+        sql.query("SELECT "+check.joinToString(",")+" FROM "+t+" WHERE "+where+" LIMIT 1",bind(keyValues)).use{c->
+            if(c.moveToFirst())check.forEachIndexed{i,k->
+                val old=cell(c,i,t,k);val incoming=values[cols.indexOf(k)]
+                val same=if(k=="provenance")sameProvenance(old,incoming) else sameCell(old,incoming)
+                if(!same)throw KnowledgeIdentityConflict()
+            }
+        }
+    }
+
     private fun upsertNewer(sql: SupportSQLiteDatabase, t: String, cols: List<String>, values: List<Any?>, keys: List<String>, updated: String): Boolean {
         val ki = keys.map { cols.indexOf(it) }; val ui = updated.split("|").map { cols.indexOf(it) }
         if (ki.any { it < 0 } || ui.any { it < 0 }) return insertIgnore(sql, t, cols, values)
         val where = keys.joinToString(" AND ") { "`$it` = ?" }
         val existing = sql.query("SELECT ${timeSql(updated)} FROM `$t` WHERE $where LIMIT 1", bind(ki.map { values[it] })).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
         val incoming = ui.firstNotNullOfOrNull { (values[it] as? Number)?.toLong() } ?: return false
+        if(existing!=null)verifyHistoricalIdentity(sql,t,cols,values,where,ki.map{values[it]})
         if (existing != null && existing >= incoming) return false
         if (existing != null && regresses(sql, t, cols, values, where, ki.map { values[it] })) return false
         val data = cols.indices.filter { cols[it] != "id" }
