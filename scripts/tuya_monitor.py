@@ -84,7 +84,8 @@ def cmd_run(poll):
         def update_device(self, device, props=None, ts=None, *a, **k):
             if getattr(device, "product_id", "") == BREAKER_PRODUCT:
                 stats["mq_dev_reports"] += 1
-                log({"ev": "mq_push", "props": list(props or [])})
+                pl = list(props or [])
+                log({"ev": "mq_push", "props": pl, "v": {c: device.status.get(c) for c in pl if c in KEYS or c in COUNTERS}})
 
         def add_device(self, *a, **k): pass
         def remove_device(self, *a, **k): pass
