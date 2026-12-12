@@ -25,3 +25,11 @@ test('ignores bad samples and backwards time',()=>{
   log.add(T0,NaN,1);log.add(T0,100,1);log.add(T0-5,100,1);log.add(T0+M,-3,1);
   assert.equal(log.points.length,1);
 });
+test('30 and 60 minute slots give average, peak and kWh',()=>{
+  const {buckets}=require('../load-events');
+  const b=buckets(mk(Array.from({length:60},(_,i)=>i<30?1000:2000)),60);
+  const total=b.reduce((a,x)=>a+x.kwh,0);
+  assert.ok(Math.abs(total-1.5)<0.05);
+  assert.equal(Math.max(...b.map(x=>x.peakW)),2000);
+  assert.ok(buckets(mk([1000,1000]),30).length>=1);
+});

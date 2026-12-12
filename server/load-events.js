@@ -73,7 +73,21 @@ function downsample(points, max = 300) {
   return out;
 }
 
-function report(log, { hours = 24, thresholdW = 1500, tzOffsetMin = 300 } = {}) {
+/** Fixed time slots (30 or 60 min): average and peak load, average solar, kWh used. Newest first. */
+function buckets(points, minutes) {
+  const ms = minutes * 60000, map = new Map();
+  for (const p of points) {
+    const k = Math.floor(p.t / ms) * ms; let b = map.get(k);
+    if (!b) map.set(k, b = { start: k, n: 0, sum: 0, peak: 0, pvSum: 0, pvN: 0 });
+    b.n++; b.sum += p.load; b.peak = Math.max(b.peak, p.load);
+    if (p.pv !== null) { b.pvSum += p.pv; b.pvN++; }
+  }
+  return [...map.values()].sort((a, b) => b.start - a.start).map(b => ({
+    start: b.start, minutes, samples: b.n, avgW: Math.round(b.sum / b.n), peakW: Math.round(b.peak),
+    pvAvgW: b.pvN ? Math.round(b.pvSum / b.pvN) : null, kwh: +(b.sum / b.n * minutes / 60000).toFixed(2) }));
+}
+
+function report(log, { hours = 24, thresholdW = 1500, tzOffsetMin = 300, bucketMin = 0 } = {}) {
   const h = Math.min(60 * 24, Math.max(1, Number(hours) || 24));
   const th = Math.min(10000, Math.max(100, Number(thresholdW) || 1500));
   const pts = log.since(h * 3600000);
@@ -83,7 +97,8 @@ function report(log, { hours = 24, thresholdW = 1500, tzOffsetMin = 300 } = {}) 
     points: downsample(pts), episodes: episodes.slice(-60).reverse(),
     totals: { count: episodes.length, minutes: episodes.reduce((a, e) => a + e.minutes, 0), longestMinutes: episodes.reduce((a, e) => Math.max(a, e.minutes), 0), peakW: pts.reduce((a, p) => Math.max(a, p.load), 0) },
     hourly: hourly(pts, th, tzOffsetMin),
+    buckets: [30, 60].includes(Number(bucketMin)) ? buckets(pts, Number(bucketMin)).slice(0, 96) : [],
   };
 }
 
-module.exports = { LoadLog, heavyEpisodes, hourly, downsample, report };
+module.exports = { LoadLog, heavyEpisodes, hourly, downsample, buckets, report };

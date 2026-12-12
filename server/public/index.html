@@ -22,6 +22,9 @@ button:disabled{opacity:.48;cursor:default}fieldset{border:1px solid #303c56;bor
 <p id="ld-sum" class="small"></p>
 <div class="dim">Busiest hours (red = minutes spent heavy)</div>
 <div id="ld-hours" style="display:flex;align-items:flex-end;gap:2px;height:70px;margin:6px 0"></div>
+<div class="dim">Slots (average and peak per slot)</div>
+<p class="small"><select id="ld-b"><option value="30">Every 30 min</option><option value="60">Every 1 hour</option></select> <span class="dim">uses the period chosen above</span></p>
+<div id="ld-slots" class="small" style="max-height:260px;overflow:auto"></div>
 <div class="dim">Heavy periods, newest first</div>
 <div id="ld-list" class="small"></div>
 </section>
@@ -145,7 +148,7 @@ async function refreshLoads(){
   if(!token)return;
   try{
     const th=Math.max(100,parseInt($('ld-th').value,10)||1500),hrs=$('ld-h').value;
-    const r=await api('/api/loads?hours='+hrs+'&threshold='+th);
+    const r=await api('/api/loads?hours='+hrs+'&threshold='+th+'&bucket='+$('ld-b').value);
     const c=$('ld-chart'),g=c.getContext('2d'),W=c.width,H=c.height;g.clearRect(0,0,W,H);
     const pts=r.points||[];
     if(pts.length<2){$('ld-sum').textContent='No load history yet. It fills in one reading per minute.';$('ld-list').textContent='';$('ld-hours').textContent='';return}
@@ -160,9 +163,10 @@ async function refreshLoads(){
     $('ld-sum').textContent=s.count?('Pink = load, yellow = solar, red bands = heavy. '+s.count+' heavy period(s), '+fmtD(s.minutes)+' in total, longest '+fmtD(s.longestMinutes)+', peak '+s.peakW+' W.'):('No heavy load above '+r.thresholdW+' W in this time. Peak was '+s.peakW+' W.');
     const mh=Math.max(1,...r.hourly.map(x=>x.avgW||0));
     $('ld-hours').innerHTML=r.hourly.map(x=>{const a=Math.round((x.avgW||0)/mh*60),hv=x.heavyMinutes?'#ff5a5a':'#7c5cff';return '<div title="'+x.hour+':00 avg '+(x.avgW??'-')+' W, heavy '+x.heavyMinutes+' min" style="flex:1;text-align:center;font-size:9px;color:#8c97b8"><div style="height:'+Math.max(2,a)+'px;background:'+hv+';border-radius:2px"></div>'+x.hour+'</div>'}).join('');
+    $('ld-slots').innerHTML=(r.buckets||[]).map(b=>{const hv=b.peakW>=r.thresholdW;return '<div style="padding:3px 0;border-top:1px solid #243049;'+(hv?'color:#ff9a9a':'')+'">'+fmtT(b.start)+' · avg <b>'+b.avgW+' W</b> · peak '+b.peakW+' W · solar '+(b.pvAvgW??'-')+' W · '+b.kwh+' kWh</div>'}).join('')||'None.';
     $('ld-list').innerHTML=r.episodes.length?r.episodes.map(e=>'<div style="padding:4px 0;border-top:1px solid #243049">'+fmtT(e.start)+' · <b>'+fmtD(e.minutes)+'</b> · peak '+e.peakW+' W · avg '+e.avgW+' W · '+e.kwh+' kWh</div>').join(''):'None.';
   }catch(_){}
 }
-$('ld-th').onchange=refreshLoads;$('ld-h').onchange=refreshLoads;
+$('ld-b').onchange=refreshLoads;$('ld-th').onchange=refreshLoads;$('ld-h').onchange=refreshLoads;
 show();if(token){refresh();refreshCampaign();refreshLoads()}setInterval(()=>{if(token){refresh();refreshCampaign();refreshLoads()}},30000);
 </script></body></html>

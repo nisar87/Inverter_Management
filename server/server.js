@@ -376,7 +376,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
     if (req.method === 'GET' && req.url.startsWith('/api/loads')) {
       const q = new URL(req.url, 'http://x').searchParams;
-      return send(res, 200, loadReport(loadLog, { hours: q.get('hours'), thresholdW: q.get('threshold') }));
+      return send(res, 200, loadReport(loadLog, { hours: q.get('hours'), thresholdW: q.get('threshold'), bucketMin: q.get('bucket') }));
     }
     if (req.url.startsWith('/api/authority/')) {
       // Owner-only (passcode session): enrollment, credential rotation, revocation and takeover. Never device-callable.
