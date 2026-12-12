@@ -220,3 +220,9 @@ Owner wrote (chat): do not worry about the Claude API cost; focus on learning as
 - Raises the earlier AI budget. A safety ceiling stays (stops a bug from running up cost), set well above the old figure; the owner can raise it again.
 - AI stays advice only. It never sends breaker commands. The live AI switch stays OFF until the owner turns it on.
 - Learning plan: use the 4-year history first (offline, free), then AI analysis of patterns, then daily checks of its own predictions against what really happened.
+
+## Firewall change - 12 Dec 2026 (owner said yes, 09:52 PKT)
+- Created one Google Cloud firewall rule `allow-solar-master-8443`: ingress, allow, TCP 8443 only, all instances in the default network (there is one VM), any source address (the phone's address changes).
+- The server service is still STOPPED and not enabled, so nothing answers on 8443 yet.
+- When it runs, it uses HTTPS with its own pinned certificate and needs pairing and the passcode. No other ports were opened.
+- To undo: delete that rule in the Google Cloud console (VPC firewall rules).
