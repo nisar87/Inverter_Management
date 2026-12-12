@@ -241,3 +241,8 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 - Budget: US$100 total, valid 25 days from 12 Dec 2026 (ends 6 Jan 2027). Use this as the campaign allowance and expiry.
 - The campaign itself still has to be authorized by the owner on the server page (his five confirmations). I cannot do that for him.
 - Still true: AI is advice only; it never issues electrical commands; breaker flags stay OFF.
+
+## 12 Dec 21:36 PKT - AI learning campaign authorized by the owner on the server page
+- Server files confirm it: campaign ledger, witness, sealed finance copy and the authorized marker were written at 21:36 PKT.
+- Allowance and expiry were entered by the owner himself (target: US$100, ends no later than 6 Jan 2027). AI stays advice only; breaker flags stay OFF.
+- State now: waiting for qualified readings before the first paid request. Not yet verified: that a first Claude request succeeds and its cost is recorded.
