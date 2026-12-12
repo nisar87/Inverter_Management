@@ -22,7 +22,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -83,6 +83,13 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
     // hides addresses everyone shares one counter, as before. The owner can still revoke a phone from the local network.
     const ip = req.socket?.remoteAddress || 'unknown';
     if (req.method === 'GET' && req.url === '/') return send(res, 200, page, 'text/html; charset=utf-8');
+    // Backup unlock: ONLY from this machine (loopback), so the owner types the vault key in the server terminal. The key is never stored.
+    if (req.method === 'POST' && req.url === '/local/backup-unlock') {
+      const { isLoopback } = require('./backup-wiring');
+      if (!backup || !isLoopback(req.socket?.remoteAddress) || req.headers['x-forwarded-for']) return send(res, 404, { error: 'Not found' });
+      let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+      return send(res, backup.unlock(String(b.recovery || '')) ? 200 : 403, { unlocked: backup.unlocked() });
+    }
     if (req.method === 'POST' && req.url === '/api/login') {
       let pass = ''; try { pass = JSON.parse(await readBody(req)).passcode; } catch (e) { /* bad body */ }
       const r = sessions.login(ip, pass, passcodeHash);
@@ -318,6 +325,7 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           return send(res, r.status === 'invalid' ? 400 : 503, { reason: r.reason || r.status });
         }
       }
+      if (req.method === 'GET' && req.url === '/api/device/backup-status') return send(res, backup ? 200 : 404, backup ? backup.status() : { error: 'Backup is not enabled' });
       if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0, ...(tls ? { installation: tls.installation } : {}) });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
@@ -482,7 +490,10 @@ if (require.main === module) {
   const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,vaultState,openAiConfigured:!!ai?.advisor.enabled,
     defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl'),
     markerFile:vaultStateFile(e)+'.intensive-authorized'});
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync });
+  const { buildBackup } = require('./backup-wiring');
+  const backup = buildBackup(e, { installation: installationOf({ tlsInstallation: tls && tls.installation, publicUrl }), vaultStateFile: vaultStateFile(e), createUploader: require('./drive-uploader').createUploader });
+  if (backup) setInterval(() => { backup.runner.tick().catch(() => {}); }, 10 * 60_000);
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
