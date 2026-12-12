@@ -200,3 +200,10 @@ Still required before the switch is enabled (owner's earlier conditions, unchang
 4. The command sender is written and reviewed (today the connector refuses all breaker commands by design).
 5. Any test that physically switches the breaker needs the owner's separate yes at that time.
 Flags stay OFF until then: enabled=false, breakerSwitchingApproved=false, commandsEnabled=false.
+
+## Google Drive backup path - 12 Dec 2026
+- Owner created the OAuth client (TVs and Limited Input, scope drive.file only), published the app (In production),
+  and approved sign-in himself. Client values and the token live only in ~/solar-master-private on the server (0600).
+- Real test on the server at about 09:25 PKT: a small encrypted TEST bundle (made-up text, throwaway key) was uploaded
+  to Drive folder "Solar Master backups (test)" and read back; size and md5 matched.
+- NOT done yet: the daily backup job is not wired into server.js; it has not been run with the real vault key.
