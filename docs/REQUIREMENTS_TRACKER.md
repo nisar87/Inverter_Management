@@ -189,3 +189,14 @@ Extends G01–G08 and T01–T07. Nothing previously approved is dropped. Status 
 - Vault state created by the owner (`vault.js init`). The recovery key was printed once on the owner's terminal. It was NOT recorded anywhere by Claude. A screenshot of that terminal captured it, so the owner was advised to recreate the vault before anything is sealed.
 - Still needed before the service may start: (1) a strong passcode and its hash in `server.env` (a weak test passcode was used once; do not reuse it); (2) vault recreated with a fresh recovery key kept on paper only; (3) `SOLAR_API_KEY` (Smart Solar provider key) typed by the owner; (4) `AI_CAP_MICRO_USD` line missing from `server.env` — add before any AI is enabled; (5) firewall/port and phone enrolment only after the owner approves.
 - Still blocked until separate written approval: server breaker cutting, AI live switch, any release. External audits not yet passed.
+
+## Owner approval record - 12 Dec 2026 08:16 PKT
+Owner wrote in chat: "Yes from me about cutting the switches" (grid breaker cutting/restoring by the server).
+Meaning recorded: written approval for server grid cutting exists. It is NOT turned on by this line.
+Still required before the switch is enabled (owner's earlier conditions, unchanged):
+1. Failure-mode tests pass (stale data, lost cloud, restart, lease takeover, disagreeing sensors, double command).
+2. External audits cover the control path and pass.
+3. A live read-only test of the Tuya transport on the server, watched.
+4. The command sender is written and reviewed (today the connector refuses all breaker commands by design).
+5. Any test that physically switches the breaker needs the owner's separate yes at that time.
+Flags stay OFF until then: enabled=false, breakerSwitchingApproved=false, commandsEnabled=false.
