@@ -11,3 +11,4 @@ ModifierParameter	ui/Components.kt	FIX-LATER: UI step (14)
 ObsoleteSdkInt	res/mipmap-anydpi-v26	ACCEPT: harmless resource qualifier
 UnusedResources	res/values/strings.xml	FIX-LATER: UI step (14)
 CustomX509TrustManager	core/LocalTls.kt	ACCEPT: the approved local-HTTPS design pins exactly one SPKI and checks validity dates; it never consults or widens the platform store; OkHttp hostname verification stays on; covered by LocalHttpsTest against the real host
+WebViewClientOnReceivedSslError	ui/ServerWebScreen.kt	ACCEPT: the host certificate is self-signed by design; proceed only when its key equals the key this phone is pinned to, for the paired host (WebViewRules.acceptCertificate, unit tested); anything else is cancelled
