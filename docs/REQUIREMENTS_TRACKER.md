@@ -235,3 +235,9 @@ Owner wrote (chat): do not worry about the Claude API cost; focus on learning as
 
 ## 12 Dec 20:36 PKT - owner: "I have my yes on all"
 Recorded as a general go-ahead for the remaining planned work. It does NOT remove the conditions the owner set himself: external audits must pass before any release; failure tests, reviewed sender and a watched read-only Tuya test come before any physical breaker test; AI live switch (INTENSIVE_LIVE_ENABLED) stays OFF until the owner turns it on. Flags stay OFF: enabled=false, breakerSwitchingApproved=false, commandsEnabled=false. Proceeding now with: capped AI learning (advice only), backup setup, read-only Tuya test, breaker read-back adapter, audit package.
+
+## 12 Dec 20:45 PKT - owner: "You can turn it on, i am allowing you, buget is 100usd but only for 25 days from today"
+- Owner told me in plain words to turn the AI live switch (`INTENSIVE_LIVE_ENABLED`) ON. Done through the non-secret drop-in (`scripts/vm_config.sh`).
+- Budget: US$100 total, valid 25 days from 12 Dec 2026 (ends 6 Jan 2027). Use this as the campaign allowance and expiry.
+- The campaign itself still has to be authorized by the owner on the server page (his five confirmations). I cannot do that for him.
+- Still true: AI is advice only; it never issues electrical commands; breaker flags stay OFF.

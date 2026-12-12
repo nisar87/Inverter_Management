@@ -1,6 +1,6 @@
 #!/bin/bash
 # Adds the NON-SECRET settings for the new features as a systemd drop-in. Nothing secret, nothing is started.
-# Backup stays OFF (BACKUP_ENABLED not set). AI stays as in server.env. Run: bash vm_config.sh
+# Backup stays OFF (BACKUP_ENABLED not set). AI live switch ON by owner order 12 Dec 20:45 (advice only; campaign still needs his page approval).
 set -eu
 D=/etc/systemd/system/solar-master.service.d
 sudo mkdir -p "$D"
@@ -17,6 +17,7 @@ Environment=METER_LIMIT=170
 Environment=METER_READING_DAY=28
 Environment=METER_START_DATE=2026-12-12
 Environment=BACKUP_DIR=/var/lib/solar-master
+Environment=INTENSIVE_LIVE_ENABLED=1
 CONF
 sudo systemctl daemon-reload
 echo "settings written to $D/features.conf (no secrets). Service not started."
