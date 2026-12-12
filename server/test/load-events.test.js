@@ -1,0 +1,27 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert');
+const {LoadLog,heavyEpisodes,report}=require('../load-events');
+const M=60000,T0=1_800_000_000_000;
+const mk=(loads)=>loads.map((l,i)=>({t:T0+i*M,load:l,pv:0}));
+test('finds start, length and peak of heavy periods',()=>{
+  const e=heavyEpisodes(mk([500,2000,2500,1800,400,400,400,400,400,400,400,3000,3100,300]),1500);
+  assert.equal(e.length,2);assert.equal(e[0].minutes,3);assert.equal(e[0].peakW,2500);assert.equal(e[0].start,T0+M);
+  assert.equal(e[1].minutes,2);
+});
+test('a one-minute spike is ignored, a short dip does not split a period',()=>{
+  assert.equal(heavyEpisodes(mk([500,2000,500,500,500,500,500,500,500]),1500).length,0);
+  assert.equal(heavyEpisodes(mk([2000,2000,900,2000,2000]),1500).length,1);
+});
+test('report keeps peaks when thinning and reads bounds safely',()=>{
+  const log=new LoadLog({now:()=>T0+2000*M});
+  for(let i=0;i<1000;i++)log.add(T0+i*M,i===800?4000:600,100);
+  const r=report(log,{hours:'junk',thresholdW:'x'});
+  assert.equal(r.hours,24);assert.equal(r.thresholdW,1500);assert.ok(r.points.length<=300);
+  assert.equal(Math.max(...r.points.map(p=>p.load)),4000);
+  assert.equal(r.hourly.length,24);
+});
+test('ignores bad samples and backwards time',()=>{
+  const log=new LoadLog({now:()=>T0+10*M});
+  log.add(T0,NaN,1);log.add(T0,100,1);log.add(T0-5,100,1);log.add(T0+M,-3,1);
+  assert.equal(log.points.length,1);
+});

@@ -5,10 +5,10 @@
 const BASE = 'https://smartsolar.net.pk/api/inverter/';
 
 class Poller {
-  constructor({ apiKey, fetchImpl = fetch, now = null, mono = null, intervalMs = 60_000, cooldownMs = () => 0, onCooldown = () => {} }) {
+  constructor({ apiKey, fetchImpl = fetch, now = null, mono = null, intervalMs = 60_000, cooldownMs = () => 0, onCooldown = () => {}, onSample = () => {} }) {
     this.apiKey = apiKey; this.fetch = fetchImpl; this.now = now || (() => Date.now()); this.intervalMs = intervalMs;
     this.mono = mono || (!now ? () => Number(process.hrtime.bigint() / 1_000_000n) : this.now);   // real runs use the monotonic clock (audit NEW-05)
-    this.cooldownMs = cooldownMs; this.onCooldown = onCooldown;
+    this.cooldownMs = cooldownMs; this.onCooldown = onCooldown; this.onSample = onSample;
     this.latest = null; this.error = null; this.pausedUntil = 0; this.pausedMono = 0; this.lastRun = null;
     this.history = []; // {t, pv, load, batt}, one per poll, last 24 h
   }
@@ -36,7 +36,7 @@ class Poller {
       const d = this.latest.data;
       const pv = num(d.PV_Watt), load = num(d.Output_Load_W), batt = num(d.Batt_Status);
       // Only a sample with real numbers counts towards energy; an unreadable one is not stored as zero.
-      if (pv !== null && load !== null) this.history.push({ t, pv, load, batt });
+      if (pv !== null && load !== null) { this.history.push({ t, pv, load, batt }); try { this.onSample(t, load, pv); } catch (_) { /* logging must never stop polling */ } }
       const cutoff = t - 24 * 3600_000;
       while (this.history.length && this.history[0].t < cutoff) this.history.shift();
       return 'ok';

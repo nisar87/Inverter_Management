@@ -8,6 +8,7 @@ sudo tee "$D/features.conf" >/dev/null <<'CONF'
 [Service]
 Environment=CONFIG_FILE=/var/lib/solar-master/config.jsonl
 Environment=PLAYBOOK_FILE=/var/lib/solar-master/playbook.json
+Environment=LOAD_LOG_FILE=/var/lib/solar-master/load-log.jsonl
 Environment=METER_ID=B
 Environment=METER_FILE=/var/lib/solar-master/meter-b.json
 Environment=METER_START_READING=13776
