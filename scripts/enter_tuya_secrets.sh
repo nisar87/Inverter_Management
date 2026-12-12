@@ -8,7 +8,8 @@ D="${SOLAR_PRIVATE_DIR:-$HOME/solar-master-private}"
 mkdir -p "$D" && chmod 700 "$D"
 F="$D/tuya.env"
 if [ -e "$F" ]; then echo "A saved entry already exists. Delete it yourself first if you want to replace it."; exit 1; fi
-read -r -s -p "Tuya Device ID (nothing will show as you type): " ID; echo
+if [ -s "$D/tuya_device_id.txt" ]; then ID="$(tr -d '\r\n ' < "$D/tuya_device_id.txt")"; echo "Using the Device ID already saved on this server."
+else read -r -s -p "Tuya Device ID (nothing will show as you type): " ID; echo; fi
 read -r -s -p "Tuya local key (16 characters, nothing will show): " KEY; echo
 read -r -s -p "Type the local key again to confirm: " KEY2; echo
 if [ "$KEY" != "$KEY2" ]; then echo "The two local keys did not match. Nothing saved."; exit 1; fi
