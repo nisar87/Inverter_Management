@@ -226,3 +226,9 @@ Owner wrote (chat): do not worry about the Claude API cost; focus on learning as
 - The server service is still STOPPED and not enabled, so nothing answers on 8443 yet.
 - When it runs, it uses HTTPS with its own pinned certificate and needs pairing and the passcode. No other ports were opened.
 - To undo: delete that rule in the Google Cloud console (VPC firewall rules).
+
+## Breaker read-back source - 12 Dec 2026 (finding)
+- The command sender needs an independent, non-cloud read-back after a switch. The Tuya cloud reply does not count.
+- Source chosen: the inverter's own "grid input present" signal from the Smart Solar vendor feed (the same signal control-logic already uses to catch sensor disagreement).
+- Limits: the vendor feed is polled about once a minute, so the read-back timeout must be about 3 minutes, not 15 seconds. A grid outage looks the same as an open breaker, so a mismatch always ends in a fault plus an alert, never in another command.
+- Not built yet: the adapter that turns that signal into `readBreaker()`, and a live check that the vendor signal changes within the timeout. No physical test until both exist.
