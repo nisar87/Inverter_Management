@@ -33,3 +33,12 @@ test('30 and 60 minute slots give average, peak and kWh',()=>{
   assert.equal(Math.max(...b.map(x=>x.peakW)),2000);
   assert.ok(buckets(mk([1000,1000]),30).length>=1);
 });
+test('series keeps every vendor field, averaged into slots, and ignores junk',()=>{
+  const {series,pickRow}=require('../load-events');
+  const row=pickRow({AC_Volt:'241.9 V',Output_Load_W:'272 W',Evil:'9',PV_Watt:'bad'});
+  assert.deepEqual(row,{AC_Volt:241.9,Output_Load_W:272});
+  const log=new LoadLog({now:()=>T0+10*M});
+  for(let i=0;i<10;i++)log.add(T0+i*M,100+i,0,{Output_Load_W:String(100+i),Batt_Volt:'27.0 V'});
+  const s=series(log.between(T0,T0+9*M),5);
+  assert.ok(s.length<=5&&s.length>=1);assert.equal(s[0].Batt_Volt,27);
+});

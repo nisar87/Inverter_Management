@@ -36,7 +36,7 @@ class Poller {
       const d = this.latest.data;
       const pv = num(d.PV_Watt), load = num(d.Output_Load_W), batt = num(d.Batt_Status);
       // Only a sample with real numbers counts towards energy; an unreadable one is not stored as zero.
-      if (pv !== null && load !== null) { this.history.push({ t, pv, load, batt }); try { this.onSample(t, load, pv); } catch (_) { /* logging must never stop polling */ } }
+      if (pv !== null && load !== null) { this.history.push({ t, pv, load, batt }); try { this.onSample(t, load, pv, d); } catch (_) { /* logging must never stop polling */ } }
       const cutoff = t - 24 * 3600_000;
       while (this.history.length && this.history[0].t < cutoff) this.history.shift();
       return 'ok';

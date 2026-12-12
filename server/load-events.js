@@ -3,7 +3,13 @@
 // A small append-only file keeps one sample per minute for up to 60 days, so the report is not
 // lost when the server restarts. Heavy load = load at or above a threshold (watts) for a while.
 const fs = require('fs');
-const DAY = 86400000, KEEP_MS = 60 * DAY, GAP_MS = 5 * 60000;
+const DAY = 86400000, KEEP_MS = 14 * DAY, GAP_MS = 5 * 60000;
+// Vendor fields kept for the charts (numbers only). Anything else is ignored.
+const FIELDS = ['AC_Volt','AC_Freq','AC_Watt','AC_Amp','Output_Volt','Output_Freq','PV_Volt','PV_Watt','PV_Amp','PV_Efi',
+  'Output_Load_W','Output_Load_VA','Output_Load_P','Output_Load_A','Batt_Volt','Batt_Status','Batt_Charge_A','Batt_Charge_W',
+  'Batt_Discharge_A','Batt_Discharge_W'];
+const numOf = v => { const t = String(v ?? '').trim(); return /^-?\d+(\.\d+)?/.test(t) ? parseFloat(t) : null; };
+const pickRow = d => { const r = {}; if (d && typeof d === 'object') for (const k of FIELDS) { const n = numOf(d[k]); if (n !== null && Number.isFinite(n)) r[k] = n; } return r; };
 
 class LoadLog {
   constructor({ file = null, now = Date.now } = {}) {
@@ -11,22 +17,23 @@ class LoadLog {
     if (file && fs.existsSync(file)) {
       const cutoff = now() - KEEP_MS;
       for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-        try { const p = JSON.parse(line); if (Number.isFinite(p.t) && Number.isFinite(p.load) && p.t >= cutoff) this.points.push({ t: p.t, load: p.load, pv: Number.isFinite(p.pv) ? p.pv : null }); } catch (_) { /* skip a torn line */ }
+        try { const p = JSON.parse(line); if (Number.isFinite(p.t) && Number.isFinite(p.load) && p.t >= cutoff) this.points.push({ t: p.t, load: p.load, pv: Number.isFinite(p.pv) ? p.pv : null, row: p.row && typeof p.row === 'object' ? p.row : {} }); } catch (_) { /* skip a torn line */ }
       }
       this.points.sort((a, b) => a.t - b.t);
       try { fs.writeFileSync(file, this.points.map(p => JSON.stringify(p)).join('\n') + (this.points.length ? '\n' : '')); } catch (_) { /* keep running in memory */ }
     }
   }
-  add(t, load, pv) {
+  add(t, load, pv, data) {
     if (!Number.isFinite(t) || !Number.isFinite(load) || load < 0) return;
     const last = this.points[this.points.length - 1];
     if (last && t <= last.t) return;
-    const p = { t, load, pv: Number.isFinite(pv) ? pv : null };
+    const p = { t, load, pv: Number.isFinite(pv) ? pv : null, row: pickRow(data) };
     this.points.push(p);
     if (this.file) try { fs.appendFileSync(this.file, JSON.stringify(p) + '\n'); } catch (_) { /* memory still has it */ }
     const cutoff = t - KEEP_MS;
     while (this.points.length && this.points[0].t < cutoff) this.points.shift();
   }
+  between(from, to) { return this.points.filter(p => p.t >= from && p.t <= to); }
   since(ms) { const from = this.now() - ms; return this.points.filter(p => p.t >= from); }
 }
 
@@ -87,8 +94,20 @@ function buckets(points, minutes) {
     pvAvgW: b.pvN ? Math.round(b.pvSum / b.pvN) : null, kwh: +(b.sum / b.n * minutes / 60000).toFixed(2) }));
 }
 
+/** Chart series for the page: every field, averaged into at most `max` slots (so a whole day stays light). */
+function series(points, max = 300) {
+  const size = Math.max(1, Math.ceil(points.length / max)), out = [];
+  for (let i = 0; i < points.length; i += size) {
+    const b = points.slice(i, i + size), acc = {}, cnt = {};
+    for (const p of b) for (const [k, v] of Object.entries(p.row || {})) { acc[k] = (acc[k] || 0) + v; cnt[k] = (cnt[k] || 0) + 1; }
+    const row = {}; for (const k of Object.keys(acc)) row[k] = +(acc[k] / cnt[k]).toFixed(2);
+    out.push({ t: b[Math.floor(b.length / 2)].t, ...row });
+  }
+  return out;
+}
+
 function report(log, { hours = 24, thresholdW = 1500, tzOffsetMin = 300, bucketMin = 0 } = {}) {
-  const h = Math.min(60 * 24, Math.max(1, Number(hours) || 24));
+  const h = Math.min(14 * 24, Math.max(1, Number(hours) || 24));
   const th = Math.min(10000, Math.max(100, Number(thresholdW) || 1500));
   const pts = log.since(h * 3600000);
   const episodes = heavyEpisodes(pts, th);
@@ -101,4 +120,4 @@ function report(log, { hours = 24, thresholdW = 1500, tzOffsetMin = 300, bucketM
   };
 }
 
-module.exports = { LoadLog, heavyEpisodes, hourly, downsample, buckets, report };
+module.exports = { LoadLog, heavyEpisodes, hourly, downsample, buckets, series, pickRow, FIELDS, report };

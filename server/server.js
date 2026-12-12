@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
-const { LoadLog, report: loadReport } = require('./load-events');
+const { LoadLog, report: loadReport, series: loadSeries } = require('./load-events');
 const { Pairing } = require('./pairing');
 const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
@@ -25,7 +25,7 @@ const { createOpenAiProvider } = require('./ai-openai');
 
 function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
-  const poller = new Poller({ apiKey, fetchImpl, now, onSample: (t, l, pv) => loadLog.add(t, l, pv), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
+  const poller = new Poller({ apiKey, fetchImpl, now, onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -374,6 +374,14 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
+    if (req.method === 'GET' && req.url.startsWith('/api/series')) {
+      const q = new URL(req.url, 'http://x').searchParams, nowMs = (now || Date.now)();
+      const mins = Math.min(14 * 1440, Math.max(5, Number(q.get('minutes')) || 60));
+      let to = Number(q.get('to')) || nowMs, from = Number(q.get('from')) || to - mins * 60000;
+      if (!(from < to) || to - from > 14 * 86400000) { from = nowMs - mins * 60000; to = nowMs; }
+      const pts = loadLog.between(from, to);
+      return send(res, 200, { from, to, samples: pts.length, firstAt: loadLog.points.length ? loadLog.points[0].t : null, series: loadSeries(pts) });
+    }
     if (req.method === 'GET' && req.url.startsWith('/api/loads')) {
       const q = new URL(req.url, 'http://x').searchParams;
       return send(res, 200, loadReport(loadLog, { hours: q.get('hours'), thresholdW: q.get('threshold'), bucketMin: q.get('bucket') }));
