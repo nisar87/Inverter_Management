@@ -22,7 +22,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -305,6 +305,19 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         }
         return send(res, 404, { error: 'Not found' });
       }
+      // Non-secret settings (versioned, journaled). The phone reads them and writes with the version it saw; a stale write gets 409.
+      if (req.url === '/api/device/config') {
+        if (!configSync) return send(res, 404, { error: 'Settings sync is not configured' });
+        if (req.method === 'GET') return send(res, 200, configSync.get());
+        if (req.method === 'POST') {
+          let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+          if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          const r = configSync.propose(b.expectedVersion, b.patch || {}, me);
+          if (r.status === 'ok') return send(res, 200, { version: r.version, values: r.values });
+          if (r.status === 'conflict') return send(res, 409, { version: r.version, values: r.values, ownerMustSet: configSync.get().ownerMustSet });
+          return send(res, r.status === 'invalid' ? 400 : 503, { reason: r.reason || r.status });
+        }
+      }
       if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0, ...(tls ? { installation: tls.installation } : {}) });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
@@ -427,7 +440,11 @@ if (require.main === module) {
     const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: cap });
     ai = { budget, advisor: Object.assign(new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }), { providerName: 'openai', modelName: e.AI_MODEL }) };
   }
-  const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
+  // Optional controller lease: off unless AUTHORITY_LEASE_MS is a positive whole number of milliseconds.
+  const leaseMs = /^[1-9]\d*$/.test(e.AUTHORITY_LEASE_MS || '') ? Number(e.AUTHORITY_LEASE_MS) : null;
+  const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl'), leaseMs });
+  const { ConfigSync } = require('./config-sync');
+  const configSync = new ConfigSync({ file: e.CONFIG_FILE || path.join(__dirname, 'config.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy , accountOf: (m) => (typeof billing !== 'undefined' && billing ? billing.accountOf(m) : null) });
   const pairing = new Pairing({ authority });
   const history = new MinuteHistory({file:e.MINUTE_HISTORY_FILE || path.join(__dirname,'minute-history.jsonl'),
@@ -465,7 +482,7 @@ if (require.main === module) {
   const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,vaultState,openAiConfigured:!!ai?.advisor.enabled,
     defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl'),
     markerFile:vaultStateFile(e)+'.intensive-authorized'});
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
