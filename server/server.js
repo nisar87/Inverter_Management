@@ -23,9 +23,9 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
+function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
-  const poller = new Poller({ apiKey, fetchImpl, now, onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
+  const poller = new Poller({ apiKey, fetchImpl, now, intervalMs: pollMs, onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -460,6 +460,8 @@ if (require.main === module) {
   const envFile = process.env.SOLAR_ENV_FILE || (fs.existsSync('/etc/solar-master/server.env') ? '/etc/solar-master/server.env' : null);
   if (envFile) { try { require('./env-file').load(envFile); } catch (err) { console.error('Configuration file refused: ' + err.message); process.exit(1); } }
   const apiKey = process.env.SOLAR_API_KEY, hash = process.env.PASSCODE_HASH;
+  // How often the host asks the vendor. Default one a minute; the owner may lower it (never below 5 seconds). Saved history stays one point a minute.
+  const pollMs = Math.max(5_000, Math.min(60_000, Number(process.env.POLL_INTERVAL_MS) || 60_000));
   // SOLAR_API_KEY is optional: without it the host never contacts the vendor and phones rely on the master phone's telemetry.
   if (!hash) { console.error('Set PASSCODE_HASH.'); process.exit(1); }
   const e = process.env;
@@ -528,14 +530,14 @@ if (require.main === module) {
   let meter = null, playbook = null;
   try { meter = buildMeter(e); } catch (err) { console.error('Meter tracker not started: ' + String(err.message).slice(0, 120)); }
   try { playbook = buildPlaybook(e); } catch (err) { console.error('Playbook not started: ' + String(err.message).slice(0, 120)); }
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) });
+  const { server, tickVendor } = create({ pollMs, apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
     try { tls.completeRotationIfDue(); tls.ensureCertificate(); server.setSecureContext(tls.serverOptions()); }
     catch (err) { console.error('TLS maintenance failed: ' + err.message); }
   }, 86_400_000);
-  setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
+  setInterval(tickVendor, Math.min(15_000, pollMs)); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
   server.listen(process.env.PORT || (tls ? 8443 : 8080), bind, () => console.log('Solar Master server listening'));
 }

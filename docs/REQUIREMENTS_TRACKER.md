@@ -256,3 +256,7 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 ## 12 Dec 22:10 PKT - Server tab in the phone app
 - New "Server" tab: the live page inside the app (WebView), signed in by the phone's saved link, no passcode. Read-only token (24 h), live-data routes only; owner routes (campaign, enroll, revoke) stay passcode-only.
 - WebView accepts the self-signed host only when its key matches the key this phone is pinned to; it never leaves the paired host.
+
+## 12 Dec 22:15 PKT - owner: poll the inverter every 5 seconds
+- Owner chose 5 seconds ("5sec would be sweet spot"); he believes the vendor allows up to about 30 requests a minute. Not confirmed from a vendor document.
+- Server now polls every `POLL_INTERVAL_MS` (set to 5000). The live view updates each time; saved history and energy totals stay at one point a minute. A vendor 403 still pauses polling 65 minutes and a 429 is honoured, so the server backs off by itself.
