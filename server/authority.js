@@ -32,11 +32,16 @@ class Authority {
    * @param now  wall clock, journaled and used for transfer expiry only
    * @param mono monotonic clock for heartbeat age and host uptime. Defaults to the process monotonic clock; when a test
    *             injects only [now] it serves both, which keeps rollback behaviour testable.
+   * @param leaseMs optional (off by default). When set, a controller that has not renewed (heartbeat) within leaseMs
+   *             lapses: nobody may act until an owner takeover or a completed transfer names a controller again.
    */
-  constructor({ file, now = Date.now, mono }) {
+  constructor({ file, now = Date.now, mono, leaseMs = null }) {
+    if (leaseMs != null && !(Number.isFinite(leaseMs) && leaseMs > 0)) throw new Error('leaseMs must be a positive number');
+    this.leaseMs = leaseMs; this.lapsed = false;
     this.file = file; this.now = now;
     this.mono = mono || (now === Date.now ? monoNow : now);
     this.startedAt = this.mono();
+    this.leaseAt = this.startedAt; this.monoHigh = this.startedAt;   // last renewal and highest clock reading seen (lease only)
     this.collectorFence = null; this.collectorChangedAt = this.startedAt;
     this.devices = new Map();            // id -> { name, enrolledAt, revoked, tokenHash }
     this.byToken = new Map();            // tokenHash -> id (active devices only)
@@ -109,10 +114,10 @@ class Authority {
         const d = this.devices.get(e.id);
         if (d) { d.revoked = true; this.byToken.delete(d.tokenHash); }
         if (this.transfer && (this.transfer.from === e.id || this.transfer.to === e.id)) { this.transfer = null; this.generation++; }
-        if (this.controllerId === e.id) { this.controllerId = null; this.generation++; this.heartbeatState = null; }
+        if (this.controllerId === e.id) { this.controllerId = null; this.generation++; this.heartbeatState = null; this._leaseReset(); }
         break;
       }
-      case 'controller': this.controllerId = e.id; this.generation = e.gen; this.transfer = null; this.heartbeatState = null; break;
+      case 'controller': this.controllerId = e.id; this.generation = e.gen; this.transfer = null; this.heartbeatState = null; this._leaseReset(); break;
       // Starting and ending a transfer both advance the generation, so anything the old controller prepared or was
       // authorized before the change is fenced, and it must announce itself again under the new generation.
       case 'transfer': this.transfer = { from: e.from, to: e.to, nonce: e.nonce, at: e.at }; this.generation++; break;
@@ -172,6 +177,16 @@ class Authority {
     return { ok: true };
   }
 
+  // Lease helpers. Time never goes backwards here: the highest clock reading seen is used, and a lapse is a latch that
+  // only a new controller clears, so a clock that steps back cannot bring an expired lease back to life.
+  _leaseNow() { this.monoHigh = Math.max(this.monoHigh, this.mono()); return this.monoHigh; }
+  _leaseReset() { this.lapsed = false; this.leaseAt = this._leaseNow(); }
+  _lapsed() {
+    if (this.leaseMs == null || this.controllerId == null) return false;
+    if (!this.lapsed && this._leaseNow() - this.leaseAt > this.leaseMs) this.lapsed = true;
+    return this.lapsed;
+  }
+
   _age() {
     if (!this.heartbeatState) return null;
     return this.mono() - this.heartbeatState.at;          // negative only if the injected/monotonic clock went backwards
@@ -189,9 +204,9 @@ class Authority {
   status() {
     return {
       controllerId: this.controllerId, generation: this.generation,
-      state: this.corrupt ? 'journal_corrupt' : this.fault ? 'journal_fault' : this.transfer ? 'transferring' : this.controllerId ? 'active' : 'vacant',
+      state: this.corrupt ? 'journal_corrupt' : this.fault ? 'journal_fault' : this._lapsed() ? 'lapsed' : this.transfer ? 'transferring' : this.controllerId ? 'active' : 'vacant',
       heartbeatAgeMs: this._age(),
-      controllerHealthy: !this.corrupt && !this.fault && this.controllerId != null && this._fresh() && !this.transfer,
+      controllerHealthy: !this.corrupt && !this.fault && !this._lapsed() && this.controllerId != null && this._fresh() && !this.transfer,
       intent: { ...this.intent },
     };
   }
@@ -199,6 +214,8 @@ class Authority {
   heartbeat(id, generation) {
     const g = this._guard(); if (g) return g;
     if (this.controllerId == null || id !== this.controllerId || generation !== this.generation) return { ok: false, reason: 'not_controller' };
+    if (this._lapsed()) return { ok: false, reason: 'lease_lapsed' };
+    if (this.leaseMs != null) this.leaseAt = this._leaseNow();
     if(!this._fresh())this.heartbeatRun++;
     this.heartbeatState = { at: this.mono(), gen: this.generation };
     return { ok: true };
@@ -221,6 +238,7 @@ class Authority {
     const g = this._guard(); if (g) return g;
     if (!this._active(id) || id !== this.controllerId || generation !== this.generation)
       return { ok: false, reason: 'not_controller' };
+    if (this._lapsed()) return { ok: false, reason: 'lease_lapsed' };
     if (this.transfer || !this._fresh()) return { ok: false, reason: 'authority_unhealthy' };
     const t = this.mono();
     if (!Number.isSafeInteger(t) || t < this.startedAt || t < this.collectorChangedAt)
@@ -244,6 +262,7 @@ class Authority {
   beginTransfer(from, to) {
     const g = this._guard(); if (g) return g;
     if (this.controllerId == null || from !== this.controllerId) return { ok: false, reason: 'not_controller' };
+    if (this._lapsed()) return { ok: false, reason: 'lease_lapsed' };
     if (!this._active(to) || to === from) return { ok: false, reason: 'invalid_target' };
     if (this._transferLive()) return { ok: false, reason: 'transfer_in_progress' };
     const nonce = crypto.randomBytes(12).toString('hex');
@@ -313,6 +332,7 @@ class Authority {
     if (this.fault) return { allowed: false, reason: 'journal_fault' };
     if (this.controllerId == null || !this._active(this.controllerId)) return { allowed: false, reason: 'no_controller' };
     if (deviceId !== this.controllerId || controllerGeneration !== this.generation) return { allowed: false, reason: 'not_controller' };
+    if (this._lapsed()) return { allowed: false, reason: 'lease_lapsed' };
     if (this._transferLive()) return { allowed: false, reason: 'transfer_in_progress' };
     const age = this._age();
     if (age != null && age < 0) return { allowed: false, reason: 'clock_rollback' };
