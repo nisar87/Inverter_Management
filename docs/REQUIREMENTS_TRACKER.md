@@ -232,3 +232,6 @@ Owner wrote (chat): do not worry about the Claude API cost; focus on learning as
 - Source chosen: the inverter's own "grid input present" signal from the Smart Solar vendor feed (the same signal control-logic already uses to catch sensor disagreement).
 - Limits: the vendor feed is polled about once a minute, so the read-back timeout must be about 3 minutes, not 15 seconds. A grid outage looks the same as an open breaker, so a mismatch always ends in a fault plus an alert, never in another command.
 - Not built yet: the adapter that turns that signal into `readBreaker()`, and a live check that the vendor signal changes within the timeout. No physical test until both exist.
+
+## 12 Dec 20:36 PKT - owner: "I have my yes on all"
+Recorded as a general go-ahead for the remaining planned work. It does NOT remove the conditions the owner set himself: external audits must pass before any release; failure tests, reviewed sender and a watched read-only Tuya test come before any physical breaker test; AI live switch (INTENSIVE_LIVE_ENABLED) stays OFF until the owner turns it on. Flags stay OFF: enabled=false, breakerSwitchingApproved=false, commandsEnabled=false. Proceeding now with: capped AI learning (advice only), backup setup, read-only Tuya test, breaker read-back adapter, audit package.
