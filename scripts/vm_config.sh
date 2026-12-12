@@ -18,6 +18,10 @@ Environment=METER_READING_DAY=28
 Environment=METER_START_DATE=2026-12-12
 Environment=BACKUP_DIR=/var/lib/solar-master
 Environment=INTENSIVE_LIVE_ENABLED=1
+Environment=CLAUDE_MODEL=claude-sonnet-5-5
+Environment=CLAUDE_INPUT_USD_PER_MTOK=2
+Environment=CLAUDE_OUTPUT_USD_PER_MTOK=10
+Environment=INTENSIVE_LEDGER_FILE=/var/lib/solar-master/intensive-campaign.jsonl
 CONF
 sudo systemctl daemon-reload
 echo "settings written to $D/features.conf (no secrets). Service not started."
