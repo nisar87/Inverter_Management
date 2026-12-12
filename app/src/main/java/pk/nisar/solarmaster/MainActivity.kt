@@ -58,6 +58,9 @@ fun Root(startTab: Int = 0) {
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
     val paired = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.configured }
     val shown = hasKey || Demo.on || paired
+    // A pairing link from the server page opens straight on the screen where the owner checks it and joins.
+    val incomingLink by pk.nisar.solarmaster.data.DeviceLinkRepository.incomingPairing.collectAsState()
+    LaunchedEffect(incomingLink) { if (incomingLink != null && shown) { tab = 3; settingsOpen = false } }
 
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
@@ -108,8 +111,9 @@ fun Root(startTab: Int = 0) {
                     }
                 }
                 NavigationBar(containerColor = C.card, tonalElevation = 0.dp) {
-                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity", Ic.Pulse to "Server")
-                        .forEachIndexed { i, (icon, label) ->
+                    // Shown order: Home, Live, Energy, Activity. The numbers are the old tab numbers, so every link into a screen still works.
+                    listOf(Triple(0, Ic.Home, "Home"), Triple(3, Ic.Pulse, "Live"), Triple(1, Ic.Energy, "Energy"), Triple(2, Ic.Alerts, "Activity"))
+                        .forEach { (i, icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
                                 onClick = { if (i != tab) { activityStart = 0; energyStart = 0 }; tab = i; settingsOpen = false },

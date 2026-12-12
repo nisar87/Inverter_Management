@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,11 +51,14 @@ fun Onboarding() {
     var key by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center) {
         AppIcon(Ic.Sun, C.solar, 54)
         Text("Solar Master", color = C.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        Text("Connect to your server, or use your own inverter key.", color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+        JoinInstallation()
+        Text("No server? Use your inverter key", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 28.dp))
         Text("Paste the API key from iSetting → API Access. It is stored encrypted on this phone only.",
-            color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp))
+            color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
         OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("API key") }, singleLine = true,
             modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
         Spacer(Modifier.height(16.dp))
@@ -68,7 +72,6 @@ fun Onboarding() {
             }
         }) { Text(if (busy) "Checking…" else "Connect") }
         if (msg != null) Text(msg!!, color = C.danger, modifier = Modifier.padding(top = 12.dp))
-        JoinInstallation()
     }
 }
 
@@ -81,15 +84,13 @@ fun JoinInstallation() {
     val scope = rememberCoroutineScope()
     val incoming by pk.nisar.solarmaster.data.DeviceLinkRepository.incomingPairing.collectAsState()
     var code by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(incoming) { incoming?.let { code = it.toUri() } }
-    Text("Already set up on another phone?", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 28.dp))
-    Text("On the master phone open Activity → Phones → Add a phone, then open the link or paste the code here. No keys are needed on this phone.",
+    Text("Have a link or code?", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 24.dp))
+    Text("Your server page makes it: Add a phone, then Make link. Opening the link fills this box for you.",
         color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-    OutlinedTextField(value = code, onValueChange = { code = it.take(400) }, label = { Text("Pairing code or link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    OutlinedTextField(value = code, onValueChange = { code = it.take(400) }, label = { Text("Link or code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     // Local HTTPS: the owner compares the host's complete fingerprint with the one the host shows before this phone trusts it.
     val parsed = remember(code) { pk.nisar.solarmaster.core.PairingLinks.parse(code) }
     var fingerprintChecked by remember(code) { mutableStateOf(false) }
@@ -100,13 +101,13 @@ fun JoinInstallation() {
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.semantics { contentDescription = "Host fingerprint" })
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = fingerprintChecked, onCheckedChange = { fingerprintChecked = it })
-            Text("Every group matches the fingerprint the host shows", color = C.dim, fontSize = 13.sp)
+            Text("It matches the fingerprint on my server page", color = C.dim, fontSize = 13.sp)
         }
     }
     Button(enabled = code.isNotBlank() && !busy && (!needsFingerprint || fingerprintChecked), modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 8.dp), onClick = {
         busy = true; msg = null
         scope.launch {
-            val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.pair(code, name) }
+            val r = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.pair(code, "My phone") }
             msg = r ?: "Joined."; busy = false
             if (r == null) { code = ""; Store.bump() }
         }
@@ -137,6 +138,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
             Pill("Update available",C.accent,Modifier.padding(bottom=8.dp),onClick=onSettings)
         if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
             "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
+        HomeHero(power,err!=null)
         ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
         ServerAttentionBanner() // hidden unless the server, backup or meter needs attention
         // LAI-13: the attention centre also says when backups need the owner (for example, Drive access was withdrawn).
@@ -177,6 +179,22 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
                 }
             }
         }
+    }
+}
+
+/** One plain line at the very top: is everything fine right now? Display only. */
+@Composable
+private fun HomeHero(power: pk.nisar.solarmaster.core.HomePower, connectionProblem: Boolean) {
+    val q = power.quality
+    val (head, sub, col) = when {
+        connectionProblem || q == pk.nisar.solarmaster.core.HomeReadingQuality.UNAVAILABLE || q == pk.nisar.solarmaster.core.HomeReadingQuality.STALE ->
+            Triple("Needs attention", "Readings are old or missing. Check the internet and the inverter.", C.warn)
+        q == pk.nisar.solarmaster.core.HomeReadingQuality.PARTIAL -> Triple("Mostly fine", "Some readings are missing right now.", C.warn)
+        else -> Triple("All good", "Live readings are coming in.", C.batt)
+    }
+    GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Text(head, color = col, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(sub, color = C.dim, fontSize = T.body, modifier = Modifier.padding(top = 2.dp))
     }
 }
 

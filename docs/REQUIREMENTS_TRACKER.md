@@ -270,3 +270,8 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 ## 13 Dec 01:45 PKT - phone linking for a local (self-signed) server
 - Linking by address and passcode only works for a public HTTPS server. Our server uses its own certificate, so the phone must be paired from a one-time link that carries the host key.
 - Added "Add a phone" to the server page (owner passcode session only, hidden in the read-only view). Fixed the Server tab hint (Activity, then Phones).
+
+## 13 Dec 02:00 PKT - simpler app flow (owner: "all application need to rethink and better design without changing core logic")
+- Owner said the device/phone linking and the app overall are too complicated for a normal person.
+- Done in source (screens only, no core logic): bottom tabs now Home, Live, Energy, Activity (Live is second); one plain "All good / Needs attention" line at the top of Home; the Live tab shows three plain steps and one big "Open my server page" button when the phone is not linked; a pairing link opens the Live tab by itself; the Join box has no name field and plain words; first-start screen puts "connect to your server" first; the address+passcode form is under "Advanced".
+- Not yet verified on a real phone (needs a new app build and the owner's signing approval).
