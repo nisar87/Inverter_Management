@@ -20,7 +20,7 @@ apply)
   if ( cd "$T/server" && node --test test/*.test.js ./*.test.js 2>&1 | grep -q '^# fail 0' ); then echo "tests ok"; else echo "TESTS FAILED - nothing changed"; exit 2; fi
   B="/opt/solar-master/backup-server-$(date +%Y%m%d-%H%M%S).tar.gz"
   echo "== backup -> $B"; sudo tar -czf "$B" -C /opt/solar-master server
-  echo "== copying new code over old (nothing deleted)"; sudo cp -a "$T/server/." "$DIR/"; sudo chown -R solar-master:solar-master "$DIR"
+  echo "== copying new code over old (nothing deleted)"; sudo cp -a "$T/server/." "$DIR/"; sudo chown -R root:root "$DIR"
   echo "$SHA" | sudo tee "$DIR/DEPLOYED_COMMIT" >/dev/null
   echo "done. service not started.";;
 *) echo "usage: inspect | apply <sha>"; exit 1;;
