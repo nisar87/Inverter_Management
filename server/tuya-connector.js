@@ -83,7 +83,11 @@ class Ledger {
     this.seq = v.ok ? v.count : 0;
     this.lastHash = v.ok ? v.lastHash : GENESIS;
     this.results = new Map(); // idempotency key -> last result data
-    if (v.ok) for (const e of v.entries) if (e.type === 'result' && e.data.key) this.results.set(e.data.key, e.data);
+    this.pending = new Set(); // keys with a request but no result yet (outcome unknown, e.g. after a restart)
+    if (v.ok) for (const e of v.entries) {
+      if (e.type === 'request' && e.data.key) this.pending.add(e.data.key);
+      if (e.type === 'result' && e.data.key) { this.results.set(e.data.key, e.data); this.pending.delete(e.data.key); }
+    }
   }
   // Fails closed: if the chain is broken nothing more is written (and commands are refused by the connector).
   append(type, data) {
@@ -94,7 +98,8 @@ class Ledger {
     const fd = fs.openSync(this.file, 'a', 0o600);
     try { fs.writeSync(fd, JSON.stringify({ ...body, prev: this.lastHash, hash }) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     this.seq = body.seq; this.lastHash = hash;
-    if (type === 'result' && data.key) this.results.set(data.key, data);
+    if (type === 'request' && data.key) this.pending.add(data.key);
+    if (type === 'result' && data.key) { this.results.set(data.key, data); this.pending.delete(data.key); }
   }
 }
 
@@ -228,7 +233,9 @@ function createConnector(opts) {
     for (const [code, r] of Object.entries(readings)) {
       const basis = r.sourceTs != null ? r.sourceTs : r.receivedTs;
       const ageMs = Math.max(0, now - basis);
-      values[code] = { value: r.value, source: r.source, sourceTs: r.sourceTs, receivedTs: r.receivedTs, ageMs, fresh: ageMs <= cfg.maxAgeMs };
+      // If our own clock is now earlier than when we received it, the clock stepped back: the true age is unknown, so not fresh.
+      const clockWentBack = now < r.receivedTs;
+      values[code] = { value: r.value, source: r.source, sourceTs: r.sourceTs, receivedTs: r.receivedTs, ageMs, fresh: !clockWentBack && ageMs <= cfg.maxAgeMs };
     }
     if (values.phase_a) values.phase_a.decoded = decodePhaseA(values.phase_a.value);
     const h = health();
@@ -254,6 +261,8 @@ function createConnector(opts) {
       return data;
     };
     if (prior) return { ...prior, duplicate: true };           // same key = same answer, nothing sent again
+    // A request with no result (still running, or the server died mid-command): the outcome is unknown, so never send again.
+    if (key && ledger.pending.has(key)) return { key, outcome: 'refused', reason: 'outcome-unknown', duplicate: true };
     try { ledger.append('request', { key, code, value: r.value, fence: r.fence, breakerSwitch: isBreaker }); }
     catch (e) { return { key, outcome: 'refused', reason: 'ledger-unavailable' }; }
     if (!key) return finish('refused', { reason: 'no-idempotency-key' });
