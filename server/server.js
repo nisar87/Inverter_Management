@@ -436,7 +436,7 @@ if (require.main === module) {
     file:e.BILLING_EVIDENCE_FILE||path.join(__dirname,'billing-evidence.jsonl'),streamId:history.streamId,
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
     lookupBill:(meter,date,account)=>shared.latestBillEvidence(meter,date,account)});
-  const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
+  const tuya = e.TUYA_DEVICE_ID && /^[\x21-\x7e]{16}$/.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
   // Transport (CP1 HTTPS amendments): exactly one explicit mode, never a silent plain-HTTP default.
   //  local: HTTPS with this host's own pinned certificate for HOST_NAMES (LAN), the default for a private installation.
   //  proxy: an existing public HTTPS installation behind a reverse proxy; plain HTTP is bound to 127.0.0.1 only.
