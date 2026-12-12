@@ -246,3 +246,9 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 - Server files confirm it: campaign ledger, witness, sealed finance copy and the authorized marker were written at 21:36 PKT.
 - Allowance and expiry were entered by the owner himself (target: US$100, ends no later than 6 Jan 2027). AI stays advice only; breaker flags stay OFF.
 - State now: waiting for qualified readings before the first paid request. Not yet verified: that a first Claude request succeeds and its cost is recorded.
+
+## 12 Dec 21:45 PKT - owner: release the app now, without waiting for outside audits
+- Owner answered "option A" (release without outside checks), adding: "app is not responsible for cut the power, it will be server things to do".
+- This replaces his earlier "no release until audits pass". Release still needs CI green and branch protection respected; no new signing certificate; main repo stays public.
+- Breaker/command flags stay OFF. The phone app never sends electrical commands; only the server can, and only behind its flags.
+- Owner wants no passcode typing each time: the app stays paired and connected to the server.
