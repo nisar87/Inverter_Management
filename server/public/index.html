@@ -46,6 +46,12 @@ label{display:block;margin:10px 0;font-size:14px}label input:not([type=checkbox]
 <div class="dim">Heavy periods, newest first</div>
 <div id="ld-list" class="small"></div>
 </section>
+<section id="phone" class="card" aria-labelledby="phone-title">
+<div class="bar">Add a phone</div>
+<p class="dim">Makes a one-time link for the Solar Master app. Open the link on your phone.</p>
+<button id="phone-make" type="button">Make link</button>
+<p id="phone-out" class="small" role="status"></p>
+</section>
 <section id="campaign" class="card" hidden aria-labelledby="campaign-title">
 <div class="bar">Intensive learning</div>
 <p id="campaign-state" role="status"></p><p id="campaign-info" class="small"></p>
@@ -76,6 +82,7 @@ let token=sessionStorage.getItem('t')||'';let RO=sessionStorage.getItem('ro')===
 if(typeof location!=='undefined'){const m=/^#ro=([a-f0-9]{48})$/.exec(location.hash);if(m){token=m[1];RO=true;sessionStorage.setItem('t',token);sessionStorage.setItem('ro','1');history.replaceState(null,'',location.pathname)}}
 const $=id=>document.getElementById(id);
 const request=async (p,body)=>{const r=await fetch(p,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(r.status===401){token='';sessionStorage.removeItem('t');sessionStorage.removeItem('ro');show();throw Error('Sign in first')}return {code:r.status,json:await r.json()}};
+try{if(RO)$('phone').hidden=true;$('phone-make').onclick=async()=>{const out=$('phone-out');out.textContent='Working...';let j=null;try{j=(await request('/api/authority/pair',{name:'phone'})).json}catch(_){}if(!j||!j.ok||!j.link){out.textContent='Could not make a link.';return}const a=document.createElement('a');a.href=j.link;a.textContent='Open in Solar Master app';a.style.cssText='display:block;font-size:1.2em;margin:8px 0';out.textContent='';out.append(a,'Code: '+j.code+(j.fingerprint?' | Fingerprint: '+j.fingerprint:''))}}catch(_){}
 const api=async p=>(await request(p)).json;
 let campaignSetup=null,campaignBusy=false;
 const money=v=>Number.isFinite(v)?'US$ '+(v/1000000).toFixed(2):'unavailable';

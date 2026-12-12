@@ -42,7 +42,7 @@ fun ServerWebScreen() {
         when {
             !linked -> Column(Modifier.padding(24.dp)) {
                 Text("Not linked to your server yet", color = C.text, fontSize = T.body)
-                Text("Open Settings, then Phones, and link this phone once. After that this tab opens by itself.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
+                Text("Open Activity, then Phones, and link this phone once. After that this tab opens by itself.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 6.dp))
             }
             loading -> Text("Opening your server\u2026", color = C.dim, fontSize = T.body, modifier = Modifier.padding(24.dp))
             s == null -> Column(Modifier.padding(24.dp)) {

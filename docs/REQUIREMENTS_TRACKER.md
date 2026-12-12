@@ -266,3 +266,7 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 - APK SolarMaster-1.0.502.apk, sha256 5c4c7a2e07a49665ae29f0ca7f0cecae5333931141030a0dc7d732118d8f8d52 (matches the release notes). Sent to the owner.
 - Server on the VM runs the same code (34c4aa2) with 5-second polling and the AI live switch ON; breaker/command flags OFF.
 - NOT yet verified: the app on a real phone (Server tab, linking, read-only page token), the first paid AI request, real inverter 5-second polling cadence.
+
+## 13 Dec 01:45 PKT - phone linking for a local (self-signed) server
+- Linking by address and passcode only works for a public HTTPS server. Our server uses its own certificate, so the phone must be paired from a one-time link that carries the host key.
+- Added "Add a phone" to the server page (owner passcode session only, hidden in the read-only view). Fixed the Server tab hint (Activity, then Phones).
