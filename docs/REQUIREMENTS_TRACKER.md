@@ -281,3 +281,8 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 - Done in source: Live page table refreshes every 5 s and shows a "checked" clock; a phone linked to the server reads the inverter record from the server (`/api/device/vendor/status`) and graph points from a new `/api/device/series` route; every direct inverter-service call is refused on a linked phone (`SolarApi.exec`). Home now shows one status line, an animated power-flow picture (solar, grid, house, battery) and a battery bar; everything else is under "Details".
 - Screenshots: `tools/shots.sh` now captures every tab and sub-screen in dark and light (workflow "Screenshots").
 - Not yet verified on a real phone: new build not released; the app side compiled only in CI.
+
+## 13 Dec 04:10 PKT - vendor block after 5-second polling
+- Owner: graphs and the live table stopped at about 03:00; every range showed nothing newer.
+- Evidence: the last saved reading was about 59 minutes old; the host had been asking the vendor every 5 seconds since 12 Dec ~22:20 PKT. The most likely cause is the vendor's 403 rule (65-minute block). Not confirmed from the vendor's own words (the server did not log it).
+- Fix: the poll interval goes back to 60 s (`POLL_INTERVAL_MS=60000`); a 403/429 pause is now saved in `vendor-pause.json` so a restart cannot send a request during a block; pauses are written to the journal; the page shows "Vendor requests resume at HH:MM". The 5-second wish stays unproven: do not raise it again without the vendor's documented limit.

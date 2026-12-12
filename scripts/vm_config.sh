@@ -18,7 +18,8 @@ Environment=METER_READING_DAY=28
 Environment=METER_START_DATE=2026-12-12
 Environment=BACKUP_DIR=/var/lib/solar-master
 Environment=INTENSIVE_LIVE_ENABLED=1
-Environment=POLL_INTERVAL_MS=5000
+Environment=POLL_INTERVAL_MS=60000
+Environment=VENDOR_PAUSE_FILE=/var/lib/solar-master/vendor-pause.json
 Environment=CLAUDE_MODEL=claude-sonnet-5-5
 Environment=CLAUDE_INPUT_USD_PER_MTOK=2
 Environment=CLAUDE_OUTPUT_USD_PER_MTOK=10
