@@ -17,3 +17,19 @@ Still waiting for the owner (not done without a clear yes):
 4. Release (after audits).
 5. Google sign-in for backup upload to Drive.
 6. Add AI_CAP_MICRO_USD to the server settings before any AI use.
+
+
+## Update (12 Dec, later morning)
+Done since the first list:
+- Google Drive sign-in done by the owner; real upload and read-back test passed (test file, made-up data).
+- Firewall rule for port 8443 created (owner said yes). The server service is still stopped.
+- Failure-mode tests merged (2 real bugs found and fixed in the Tuya connector).
+- Meter tracker (meter B, 57 used at reading 13776, limit 170), backup runner, local playbook and knowledge rules merged.
+- Server wiring added, all OFF unless set in server.env: BACKUP_*, GOOGLE_*, METER_*, PLAYBOOK_FILE.
+- `scripts/unlock_backup.sh`: the owner types the vault key once on the server; it is kept in memory only.
+
+Still needed (only the owner can do):
+1. Run `scripts/unlock_backup.sh` on the server after each server restart (hidden typing).
+2. Install the app from the final build.
+3. Final release yes, after the external audit.
+Not done yet: breaker command sender (being written, stays blocked), live read-only Tuya test on the server, first real daily backup with the real key, AI spending ceiling line in server.env, wiring the phone screens.

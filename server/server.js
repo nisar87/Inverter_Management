@@ -22,7 +22,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null }) {
+function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null }) {
   const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -325,12 +325,24 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
           return send(res, r.status === 'invalid' ? 400 : 503, { reason: r.reason || r.status });
         }
       }
+      if (req.method === 'GET' && req.url === '/api/device/meter') {
+        if (!meter) return send(res, 404, { error: 'Meter tracking is not configured' });
+        try { return send(res, 200, meter.status()); } catch (err) { return send(res, 503, { error: 'Meter data unavailable' }); }
+      }
+      if (req.method === 'GET' && req.url === '/api/device/playbook') {
+        if (!playbook) return send(res, 404, { error: 'Playbook is not configured' });
+        try { return send(res, 200, playbook.status()); } catch (err) { return send(res, 503, { error: 'Playbook unavailable' }); }
+      }
       if (req.method === 'GET' && req.url === '/api/device/backup-status') return send(res, backup ? 200 : 404, backup ? backup.status() : { error: 'Backup is not enabled' });
       if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0, ...(tls ? { installation: tls.installation } : {}) });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
         if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+        if (req.url === '/api/device/meter-reading') {
+          if (!meter) return send(res, 404, { error: 'Meter tracking is not configured' });
+          try { return send(res, 200, meter.addReading(String(b.date || ''), b.reading)); } catch (err) { return send(res, 400, { error: String(err.message).slice(0, 160) }); }
+        }
         if (req.url === '/api/device/work-lease') {
           if (!Number.isSafeInteger(b.generation) || b.generation < 1 || Object.keys(b).some(k => k !== 'generation'))
             return send(res, 400, { ok: false, reason: 'invalid' });
@@ -493,7 +505,11 @@ if (require.main === module) {
   const { buildBackup } = require('./backup-wiring');
   const backup = buildBackup(e, { installation: installationOf({ tlsInstallation: tls && tls.installation, publicUrl }), vaultStateFile: vaultStateFile(e), createUploader: require('./drive-uploader').createUploader });
   if (backup) setInterval(() => { backup.runner.tick().catch(() => {}); }, 10 * 60_000);
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup });
+  const { buildMeter, buildPlaybook } = require('./insights-wiring');
+  let meter = null, playbook = null;
+  try { meter = buildMeter(e); } catch (err) { console.error('Meter tracker not started: ' + String(err.message).slice(0, 120)); }
+  try { playbook = buildPlaybook(e); } catch (err) { console.error('Playbook not started: ' + String(err.message).slice(0, 120)); }
+  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
