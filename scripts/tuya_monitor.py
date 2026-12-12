@@ -20,7 +20,7 @@ STATE = os.path.join(STATE_DIR, "state.json")
 METRICS = os.path.join(STATE_DIR, "metrics.jsonl")
 LOCK = os.path.join(STATE_DIR, "lock")
 KEYS = ("total_forward_energy", "balance_energy", "supply_frequency", "leakage_current", "switch", "fault", "phase_a")
-COUNTERS = ("total_forward_energy", "balance_energy", "charge_energy")
+COUNTERS = ("total_forward_energy", "charge_energy")  # balance_energy is a prepaid balance: it falls by design
 STOP = False
 
 
