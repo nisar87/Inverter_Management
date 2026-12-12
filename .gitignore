@@ -25,3 +25,6 @@ vault-state.json
 server/vault-state.json
 
 *.smf
+server/config.jsonl*
+server/outage*.jsonl*
+server/*.lock
