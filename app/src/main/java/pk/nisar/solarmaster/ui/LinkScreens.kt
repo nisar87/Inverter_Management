@@ -40,8 +40,13 @@ fun PhonesScreen() {
         }
         if (!DeviceLinkRepository.configured) {
             GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) { JoinInstallation() }
-            GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            var adv by remember { mutableStateOf(false) }
+            GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), onClick = { adv = !adv }) {
+                Text(if (adv) "Hide advanced" else "Advanced: link with address and passcode", color = C.dim, fontSize = T.cap)
+            }
+            if (adv) GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 Text("Link this phone as the owner", color = C.text, fontWeight = FontWeight.SemiBold)
+                Text("Works only for a server with a public https certificate. For your own server use the Live tab.", color = C.dim, fontSize = T.cap)
                 OutlinedTextField(value = url, onValueChange = { url = it.take(200) }, label = { Text("Server address (https://…)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name for this phone") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 OutlinedTextField(value = pass, onValueChange = { pass = it.take(100) }, label = { Text("Owner passcode (not saved)") }, singleLine = true,

@@ -260,3 +260,18 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 ## 12 Dec 22:15 PKT - owner: poll the inverter every 5 seconds
 - Owner chose 5 seconds ("5sec would be sweet spot"); he believes the vendor allows up to about 30 requests a minute. Not confirmed from a vendor document.
 - Server now polls every `POLL_INTERVAL_MS` (set to 5000). The live view updates each time; saved history and energy totals stay at one point a minute. A vendor 403 still pauses polling 65 minutes and a 429 is honoured, so the server backs off by itself.
+
+## 13 Dec 01:20 PKT - Release v1.0.502 published
+- PR #6 merged to main (CI green: build, android-device). Owner approved the signing step on GitHub. Jobs sign, release-verify and publish all succeeded.
+- APK SolarMaster-1.0.502.apk, sha256 5c4c7a2e07a49665ae29f0ca7f0cecae5333931141030a0dc7d732118d8f8d52 (matches the release notes). Sent to the owner.
+- Server on the VM runs the same code (34c4aa2) with 5-second polling and the AI live switch ON; breaker/command flags OFF.
+- NOT yet verified: the app on a real phone (Server tab, linking, read-only page token), the first paid AI request, real inverter 5-second polling cadence.
+
+## 13 Dec 01:45 PKT - phone linking for a local (self-signed) server
+- Linking by address and passcode only works for a public HTTPS server. Our server uses its own certificate, so the phone must be paired from a one-time link that carries the host key.
+- Added "Add a phone" to the server page (owner passcode session only, hidden in the read-only view). Fixed the Server tab hint (Activity, then Phones).
+
+## 13 Dec 02:00 PKT - simpler app flow (owner: "all application need to rethink and better design without changing core logic")
+- Owner said the device/phone linking and the app overall are too complicated for a normal person.
+- Done in source (screens only, no core logic): bottom tabs now Home, Live, Energy, Activity (Live is second); one plain "All good / Needs attention" line at the top of Home; the Live tab shows three plain steps and one big "Open my server page" button when the phone is not linked; a pairing link opens the Live tab by itself; the Join box has no name field and plain words; first-start screen puts "connect to your server" first; the address+passcode form is under "Advanced".
+- Not yet verified on a real phone (needs a new app build and the owner's signing approval).
