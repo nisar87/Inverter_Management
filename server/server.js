@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
+const { LoadLog, report: loadReport, series: loadSeries } = require('./load-events');
 const { Pairing } = require('./pairing');
 const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
@@ -22,8 +23,9 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null }) {
-  const poller = new Poller({ apiKey, fetchImpl, now, cooldownMs: () => (shared ? shared.cooldownMs() : 0),
+function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
+  loadLog = loadLog || new LoadLog({ now: now || Date.now });
+  const poller = new Poller({ apiKey, fetchImpl, now, intervalMs: pollMs, onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
@@ -79,9 +81,17 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
   };
 
   const handle = async (req, res) => {
-    // One owner, one passcode: lock out by account, not by network address (behind a proxy every visitor shares one address).
-    const ip = 'owner';
+    // Lock out per network address, so a stranger's wrong guesses cannot lock the owner out (audit M-4). Behind a proxy that
+    // hides addresses everyone shares one counter, as before. The owner can still revoke a phone from the local network.
+    const ip = req.socket?.remoteAddress || 'unknown';
     if (req.method === 'GET' && req.url === '/') return send(res, 200, page, 'text/html; charset=utf-8');
+    // Backup unlock: ONLY from this machine (loopback), so the owner types the vault key in the server terminal. The key is never stored.
+    if (req.method === 'POST' && req.url === '/local/backup-unlock') {
+      const { isLoopback } = require('./backup-wiring');
+      if (!backup || !isLoopback(req.socket?.remoteAddress) || req.headers['x-forwarded-for']) return send(res, 404, { error: 'Not found' });
+      let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+      return send(res, backup.unlock(String(b.recovery || '')) ? 200 : 403, { unlocked: backup.unlocked() });
+    }
     if (req.method === 'POST' && req.url === '/api/login') {
       let pass = ''; try { pass = JSON.parse(await readBody(req)).passcode; } catch (e) { /* bad body */ }
       const r = sessions.login(ip, pass, passcodeHash);
@@ -106,6 +116,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       const credential = req.headers['x-device-token'];
       const me = authority.authenticate(credential);
       if (!me) return send(res, 401, { error: 'Unknown device' });
+      if (req.method === 'POST' && req.url === '/api/device/web-session') {
+        // The enrolled phone opens the live page without typing the passcode. The token is READ-ONLY: live data routes only.
+        return send(res, 200, { ok: true, token: sessions.issueReadOnly() });
+      }
       if (req.url.startsWith('/api/device/ai/')) {
         // Enrolled phones may read reports and ask read-only questions. They can never change the cap, resume spending or see the
         // API key. FINAL-07: only the controller submits report evidence (its own qualified evidence); another phone gets a cached
@@ -304,11 +318,37 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
         }
         return send(res, 404, { error: 'Not found' });
       }
+      // Non-secret settings (versioned, journaled). The phone reads them and writes with the version it saw; a stale write gets 409.
+      if (req.url === '/api/device/config') {
+        if (!configSync) return send(res, 404, { error: 'Settings sync is not configured' });
+        if (req.method === 'GET') return send(res, 200, configSync.get());
+        if (req.method === 'POST') {
+          let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
+          if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+          const r = configSync.propose(b.expectedVersion, b.patch || {}, me);
+          if (r.status === 'ok') return send(res, 200, { version: r.version, values: r.values });
+          if (r.status === 'conflict') return send(res, 409, { version: r.version, values: r.values, ownerMustSet: configSync.get().ownerMustSet });
+          return send(res, r.status === 'invalid' ? 400 : 503, { reason: r.reason || r.status });
+        }
+      }
+      if (req.method === 'GET' && req.url === '/api/device/meter') {
+        if (!meter) return send(res, 404, { error: 'Meter tracking is not configured' });
+        try { return send(res, 200, meter.status()); } catch (err) { return send(res, 503, { error: 'Meter data unavailable' }); }
+      }
+      if (req.method === 'GET' && req.url === '/api/device/playbook') {
+        if (!playbook) return send(res, 404, { error: 'Playbook is not configured' });
+        try { return send(res, 200, playbook.status()); } catch (err) { return send(res, 503, { error: 'Playbook unavailable' }); }
+      }
+      if (req.method === 'GET' && req.url === '/api/device/backup-status') return send(res, backup ? 200 : 404, backup ? backup.status() : { error: 'Backup is not enabled' });
       if (req.method === 'GET' && req.url === '/api/device/status') return send(res, 200, { ...authority.status(), you: me, youAreController: me === authority.controllerId, vendorWaitMs: shared ? shared.vendorWaitMs() : 0, ...(tls ? { installation: tls.installation } : {}) });
       if (req.method === 'POST') {
         let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (e) { return send(res, 400, { error: 'Bad request' }); }
         // The credential is checked again after the body arrives: rotation or revocation while a request was in flight wins.
         if (authority.authenticate(credential) !== me) return send(res, 401, { error: 'Unknown device' });
+        if (req.url === '/api/device/meter-reading') {
+          if (!meter) return send(res, 404, { error: 'Meter tracking is not configured' });
+          try { return send(res, 200, meter.addReading(String(b.date || ''), b.reading)); } catch (err) { return send(res, 400, { error: String(err.message).slice(0, 160) }); }
+        }
         if (req.url === '/api/device/work-lease') {
           if (!Number.isSafeInteger(b.generation) || b.generation < 1 || Object.keys(b).some(k => k !== 'generation'))
             return send(res, 400, { ok: false, reason: 'invalid' });
@@ -333,11 +373,24 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       }
       return send(res, 404, { error: 'Not found' });
     }
-    if (req.url.startsWith('/api/') && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
+    const readOnlyOk = req.method === 'GET' && /^\/api\/(status|summary|history|series|loads)(\?|$)/.test(req.url) && sessions.validReadOnly(tokenOf(req));
+    if (req.url.startsWith('/api/') && !readOnlyOk && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
     if (req.method === 'GET' && req.url === '/api/status')
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
+    if (req.method === 'GET' && req.url.startsWith('/api/series')) {
+      const q = new URL(req.url, 'http://x').searchParams, nowMs = (now || Date.now)();
+      const mins = Math.min(14 * 1440, Math.max(5, Number(q.get('minutes')) || 60));
+      let to = Number(q.get('to')) || nowMs, from = Number(q.get('from')) || to - mins * 60000;
+      if (!(from < to) || to - from > 14 * 86400000) { from = nowMs - mins * 60000; to = nowMs; }
+      const pts = loadLog.between(from, to);
+      return send(res, 200, { from, to, samples: pts.length, firstAt: loadLog.points.length ? loadLog.points[0].t : null, series: loadSeries(pts) });
+    }
+    if (req.method === 'GET' && req.url.startsWith('/api/loads')) {
+      const q = new URL(req.url, 'http://x').searchParams;
+      return send(res, 200, loadReport(loadLog, { hours: q.get('hours'), thresholdW: q.get('threshold'), bucketMin: q.get('bucket') }));
+    }
     if (req.url.startsWith('/api/authority/')) {
       // Owner-only (passcode session): enrollment, credential rotation, revocation and takeover. Never device-callable.
       if (!authority) return send(res, 404, { error: 'Authority is not configured' });
@@ -407,6 +460,8 @@ if (require.main === module) {
   const envFile = process.env.SOLAR_ENV_FILE || (fs.existsSync('/etc/solar-master/server.env') ? '/etc/solar-master/server.env' : null);
   if (envFile) { try { require('./env-file').load(envFile); } catch (err) { console.error('Configuration file refused: ' + err.message); process.exit(1); } }
   const apiKey = process.env.SOLAR_API_KEY, hash = process.env.PASSCODE_HASH;
+  // How often the host asks the vendor. Default one a minute; the owner may lower it (never below 5 seconds). Saved history stays one point a minute.
+  const pollMs = Math.max(5_000, Math.min(60_000, Number(process.env.POLL_INTERVAL_MS) || 60_000));
   // SOLAR_API_KEY is optional: without it the host never contacts the vendor and phones rely on the master phone's telemetry.
   if (!hash) { console.error('Set PASSCODE_HASH.'); process.exit(1); }
   const e = process.env;
@@ -426,7 +481,11 @@ if (require.main === module) {
     const budget = new AiBudget({ file: e.AI_LEDGER_FILE || path.join(__dirname, 'ai-ledger.jsonl'), capMicroUsd: cap });
     ai = { budget, advisor: Object.assign(new AiAdvisor({ budget, prices, enabled: true, provider: createOpenAiProvider({ apiKey: e.OPENAI_API_KEY, model: e.AI_MODEL }) }), { providerName: 'openai', modelName: e.AI_MODEL }) };
   }
-  const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl') });
+  // Optional controller lease: off unless AUTHORITY_LEASE_MS is a positive whole number of milliseconds.
+  const leaseMs = /^[1-9]\d*$/.test(e.AUTHORITY_LEASE_MS || '') ? Number(e.AUTHORITY_LEASE_MS) : null;
+  const authority = new Authority({ file: e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl'), leaseMs });
+  const { ConfigSync } = require('./config-sync');
+  const configSync = new ConfigSync({ file: e.CONFIG_FILE || path.join(__dirname, 'config.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy , accountOf: (m) => (typeof billing !== 'undefined' && billing ? billing.accountOf(m) : null) });
   const pairing = new Pairing({ authority });
   const history = new MinuteHistory({file:e.MINUTE_HISTORY_FILE || path.join(__dirname,'minute-history.jsonl'),
@@ -435,7 +494,7 @@ if (require.main === module) {
     file:e.BILLING_EVIDENCE_FILE||path.join(__dirname,'billing-evidence.jsonl'),streamId:history.streamId,
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
     lookupBill:(meter,date,account)=>shared.latestBillEvidence(meter,date,account)});
-  const tuya = e.TUYA_DEVICE_ID && /^[0-9a-f]{16}$/i.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
+  const tuya = e.TUYA_DEVICE_ID && /^[\x21-\x7e]{16}$/.test(e.TUYA_LOCAL_KEY || '') ? { id: e.TUYA_DEVICE_ID, key: e.TUYA_LOCAL_KEY } : null;
   // Transport (CP1 HTTPS amendments): exactly one explicit mode, never a silent plain-HTTP default.
   //  local: HTTPS with this host's own pinned certificate for HOST_NAMES (LAN), the default for a private installation.
   //  proxy: an existing public HTTPS installation behind a reverse proxy; plain HTTP is bound to 127.0.0.1 only.
@@ -462,15 +521,23 @@ if (require.main === module) {
   const vault = { current: () => vaultCurrent };
   const { createIntensiveRuntime } = require('./intensive-runtime');
   const intensive = createIntensiveRuntime({env:e,installation:installationOf({tlsInstallation:tls && tls.installation,publicUrl}),history,shared,vaultState,openAiConfigured:!!ai?.advisor.enabled,
-    defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl')});
-  const { server, tickVendor } = create({ apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive });
+    defaultFile:path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname,'authority.jsonl')),'intensive-campaign.jsonl'),
+    markerFile:vaultStateFile(e)+'.intensive-authorized'});
+  const { buildBackup } = require('./backup-wiring');
+  const backup = buildBackup(e, { installation: installationOf({ tlsInstallation: tls && tls.installation, publicUrl }), vaultStateFile: vaultStateFile(e), createUploader: require('./drive-uploader').createUploader });
+  if (backup) setInterval(() => { backup.runner.tick().catch(() => {}); }, 10 * 60_000);
+  const { buildMeter, buildPlaybook } = require('./insights-wiring');
+  let meter = null, playbook = null;
+  try { meter = buildMeter(e); } catch (err) { console.error('Meter tracker not started: ' + String(err.message).slice(0, 120)); }
+  try { playbook = buildPlaybook(e); } catch (err) { console.error('Playbook not started: ' + String(err.message).slice(0, 120)); }
+  const { server, tickVendor } = create({ pollMs, apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
     try { tls.completeRotationIfDue(); tls.ensureCertificate(); server.setSecureContext(tls.serverOptions()); }
     catch (err) { console.error('TLS maintenance failed: ' + err.message); }
   }, 86_400_000);
-  setInterval(tickVendor, 15_000); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
+  setInterval(tickVendor, Math.min(15_000, pollMs)); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
   server.listen(process.env.PORT || (tls ? 8443 : 8080), bind, () => console.log('Solar Master server listening'));
 }

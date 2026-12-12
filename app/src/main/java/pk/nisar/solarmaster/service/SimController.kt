@@ -62,10 +62,11 @@ object SimController {
         val remaining = meterState.active?.let { meterState.current(it, now) }
         val ageSec = st?.let { if (it.updateAgeMin !in 0..1440 || it.missing.isNotEmpty() || it.fetchedAt !in 1..now) null else it.updateAgeMin * 60 + (now - it.fetchedAt) / 1000 }
         val tuyaAge = if (!breakerKnown) null else (now - b.readAt) / 1000
-        val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 })
         val base = Policy()
         val liveSolar = st?.observedPvW?.takeIf { ageSec != null && ageSec in 0..180 }
         val liveLoad = st?.observedLoadW?.takeIf { ageSec != null && ageSec in 0..180 }
+        // The sustained test follows the real surplus (solar covering the load), not solar watts alone, so one dip in the load cannot count (audit M-8).
+        val sustained = band.update(now, st?.pvWatt?.takeIf { ageSec != null && ageSec in 0..180 }?.let { w -> if (liveLoad != null && w < liveLoad) 0.0 else w })
         val fresh = ageSec != null && ageSec in 0..180
         val dischargeW = if (!fresh) null else st?.let { x ->
             val a = x.observedDischargeA; val v = x.observedBattV
@@ -115,11 +116,11 @@ object SimController {
             (0..1).map { meterNow.current(it, now) }, meterNow.active,
             marginalPaisaPerKwh = runCatching { pk.nisar.solarmaster.data.VerifiedCost.marginalPaisaPerKwh(meterNow.active, now) }.getOrNull(),
             pump = pumpEvidence, essentialLoadW = liveLoad, intent = planIntent, recovery = recovery,
-            policy = Policy(reservePct = profile.reservePct + (if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0) +
-                pk.nisar.solarmaster.data.ExperienceRecall.extraReservePct()),
-            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.correction(),
+            policy = Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct + (if (lowVolt > 0) DynamicReserve.STRESSED_BATTERY_MARGIN else 0.0) +
+                pk.nisar.solarmaster.data.ExperienceRecall.plannerExtraReservePct()),
+            demandCorrection = pk.nisar.solarmaster.data.ExperienceRecall.plannerCorrection(),
             // LAI-FINAL-01: the other validated principles for the equipment in force (neutral when none).
-            adjust = pk.nisar.solarmaster.data.ExperienceRecall.adjustments())
+            adjust = pk.nisar.solarmaster.data.ExperienceRecall.plannerAdjustments())
         runCatching { pk.nisar.solarmaster.data.ExperienceRecall.refresh(ctxPlan, now) }
         val intelligence = IntelligenceEngine.plan(ctxPlan)
         pk.nisar.solarmaster.data.PlanOutcomeRepository.context(ctxPlan)
@@ -138,7 +139,7 @@ object SimController {
             pumpEvidence = pumpEvidence,
             openCause = rec.openCauseNow(now),
             exceptionRemainingHundredths = exceptionRemaining(now),
-            pvVolt = st?.pvVolt?.takeIf { fresh && it.isFinite() && it > 0 }
+            pvVolt = st?.pvVolt?.takeIf { fresh && it.isFinite() && it >= 0 }   // 0 V is kept: 0 V with real watts is a contradiction and must veto an OFF candidate (audit H-2)
         ).let { DecisionPipeline.snapshot(it, intelligence, planIntent, DecisionPipeline.inWindow(now, night?.fromMinute, night?.toMinute)) }
         lastRequiredPct = required.pct
         lastPumpEvidence = pumpEvidence
@@ -148,7 +149,7 @@ object SimController {
         val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
         val mono = repo.monoClock()
         val link = repo.state.value
-        val policy = Policy(reservePct = profile.reservePct)
+        val policy = Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct)
         val d: Decision; val mode: Intent; val roleText: String
         if (repo.member) {
             val shared = repo.decisionIntent(mono)
@@ -227,7 +228,7 @@ object SimController {
             ls.lastEpisodeThroughMs?.let { ((now - it) / 60_000L).toInt().coerceAtLeast(0) },
             PumpProtection.trainingState(ls.trained && comparable, ls.trainedAtMs, now), ls.pattern.takeIf { comparable })
         val profile = SystemProfile.current()
-        val policy = Policy(reservePct = profile.reservePct)
+        val policy = Policy(pvMinV = profile.pvMinV, reservePct = profile.reservePct)
         val est = pk.nisar.solarmaster.data.BatteryRepository.simulationEstimate(now)
         val low = est?.takeIf { it.uncertaintyPct.isFinite() && it.uncertaintyPct <= policy.maxReserveUncertaintyPct }?.lowPct
         val st = Engine.status.value
@@ -254,7 +255,7 @@ object SimController {
         val mono = pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock()
         clockOk = clock.observe(now, mono)
         // Requests reach this from an owner's phone: they are manual by construction.
-        return CommandInterlocks.check(on, scopedEvidence(now, mono, otherUnresolved, manual = true), Policy(reservePct = SystemProfile.current().reservePct))
+        return CommandInterlocks.check(on, scopedEvidence(now, mono, otherUnresolved, manual = true), Policy(pvMinV = SystemProfile.current().pvMinV, reservePct = SystemProfile.current().reservePct))
     }
 
     /** The current open cause for the current scope; UNKNOWN once observation has lapsed. */

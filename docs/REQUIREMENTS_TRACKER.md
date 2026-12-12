@@ -95,3 +95,168 @@ Simulate a temporary utility-current recovery after a measured prolonged AC-inpu
 ## Final integration checkpoint — 10 December 2026
 
 Owner approved final software integration. Exact independently verified source heads: architecture 81728e9b2c9f3f6156f470408d698ef2c848ced2 (48423783301); product 9bcf560d5afe596c0d9703c827b4e0df219c46ce (48339958102, 48339958155); quality 5a050c53cc128a12d81eb6b58b4fe7280403dff9 (48420212493, 48420212498, 48420212577). B03 follow-up passed at the product head. New final integration branch preserves the previous integration checkpoint and all source histories. See FINAL_INTEGRATION_PROGRESS.md for reconciliation and remaining gates. Independent success is not combined acceptance; all combined tests, remaining architecture/product requirements and owner/physical commissioning remain open.
+
+## Owner amendments — 12 December 2026 (recorded; NOT implemented)
+
+Status of everything below: requirement recorded in the master specification only. No code, deployment, paid resource or physical switching exists for these items. Existing electrical safety rules and commissioning gates are unchanged. A new architecture integration follows the Tuya and server feasibility checks and must not rebuild working functionality without need.
+
+### Account-centric configuration, permanent intelligence and device migration (G01-G07)
+
+- G01 Account-centric: the product is tied to the owner's authenticated account and solar installation, not to one phone. The server is the authoritative source of configuration, history, learned intelligence, automation state and device authorization.
+- G02 Zero manual setup on a new phone: after sign-in only, restore preferences, installation and inverter configuration, Tuya link (where still valid), AI configuration (credentials stay server-side, never shown to a phone), charging preferences and adaptive intelligence, consumption/generation and weather history, learned forecast models, automation rules, schedules, thresholds, manual overrides, outstanding automation state, dashboard and notification settings. No manual server URL, IP, device ID or key entry. The server endpoint must be discovered automatically and survive a change of the VM IP address.
+- G03 Single authoritative controller: the controller is separate from any phone. The server is the eventual automation authority, subject to all safety, connectivity and commissioning rules. Phones are authenticated interfaces, not competing controllers. Until safe server execution is proven, keep the existing authorized local-control mechanism and prevent competing commands. Keep one shared command ledger, configuration version, manual-override state and energy ledger.
+- G04 Primary-phone migration: exactly one primary phone at a time; transfer atomically revokes the old device's control; old devices may keep monitoring or be revoked; delayed commands from a previous primary are rejected; recovery works when the old phone is lost or broken; audit trail of registration, authorization, migration and revocation.
+- G05 Sync and offline: versioned configuration, incremental sync; local data is a cache, not a competing source of truth; offline view shows freshness; stale configuration or telemetry never authorizes electrical switching.
+- G06 Security and disaster recovery: encrypted credentials and tokens, authenticated HTTPS, no secrets on unauthorized phones, device revocation and account recovery, automatic encrypted backups (configuration, history, learned intelligence, automation state), restore verified on a clean server, no duplicate commands, no duplicate energy counting, no competing controllers, and a recovered server never replays expired or pending electrical commands.
+- G07 Acceptance: test with a freshly installed app with no local data; verify full restore after sign-in, primary migration, old-device revocation, simultaneous phones, lost-phone recovery, offline sync, server restart and disaster recovery.
+
+### Hybrid Tuya connectivity (T01-T07)
+
+- T01 The breaker must stay visible when the phone is on another network. Prefer a fresh validated LAN reading; fall back automatically to a cloud reading; return to LAN after stable recovery.
+- T02 Direction changed by the owner on 12 December: do not build on the Tuya IoT Core trial (it expires 8 January 2027). Investigate the official Tuya Device Sharing SDK (Smart Life QR authorization, MQTT push) first. If that is insufficient, investigate a Tailscale or WireGuard path so the server uses the existing LAN protocol. Nothing may require a new subscription without the owner's approval.
+- T03 Feasibility must show, before any large build: which data points the real breaker exposes; MQTT reconnection; authorization renewal; missed events; stale readings; energy-counter resets; comparison with LAN readings and the Smart Life app; licence, terms and long-term cost.
+- T04 Energy accounting is persistent and deduplicated so units are neither lost nor counted twice when the source changes (identity, report timestamp, raw value; reject resets and out-of-order input; no interpolation across uncertain boundaries).
+- T05 Stale cloud telemetry is never used for safety-critical switching decisions. Cloud-based breaker switching is architecture-ready only and stays disabled in this release.
+- T06 Phone-off autonomous operation stays in the master specification. Its activation is deferred until a safe and reliable architecture is proven.
+- T07 One authoritative controller across all installed phones; the existing local automation and all safety requirements are preserved.
+
+### Server feasibility findings (12 December 2026, read-only)
+
+- A VM (e2-micro, free-tier type and region, standard disk about 10 GB, about 1 GB RAM, no swap) exists and runs. The Solar Master server software is NOT installed on it and its service is inactive.
+- From the VM, IPv4 reaches GitHub, Smart Solar, the Tuya EU API gateways and the AI provider. IPv6 fails to all of them because the VM has no global IPv6 address; GitHub itself has no IPv6.
+- The VM carries an ephemeral external IPv4 address. Google lists in-use external IPv4 on a standard VM at 0.005 USD per hour (about 3.65 USD per month); the free tier does not cover it. A zero-cost continuous server is therefore NOT established. Owner approval is required for this charge or for any alternative; no paid resource was allocated by this work.
+- Open: Tuya QR/Device Sharing proof (needs the owner's Smart Life authorization), data points of the real breaker, LAN comparison, phone-to-server tests on Wi-Fi and mobile data, billing alert configuration.
+
+### Same-phone re-authorization (G08, owner request 12 December 2026; NOT implemented, feasibility unverified)
+
+- Automatic token renewal stays the primary mechanism. Manual authorization is needed only when automatic recovery fails.
+- Goal: the whole re-authorization works on the one phone with no second screen or computer: a fresh login code is generated automatically, a prominent Copy Code button, an Open Tuya Smart button, paste into the Tuya app, automatic detection of success and automatic resume of monitoring, automatic regeneration of expired codes (the code lives about 180 s), and QR scanning kept as an alternative.
+- Facts so far: the SDK returns one login token; the QR content is the text `tuyaSmart--qrLogin?token=<token>`. No documented manual-code entry exists in the SDK or the Tuya app's login flow. Whether the owner's Tuya Smart app accepts the token or the full text by paste, or opens it from a link, is UNVERIFIED and needs a test on the owner's phone.
+- Finding (12 December, from the owner's screenshots): the Tuya Smart scan screen offers Scan, Album and Enter Setup Code, but Enter Setup Code says "Applicable to a Matter device only". Manual login-code entry is therefore NOT supported. Remaining same-phone routes, both UNVERIFIED: save the QR image on the phone and pick it with the scan screen's Album button; or open the `tuyaSmart--qrLogin?token=` text as a link. Needs a test on the owner's phone.
+- Finding (12 December, MQTT): the SDK's MQTT client connects and keeps alive (ping and reply every ~2 minutes) but delivered zero push events in 47 minutes while REST polls every 2 minutes showed changing values. REST polling is fresh; push is unproven.
+- Re-authorization must keep all settings, history and learned intelligence (the login is only a credential on the server; nothing else depends on it).
+- Implementation waits for the feasibility result and the server architecture (the server runs the SDK and holds the encrypted token; the phone only shows the code and status).
+
+## Owner amendments — 12 December 2026, consolidated "Permanent Cloud Connectivity, Global Configuration and Autonomous Recovery" (recorded; NOT implemented)
+
+Extends G01–G08 and T01–T07. Nothing previously approved is dropped. Status of every item below: RECORDED only, unless a finding is listed.
+
+- P01 Global Tuya: Device Sharing SDK is the preferred cloud monitor, subject to reliability tests and supported long-term authorization. Works with the phone off or away; local LAN stays for fresh reads and authorized local control; the best validated path is chosen automatically. No dependence on IoT Core. Long-term client registration and licence must be investigated; short-term success is not proof of permanent free access. No new paid service without approval. The existing IPv4 cost (~3.65 USD/month) is approved.
+- P02 Permanent authorization: encrypted server storage; renew before expiry; one refresh at a time; atomic persist; survive restarts, app reinstall and phone change; separate real revocation from temporary failure; never ask for a QR scan unnecessarily. Finish the 6 h test, extend to at least 24 h if it passes; verify several renewal cycles and restart recovery. (Finding so far: initial QR login works; renewal and restart not yet verified.)
+- P03 Same-phone reauthorization: study (1) supported login link, (2) saved QR image via Album, (3) QR from another screen. On failure: notify at once, "Reconnect Tuya", fresh request, Open Tuya Smart, Save QR Image, Copy Link if supported, auto-detect success, handle expiry, resume. Settings, history, intelligence and automation are never erased. (Manual setup code confirmed unusable: Matter-only.)
+- P04 MQTT and REST: find why MQTT stays connected but delivers nothing (subscriptions, event types, decoding, auth, reconnect, silent failure, push vs REST). Do not trust MQTT because it looks healthy; if unreliable, REST is the validated monitor. Adaptive polling: ~2 min normal, slower in outages/inactivity, faster only during dashboard use within verified limits, exponential backoff with jitter, central request accounting, no duplicate polling by phones, no needless AI calls. REST is never fresh enough for safety-critical switching.
+- P05 Full breaker telemetry: consumption, voltage, current, power, frequency, leakage, relay state, faults/alarms, online status, other energy data; scaling and raw decoding validated against LAN and the Smart Life app; mark each value measured, calculated, unavailable or stale; invent nothing.
+- P06 Energy ledger: the SDK exposes no daily/monthly history, so the server keeps its own authoritative ledger: persisted counter, daily/weekly/monthly/annual totals, billing periods, no double counting across LAN/REST/MQTT, recovery after gaps when the counter is valid, handling of resets, zero reads, rollover and device replacement, rejection of implausible jumps without losing real use, raw readings and audit trail, restart safety, reconciliation with utility meter readings. Recovered totals are labelled apart from time-spread estimates. Unknown history is never shown as zero.
+- P07 Outage handling: load shedding, grid failure, breaker power loss, Wi-Fi/router/internet loss, Tuya or Google outage, MQTT/REST/auth failures, real authorization expiry, app termination (Android, Windows), combined failures. An unreachable Tuya never means grid off, breaker off, zero use, expired login or removed device; if the cause is unknown, say "unavailable, cause unconfirmed". Keep last valid readings with their age.
+- P08 Automatic recovery: controlled reconnects, auth recovery, MQTT resubscribe, REST recovery, counter reconciliation, config sync, automation-state recovery, incomplete-operation detection, no duplicate or replayed expired commands, revalidation of conditions, recovery notices. Log start, duration, cause (suspected/confirmed) and recovery time of each interruption; no repeat alerts for the same outage; no AI tokens spent on ordinary failures.
+- P09 Restoration after outage: get fresh battery, inverter and grid data; decide on recovery charging from outage length, state of charge, time of day, sunrise, expected solar, load and preferences; avoid needless grid charging when solar is near; temporary higher rates only inside approved limits; return to normal strategy; never blindly restore old commands.
+- P10 Global configuration and intelligence on the server (settings, installation, inverter, Tuya, AI provider and credentials, battery, histories, learned forecasting, AI consultations, adaptive charging, automations, overrides, notifications, dashboard, device authorization, command, outage and recovery history); versioned, incremental sync; phone storage is only cache and device-specific secrets. (Covers G01–G05.)
+- P11 Zero-setup phone replacement: install, sign in, confirm primary transfer; nothing else typed; the stable server endpoint survives VM IP changes.
+- P12 One authoritative controller: server becomes permanent automation authority only after safe execution is independently validated; all phones share one config, energy ledger, command ledger, automation state, intelligence and override state; no competing controllers or duplicate commands; until then keep the authorized local control and keep remote control disabled.
+- P13 Primary-device migration: one primary at a time; atomic revocation; no delayed commands from old devices; optional monitoring for the old phone; full revocation; lost-phone recovery; audit trail; server-enforced fencing so an offline old phone cannot act.
+- P14 Offline app: cached data with freshness marks; auto sync; conflict and duplicate prevention; pending vs confirmed actions; stale data or cached authorization never justifies unsafe control.
+- P15 Safety first: no stale cloud reading authorizes switching; a failed request is not a confirmed outage; no blind replay of queued commands; fresh validated telemetry before automatic control; all commissioning, battery and inverter limits kept; independent local hardware protection; cloud breaker switching stays disabled in this release; phone-off autonomy stays a mandatory future capability with physical execution deferred. No physical switching and no inverter setting changes during feasibility.
+- P16 Security and recovery: authenticated HTTPS, account auth, encrypted credentials, device authorization and revocation, replay protection, config-change protection, audit logs without secrets, automatic encrypted backups with integrity checks, restore on a clean server, backups include config, allowed authorization, history, intelligence, automation state and ledger; study Google Drive or another cheap backup; a restored server never runs pending or expired commands.
+- P17 Efficiency and cost: fit the e2-micro (RAM, CPU, storage, compression, incremental sync, little polling, deterministic code instead of AI for routine work); monitor disk, memory, health, network and billing; auto-restart; no extra cloud services or subscriptions without approval.
+- P18 Simple, premium UX: everything automatic, clear freshness and connection indicators, notifications only when needed, simple recovery actions.
+- P19 Mandatory verification list before any "complete" claim: initial authorization; several renewals; 24 h run; process and server restart; MQTT failure with REST fallback; internet loss and recovery; simulated grid outage and restoration; breaker unavailable; counter resets and duplicates; billing boundaries; several phones; clean install; primary migration; lost phone; offline old-device revocation; server loss and backup restore; config consistency; stale-telemetry protection; duplicate and expired command prevention; app restart and interrupted sync; Wi-Fi and mobile-data access; resource use and cost. Automated tests wherever possible; real tests without unsafe switching.
+- P20 Process: finish the Tuya feasibility first, then review the specification and implementation, record, reconcile, find gaps, avoid rebuilding what works, phase the plan with acceptance criteria, build and verify each phase, report each requirement as implemented, tested, verified, pending or blocked. No completion claim from code existence alone. Ask the owner only for personal authorization, physical checks, extra cost or consequential electrical decisions.
+
+### Tuya feasibility log (12 December 2026; read-only; Gate F in docs/PHASED_PLAN_P01_P20.md)
+
+- F2 VERIFIED: the monitor runs under a supervisor with an exclusive lock; a second supervisor and a second monitor are refused; a killed monitor is restarted by the supervisor with the same login. State and metrics live in ~/tuyaprobe (0600/0700), tokens are saved by temp file, fsync and rename.
+- F5 finding: the SDK reports `set_up=False` for the breaker and subscribes MQTT topics only for devices with that flag, so no device topic was subscribed. The monitor now forces the subscription (read-only) to test whether push then works. Result pending.
+- F7 interim (public sources only, no application filed): the SDK login uses Home Assistant's registered client. Home Assistant's own page says repeated re-authentication can follow a Tuya terms update, and community reports show frequent re-authorization and dead refresh tokens. Tuya's documented third-party route needs the integrator to host an authorization page. An independent free client registration for Solar Master is NOT established. Long-term free access is UNVERIFIED; fallback remains Tailscale or WireGuard to the home LAN.
+- Not yet verified: renewal across several 2 h cycles (first expected about 00:35 UTC), reboot survival (needs owner approval), 24 h record, decoding vs LAN and the Smart Life app.
+
+### Remote switch test via the Device Sharing SDK (12 December 2026, owner-authorized, from the Google VM)
+
+- Pre-check: breaker online, ON, fault 0, leakage test off. Owner confirmed presence, battery capacity and authorization before OFF; after the OFF he confirmed the breaker was physically OFF with no trip or alarm, then explicitly authorized ON.
+- One command each way, no retry (marker files). The test script used the saved login read-only and never renewed it; the monitor kept running.
+- OFF: Tuya accepted in 145 ms; MQTT push (switch) 678 ms after sending; REST showed OFF at 1836 ms; fault stayed 0.
+- ON: Tuya accepted in 142 ms; MQTT push (switch) 677 ms after sending; REST showed ON at 1772 ms; fault stayed 0.
+- Result: remote switching through the SDK works for the owner's breaker, VERIFIED once in each direction. Owner's physical confirmation of restored power is pending in chat. Limits not yet measured: failure behaviour, repeated use, behaviour when the breaker is offline, token expiry during a command, command ledger and fencing. This does not enable cloud switching in the product; it stays disabled (P15) until separately approved.
+- F5 resolved: after the monitor forced the missing MQTT subscription, push events arrive (initial burst plus switch changes).
+- Owner confirmed physically that electricity was restored after the ON command (12 December 2026). Test complete; no further switch commands were sent.
+
+### Build log — Phase 3 started (12 December 2026)
+- P06 server energy ledger: `server/energy-ledger.js` with `server/test/energy-ledger.test.js` (13 tests; whole server suite 311/311 pass here). IMPLEMENTED and TESTED in isolation. NOT yet wired into `server.js`, NOT yet fed by any source, NOT yet verified with real readings (the 24 h REST log will be replayed through it). Covers: source-agnostic ingest, de-duplication across sources, late readings, glitch vs confirmed reset vs confirmed jump, unknown spans never shown as zero, recovered totals after gaps, local-day totals, unavailable instead of zero, append-only audit journal with torn-tail repair and single writer lock. Open: billing-period boundaries tied to the owner's meter schedule, device replacement events, reconciliation with utility readings, retention, and the Tuya connector that will feed it.
+
+## Server install log — 12 Dec 2026 (owner approved the install)
+- Coordination server installed on the existing VM from `claude/auto-control` (07f763b) via `server/deploy/bootstrap-debian.sh`. Service installed, STOPPED, not enabled. No firewall change, no new paid resource.
+- Owner typed the Tuya Device ID / local key and the Anthropic key on the server (helper scripts, mode 0600, never displayed). They were copied into `/etc/solar-master/server.env` (0600, owned by `solar-master`). AI live switch, `INTENSIVE_LIVE_ENABLED`, and breaker cutting remain OFF. One tiny owner-approved key test returned HTTP 200 (18 in / 4 out tokens, Haiku).
+- Server fix: `TUYA_LOCAL_KEY` accepts any 16 visible characters (real keys contain symbols), commit e0f9010.
+- Vault state created by the owner (`vault.js init`). The recovery key was printed once on the owner's terminal. It was NOT recorded anywhere by Claude. A screenshot of that terminal captured it, so the owner was advised to recreate the vault before anything is sealed.
+- Still needed before the service may start: (1) a strong passcode and its hash in `server.env` (a weak test passcode was used once; do not reuse it); (2) vault recreated with a fresh recovery key kept on paper only; (3) `SOLAR_API_KEY` (Smart Solar provider key) typed by the owner; (4) `AI_CAP_MICRO_USD` line missing from `server.env` — add before any AI is enabled; (5) firewall/port and phone enrolment only after the owner approves.
+- Still blocked until separate written approval: server breaker cutting, AI live switch, any release. External audits not yet passed.
+
+## Owner approval record - 12 Dec 2026 08:16 PKT
+Owner wrote in chat: "Yes from me about cutting the switches" (grid breaker cutting/restoring by the server).
+Meaning recorded: written approval for server grid cutting exists. It is NOT turned on by this line.
+Still required before the switch is enabled (owner's earlier conditions, unchanged):
+1. Failure-mode tests pass (stale data, lost cloud, restart, lease takeover, disagreeing sensors, double command).
+2. External audits cover the control path and pass.
+3. A live read-only test of the Tuya transport on the server, watched.
+4. The command sender is written and reviewed (today the connector refuses all breaker commands by design).
+5. Any test that physically switches the breaker needs the owner's separate yes at that time.
+Flags stay OFF until then: enabled=false, breakerSwitchingApproved=false, commandsEnabled=false.
+
+## Google Drive backup path - 12 Dec 2026
+- Owner created the OAuth client (TVs and Limited Input, scope drive.file only), published the app (In production),
+  and approved sign-in himself. Client values and the token live only in ~/solar-master-private on the server (0600).
+- Real test on the server at about 09:25 PKT: a small encrypted TEST bundle (made-up text, throwaway key) was uploaded
+  to Drive folder "Solar Master backups (test)" and read back; size and md5 matched.
+- NOT done yet: the daily backup job is not wired into server.js; it has not been run with the real vault key.
+
+## Owner approval record - 12 Dec 2026 09:26 PKT
+Owner wrote (chat): the physical breaker test may be done without him present to confirm, and the Claude API results may be tested and fixed without his input.
+- Treated as his separate yes for ONE supervised-by-code breaker test and for small capped AI tests.
+- His earlier conditions still apply first: failure-mode tests pass, command sender written and reviewed, read-only live Tuya test on the server.
+- Breaker test safety rules (set by me): only when grid is present, battery is high, house load is low, one switch off then straight back on, automatic restore if anything is unexpected, full log kept, stop on first doubt.
+- Flags stay OFF until each step above is done.
+
+## Owner approval record - 12 Dec 2026 09:28 PKT
+Owner wrote (chat): do not worry about the Claude API cost; focus on learning as much as possible in the next 25 days, every detail, so the system becomes self-sufficient and asks very few questions.
+- Raises the earlier AI budget. A safety ceiling stays (stops a bug from running up cost), set well above the old figure; the owner can raise it again.
+- AI stays advice only. It never sends breaker commands. The live AI switch stays OFF until the owner turns it on.
+- Learning plan: use the 4-year history first (offline, free), then AI analysis of patterns, then daily checks of its own predictions against what really happened.
+
+## Firewall change - 12 Dec 2026 (owner said yes, 09:52 PKT)
+- Created one Google Cloud firewall rule `allow-solar-master-8443`: ingress, allow, TCP 8443 only, all instances in the default network (there is one VM), any source address (the phone's address changes).
+- The server service is still STOPPED and not enabled, so nothing answers on 8443 yet.
+- When it runs, it uses HTTPS with its own pinned certificate and needs pairing and the passcode. No other ports were opened.
+- To undo: delete that rule in the Google Cloud console (VPC firewall rules).
+
+## Breaker read-back source - 12 Dec 2026 (finding)
+- The command sender needs an independent, non-cloud read-back after a switch. The Tuya cloud reply does not count.
+- Source chosen: the inverter's own "grid input present" signal from the Smart Solar vendor feed (the same signal control-logic already uses to catch sensor disagreement).
+- Limits: the vendor feed is polled about once a minute, so the read-back timeout must be about 3 minutes, not 15 seconds. A grid outage looks the same as an open breaker, so a mismatch always ends in a fault plus an alert, never in another command.
+- Not built yet: the adapter that turns that signal into `readBreaker()`, and a live check that the vendor signal changes within the timeout. No physical test until both exist.
+
+## 12 Dec 20:36 PKT - owner: "I have my yes on all"
+Recorded as a general go-ahead for the remaining planned work. It does NOT remove the conditions the owner set himself: external audits must pass before any release; failure tests, reviewed sender and a watched read-only Tuya test come before any physical breaker test; AI live switch (INTENSIVE_LIVE_ENABLED) stays OFF until the owner turns it on. Flags stay OFF: enabled=false, breakerSwitchingApproved=false, commandsEnabled=false. Proceeding now with: capped AI learning (advice only), backup setup, read-only Tuya test, breaker read-back adapter, audit package.
+
+## 12 Dec 20:45 PKT - owner: "You can turn it on, i am allowing you, buget is 100usd but only for 25 days from today"
+- Owner told me in plain words to turn the AI live switch (`INTENSIVE_LIVE_ENABLED`) ON. Done through the non-secret drop-in (`scripts/vm_config.sh`).
+- Budget: US$100 total, valid 25 days from 12 Dec 2026 (ends 6 Jan 2027). Use this as the campaign allowance and expiry.
+- The campaign itself still has to be authorized by the owner on the server page (his five confirmations). I cannot do that for him.
+- Still true: AI is advice only; it never issues electrical commands; breaker flags stay OFF.
+
+## 12 Dec 21:36 PKT - AI learning campaign authorized by the owner on the server page
+- Server files confirm it: campaign ledger, witness, sealed finance copy and the authorized marker were written at 21:36 PKT.
+- Allowance and expiry were entered by the owner himself (target: US$100, ends no later than 6 Jan 2027). AI stays advice only; breaker flags stay OFF.
+- State now: waiting for qualified readings before the first paid request. Not yet verified: that a first Claude request succeeds and its cost is recorded.
+
+## 12 Dec 21:45 PKT - owner: release the app now, without waiting for outside audits
+- Owner answered "option A" (release without outside checks), adding: "app is not responsible for cut the power, it will be server things to do".
+- This replaces his earlier "no release until audits pass". Release still needs CI green and branch protection respected; no new signing certificate; main repo stays public.
+- Breaker/command flags stay OFF. The phone app never sends electrical commands; only the server can, and only behind its flags.
+- Owner wants no passcode typing each time: the app stays paired and connected to the server.
+
+## 12 Dec 22:10 PKT - Server tab in the phone app
+- New "Server" tab: the live page inside the app (WebView), signed in by the phone's saved link, no passcode. Read-only token (24 h), live-data routes only; owner routes (campaign, enroll, revoke) stay passcode-only.
+- WebView accepts the self-signed host only when its key matches the key this phone is pinned to; it never leaves the paired host.
+
+## 12 Dec 22:15 PKT - owner: poll the inverter every 5 seconds
+- Owner chose 5 seconds ("5sec would be sweet spot"); he believes the vendor allows up to about 30 requests a minute. Not confirmed from a vendor document.
+- Server now polls every `POLL_INTERVAL_MS` (set to 5000). The live view updates each time; saved history and energy totals stay at one point a minute. A vendor 403 still pauses polling 65 minutes and a 429 is honoured, so the server backs off by itself.

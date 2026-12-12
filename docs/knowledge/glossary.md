@@ -1,0 +1,39 @@
+# Glossary (simple English)
+
+- AC: normal wall electricity (alternating current).
+- DC: battery and solar panel electricity (direct current).
+- Ah (amp-hour): how much charge a battery holds. 100 Ah = 100 amps for 1 hour.
+- Amp (A): how much current flows.
+- BMS: battery management system. A small computer inside a lithium battery. It protects the battery and can switch it off.
+- Balancing: making all cells in a battery the same voltage.
+- Bulk: first charging stage. Fast filling.
+- Absorption: second stage. Voltage held, current goes down.
+- Float: last stage. Small charge to keep the battery full.
+- Equalisation: a special strong charge for some lead-acid batteries. Not for lithium.
+- Battery type: the kind of battery (lead-acid, lithium). Must match the inverter setting.
+- C-rate: charge or discharge speed compared to battery size. 1C = full capacity in one hour.
+- Cell: one small part of a battery. Cells are joined to make a 24 V battery.
+- Coulomb counting: counting the amps going in and out to know how full the battery is.
+- Cut-off voltage: the voltage where the battery stops giving power.
+- Cycle: one full charge and one discharge.
+- Cycle life: how many cycles a battery gives before it is weak.
+- Datasheet: paper from the maker with the true limits of the product.
+- DoD (depth of discharge): how much of the battery you use.
+- Drift: a slow error that grows over time.
+- Grid: the power company line (IESCO).
+- Hybrid inverter: an inverter that works with solar, battery and grid together.
+- Load: devices using power.
+- Load shedding: planned power cuts.
+- LiFePO4 (LFP): a safe type of lithium battery.
+- MPPT: the part that takes the most power from solar panels.
+- Output source priority: which power source feeds your home first.
+- PV: solar panels (photovoltaic).
+- Protected consumer: a home with a low-use tariff rule in Pakistan. Rules change; check the bill.
+- SBU: solar first, then battery, then utility.
+- SOC (state of charge): how full the battery is, in percent.
+- Soiling: dust on panels.
+- Sulfation: hard crystals in lead-acid batteries that hurt capacity.
+- Unit (kWh): what the electricity bill counts. 1 unit = 1000 watts for 1 hour.
+- Volt (V): electrical pressure.
+- Watt (W): power. kW = 1000 W.
+- Utility: the grid.

@@ -250,6 +250,9 @@ object Store {
     fun set(k: String, v: String) { p.edit().putString(k, v).apply(); bump() }
     fun set(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply(); bump() }
     /** Set without notifying the UI (for high-frequency bookkeeping). */
+    /** Writes the request stamps and the progress mark together and waits for the disk, so a crash cannot lose a reservation (audit NEW-01). */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun commitBudget(k1: String, v1: String, k2: String, v2: Long) { p.edit().putString(k1, v1).putLong(k2, v2).commit() }
     fun quiet(k: String, v: Long) { p.edit().putLong(k, v).apply() }
     fun quiet(k: String, v: Int) { p.edit().putInt(k, v).apply() }
     fun quiet(k: String, v: Boolean) { p.edit().putBoolean(k, v).apply() }
@@ -297,7 +300,8 @@ object Store {
     }
 
     // ---- general config
-    val pollSec: Int get() = i("poll_sec", 60).coerceIn(30, 600)
+    /** 5 s checks only on a phone paired with the server: the server decides who may call the provider. A phone that is not paired keeps 30 s or more, so two such phones holding one key cannot pass 30 a minute (audit 2b). */
+    val pollSec: Int get() = i("poll_sec", 5).coerceIn(5, 600).let { if (pk.nisar.solarmaster.data.DeviceLinkRepository.member) it else maxOf(it, 30) }
     val liveEnabled: Boolean get() = b("live", true)
     val rate: Float get() = f("rate", 30f)
     val capacityW: Float get() = f("capacity_w", 3200f)

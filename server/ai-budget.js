@@ -23,12 +23,12 @@ const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 class AiBudget {
   /**
    * @param capMicroUsd initial cap. When given it is also a hard ceiling that setCap cannot exceed, so an explicit 0
-   *        disables spending. Omitted: the default cap applies and the owner may change it up to the absolute maximum.
+   *        disables spending. Omitted: the default cap applies and the owner may lower it, never raise it above that default.
    */
   constructor({ file, now = Date.now, capMicroUsd }) {
     if (capMicroUsd !== undefined && !validCap(capMicroUsd)) throw new Error('Invalid initial cap');
     this.file = file; this.now = now;
-    this.ceiling = capMicroUsd === undefined ? MAX_CAP_MICRO_USD : capMicroUsd;
+    this.ceiling = capMicroUsd === undefined ? DEFAULT_CAP_MICRO_USD : capMicroUsd; // the server decides a higher limit (AI_CAP_MICRO_USD), never a request
     this.configuredCap = capMicroUsd === undefined ? DEFAULT_CAP_MICRO_USD : capMicroUsd;
     this.entries = new Map();   // id -> { key, month, reserved, actual, status }
     this.reports = new Map();   // key -> cached report

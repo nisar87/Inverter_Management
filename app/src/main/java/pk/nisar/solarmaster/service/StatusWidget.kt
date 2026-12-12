@@ -27,12 +27,15 @@ class StatusWidget : AppWidgetProvider() {
             } catch (e: Exception) { }
         }
 
-        fun lines(s: Status?): List<String> = if (s == null) listOf("Solar Master", "Waiting for data", "", "")
+        /** Reading older than this is shown as old, with its real age (audit A06). */
+        private const val OLD_MS = 3 * 60_000L
+
+        fun lines(s: Status?, now: Long = System.currentTimeMillis()): List<String> = if (s == null) listOf("Solar Master", "Waiting for data", "", "")
         else listOf(
-            (if (s.stale) "No fresh data · " else "") + if (s.gridOn) "Grid ON  ${s.acVolt.toInt()} V" else "Grid OFF",
+            (if (s.stale || now - s.fetchedAt > OLD_MS) "OLD data · " else "") + if (s.gridOn) "Grid ON  ${s.acVolt.toInt()} V" else "Grid OFF",
             "Battery (reported) ${s.observedSoc?.toInt()?.let { "$it%" } ?: "—"}  ${s.battVolt} V",
             "Load ${s.loadW.toInt()} W   Solar ${s.pvWatt.toInt()} W",
-            "Updated " + SimpleDateFormat("HH:mm", Locale.US).format(Date(s.fetchedAt))
+            "Updated " + SimpleDateFormat("HH:mm", Locale.US).format(Date(s.fetchedAt)) + (now - s.fetchedAt).let { if (it > 60_000L) " (${it / 60_000} min ago)" else "" }
         )
 
         private fun render(ctx: Context, mgr: AppWidgetManager, ids: IntArray, s: Status?) {

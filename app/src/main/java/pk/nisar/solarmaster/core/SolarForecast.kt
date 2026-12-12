@@ -12,7 +12,8 @@ data class WeatherDay(val date: LocalDate, val radiationMj: Double?, val minC: D
                       val rainMm: Double?, val windKmh: Double?, val sunshineHours: Double?,
                       val sunrise: LocalDateTime?, val sunset: LocalDateTime?, val code: Int?)
 data class WeatherHour(val time: LocalDateTime, val temperatureC: Double?, val radiationWm2: Double?,
-                       val cloudPct: Double?, val rainMm: Double?)
+                       val cloudPct: Double?, val rainMm: Double?,
+                       val directWm2: Double? = null, val diffuseWm2: Double? = null)
 data class PvMinute(val minute: Long, val watts: Double?)
 data class HarvestDay(val date: LocalDate, val kwh: Double, val coveredMinutes: Int, val largestMissingRun: Int) {
     val usable: Boolean get() = coveredMinutes >= 1367 && largestMissingRun <= 15 && kwh.isFinite() && kwh >= 0
@@ -83,10 +84,37 @@ object SolarForecast {
         return Calibration(median(pairs.map { (raw, actual) -> actual / raw }), pairs.size, validation, mae)
     }
 
-    fun predict(weather: WeatherDay, panelKw: Double, calibration: Calibration?, today: LocalDate): SolarPrediction {
+    /** Daily horizontal radiation (MJ/m2) from hourly direct + diffuse W/m2, only when all 24 hours of the day
+     * carry both finite, plausible components. Otherwise null (caller keeps the existing daily value). */
+    fun hourlyRadiationMj(hours: List<WeatherHour>, day: LocalDate): Double? {
+        val rows = hours.filter { it.time.toLocalDate() == day }.distinctBy { it.time }
+        if (rows.size != 24) return null
+        var wh = 0.0
+        for (h in rows) {
+            val d = h.directWm2 ?: return null
+            val f = h.diffuseWm2 ?: return null
+            if (!d.isFinite() || !f.isFinite() || d !in 0.0..1500.0 || f !in 0.0..1500.0) return null
+            wh += d + f
+        }
+        return (wh * 3600.0 / 1_000_000.0).takeIf { it in 0.0..50.0 }
+    }
+
+    /** Use hourly direct+diffuse radiation only to fill a missing daily value. Existing daily data is never overridden. */
+    fun withHourlyRadiation(day: WeatherDay, hours: List<WeatherHour>): WeatherDay {
+        if (day.radiationMj != null) return day
+        val mj = hourlyRadiationMj(hours, day.date) ?: return day
+        return day.copy(radiationMj = mj)
+    }
+
+    /** [monthly] is an optional user-supplied month(1..12) -> factor table (see [CalibrationSeed]). It only applies
+     * when there is no learned calibration: the harvest estimate is then reference * monthly factor. */
+    fun predict(weather: WeatherDay, panelKw: Double, calibration: Calibration?, today: LocalDate,
+                monthly: Map<Int, Double> = emptyMap()): SolarPrediction {
         val raw = rawReference(weather, panelKw)
         val reference = raw?.times(REFERENCE_FACTOR)
-        val harvest = if (calibration != null) raw?.times(calibration.factor) else null
+        val seedFactor = monthly[weather.date.monthValue]?.takeIf { it.isFinite() && it in CalibrationSeed.MIN_FACTOR..CalibrationSeed.MAX_FACTOR }
+        val harvest = if (calibration != null) raw?.times(calibration.factor)
+            else if (seedFactor != null) reference?.times(seedFactor) else null
         // Explicit planning range, not a statistical confidence interval. Widen with lead time.
         val lead = java.time.temporal.ChronoUnit.DAYS.between(today, weather.date).coerceIn(0, 6)
         val margin = harvest?.let { maxOf(0.3, it * (0.30 + lead * 0.04), (calibration?.validationMaeKwh ?: 0.0) * 1.5) }

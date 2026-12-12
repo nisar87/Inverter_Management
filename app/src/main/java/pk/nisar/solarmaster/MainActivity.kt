@@ -53,7 +53,7 @@ fun Root(startTab: Int = 0) {
     // Detailed trail for support: which screen the owner was on (no readings, no values).
     LaunchedEffect(tab, settingsOpen) {
         pk.nisar.solarmaster.core.Diag.info(pk.nisar.solarmaster.core.DiagCat.APP, "nav.screen",
-            ctx = mapOf("screen" to (if (settingsOpen) "settings" else when (tab) { 0 -> "home"; 1 -> "energy"; else -> "activity" })))
+            ctx = mapOf("screen" to (if (settingsOpen) "settings" else when (tab) { 0 -> "home"; 1 -> "energy"; 3 -> "server"; else -> "activity" })))
     }
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
     val paired = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.configured }
@@ -96,13 +96,28 @@ fun Root(startTab: Int = 0) {
         Scaffold(
             containerColor = C.bg,
             bottomBar = {
+                // Activity badge: alerts that arrived since the Activity tab was last open. Display only.
+                var unseen by remember { mutableIntStateOf(0) }
+                LaunchedEffect(tab, settingsOpen) {
+                    while (true) {
+                        val viewing = tab == 2 && !settingsOpen
+                        if (viewing) Store.quiet("activity_seen_at", System.currentTimeMillis())
+                        val seen = Store.l("activity_seen_at", 0L)
+                        unseen = if (viewing) 0 else Store.alerts().count { it.time > seen }.coerceAtMost(99)
+                        kotlinx.coroutines.delay(15_000)
+                    }
+                }
                 NavigationBar(containerColor = C.card, tonalElevation = 0.dp) {
-                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity")
+                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity", Ic.Pulse to "Server")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
                                 onClick = { if (i != tab) { activityStart = 0; energyStart = 0 }; tab = i; settingsOpen = false },
-                                icon = { AppIcon(icon, if (tab == i && !settingsOpen) C.text else C.dim, 24) },
+                                icon = {
+                                    if (i == 2 && unseen > 0) BadgedBox(badge = { Badge { Text(if (unseen > 9) "9+" else unseen.toString()) } }) {
+                                        AppIcon(icon, if (tab == i && !settingsOpen) C.text else C.dim, 24)
+                                    } else AppIcon(icon, if (tab == i && !settingsOpen) C.text else C.dim, 24)
+                                },
                                 label = { Text(label, fontSize = T.cap) },
                                 colors = NavigationBarItemDefaults.colors(indicatorColor = C.accent.copy(alpha = 0.35f))
                             )
@@ -116,6 +131,7 @@ fun Root(startTab: Int = 0) {
                 else when (tab) {
                     0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 4; tab = 2 }, onForecast = { energyStart = 2; tab = 1 }, onBattery = { energyStart = 3; tab = 1 })
                     1 -> EnergyArea(v, onGear = { settingsOpen = true }, startTab = energyStart)
+                    3 -> ServerWebScreen()
                     else -> ActivityArea(v, onGear = { settingsOpen = true }, startTab = activityStart)
                 }
             } }

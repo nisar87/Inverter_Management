@@ -76,6 +76,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 RowItem("Whole-house breaker", "Open", if (Store.b("tuya_on", false)) "Reading is on (read only)" else "Reading is off (read only)") { group = "breaker" }
                 RowItem("Monitoring", "Open", "Check every ${Store.pollSec} s, live notification") { group = "monitoring" }
                 RowItem("Data, backup and help", "Open", "History, export, backup, automation, diagnostics") { group = "data" }
+                RowItem("Server", "Open", "Backup, meter, AI need (read only)") { group = "server" }
                 RowItem("Security", "Open", "Passcode and provider key") { group = "security" }
             }
         } else Row(Modifier.padding(bottom = 8.dp)) { Pill("All settings", C.dim, onClick = { group = null }) }
@@ -140,6 +141,10 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Maker's equalization voltage", maker(sp.makerEqual)) { num("Maker's equalization voltage (V), 0 = not entered", "sp_m_equal", sp.makerEqual.toFloat(), min = 0f, max = 80f) }
             RowItem("Maker's end-of-discharge voltage", maker(sp.makerLowV), "Battery health analysis is provisional until bulk, float and this voltage are entered and confirmed") {
                 num("Maker's end-of-discharge voltage for the bank (V), 0 = not entered", "sp_m_low", sp.makerLowV.toFloat(), min = 0f, max = 80f) }
+            RowItem("My own largest charging current", "${n0(sp.ownerMaxChgA)} A", "Your limit. The app never sets or suggests more than this, and never more than the maker's figure if that is lower") {
+                num("My largest charging current (A)", "sp_owner_maxchg", sp.ownerMaxChgA.toFloat(), min = 1f, max = 500f) }
+            RowItem("Normal (base) charging current", "${n0(sp.baseChgA)} A", "The app goes back to this after a quick top-up") {
+                num("Normal charging current (A)", "sp_base_chg", sp.baseChgA.toFloat(), min = 1f, max = 500f) }
             RowItem("Largest charging current the maker allows", if (sp.makerMaxChgA > 0) "${n0(sp.makerMaxChgA)} A" else "Not entered",
                 "Until entered: ceiling ${sp.chargeCeilingA.toInt()} A (20% of capacity), normal ${sp.chargeTargetA.toInt()} A (10%)") {
                 num("Largest charging current (A), 0 = not entered", "sp_m_maxchg", sp.makerMaxChgA.toFloat(), min = 0f, max = 500f)
@@ -158,7 +163,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("Maximum panel power", "${n0(sp.pvMaxW)} W") { num("Maximum panel power (W)", "sp_pv_max_w", sp.pvMaxW.toFloat(), min = 100f) }
             RowItem("Panel working range, from", "${n0(sp.pvMinV)} V") { num("Panel working range, lowest (V)", "sp_pv_min_v", sp.pvMinV.toFloat(), min = 1f) }
             RowItem("Panel working range, to", "${n0(sp.pvMaxV)} V") { num("Panel working range, highest (V)", "sp_pv_max_v", sp.pvMaxV.toFloat(), min = 1f) }
-            RowItem("Maximum panel open-circuit voltage", "${n0(sp.pvOcV)} V", "The solar voltage alerts sit 15 V and 5 V under this") { num("Maximum panel open-circuit voltage (V)", "sp_pv_oc_v", sp.pvOcV.toFloat(), min = 50f) }
+            RowItem("Maximum panel open-circuit voltage", "${n0(sp.pvOcV)} V", "The solar voltage alerts and the Solar panels card use this (alerts 15 V and 5 V under it)") { num("Maximum panel open-circuit voltage (V)", "sp_pv_oc_v", sp.pvOcV.toFloat(), min = 50f) }
+            RowItem("Panels in the string", Store.f("pv_panels", 0f).takeIf { it >= 1f }?.let { "${it.toInt()}" } ?: "Not entered", "Panels connected one after another. Used to estimate the cold-morning voltage.") { num("Panels in the string", "pv_panels", Store.f("pv_panels", 0f), min = 0f, max = 40f) }
+            RowItem("One panel, open-circuit voltage (Voc)", Store.f("pv_voc_panel", 0f).takeIf { it > 0f }?.let { "${n0(it.toDouble())} V" } ?: "Not entered", "From the label on the back of a panel (Voc).") { num("One panel Voc (V)", "pv_voc_panel", Store.f("pv_voc_panel", 0f), min = 0f, max = 100f) }
+            RowItem("Voc change with cold", "${Store.f("pv_temp_coeff", -0.27f)} % per °C", "From the panel datasheet. Usually about -0.25 to -0.30.") { num("Voc temperature coefficient (% per °C, negative)", "pv_temp_coeff", Store.f("pv_temp_coeff", -0.27f), min = -1f, max = 0f) }
+            RowItem("Coldest morning expected", "${n0(Store.f("pv_low_temp", 0f).toDouble())} °C") { num("Coldest panel temperature (°C)", "pv_low_temp", Store.f("pv_low_temp", 0f), min = -30f, max = 30f) }
             RowItem("Maximum charging current", "${n0(sp.maxChgA)} A") { num("Maximum charging current (A)", "sp_max_chg", sp.maxChgA.toFloat(), min = 1f) }
             RowItem("Battery cut-off range", "${n0(sp.cutoffMinV)} to ${n0(sp.cutoffMaxV)} V") { num("Lowest cut-off the inverter allows (V)", "sp_cut_min", sp.cutoffMinV.toFloat(), min = 1f) }
             RowItem("Battery cut-off range, highest", "${n0(sp.cutoffMaxV)} V") { num("Highest cut-off the inverter allows (V)", "sp_cut_max", sp.cutoffMaxV.toFloat(), min = 1f) }
@@ -188,6 +197,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             val br by pk.nisar.solarmaster.service.TuyaMonitor.state.collectAsState()
             Text("Reads the energy counter of the Tuya breaker over your home Wi-Fi. This build cannot switch it.", color = C.dim, fontSize = T.cap)
             SwitchItem("Read the breaker", "Once a minute while the app checks the inverter", Store.b("tuya_on", false)) { Store.set("tuya_on", it) }
+            SwitchItem("Send the refresh signal", "About once a minute the app sends one harmless refresh signal (data point 106) so the breaker reports fresh numbers. If you turn it off, the app cannot tell that a reading is fresh, so the meter budget (protected-unit tracking) stops counting. Keep it on unless your electrician says otherwise.", Store.b("tuya_refresh", true)) { Store.set("tuya_refresh", it) }
+            SwitchItem("Let the app switch the breaker", "OFF by default. When ON, the app may open or close the grid breaker by itself, but only after every safety check passes (fresh data, battery reserve, meter allowance, one change at a time). You can turn this off at any time and nothing more is sent. Use it only after you have watched the app's decisions for a few days.", Store.b("breaker_switch_enabled", false)) { Store.set("breaker_switch_enabled", it) }
             RowItem("Device ID", if (Store.tuyaId.isEmpty()) "Not set" else "Saved", "Kept in encrypted storage") {
                 edit = Edit("Device ID", "", "Paste the device ID", KeyboardType.Text) { if (it.length > 8) Store.tuyaId = it }
             }
@@ -219,8 +230,8 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 Store.set("live", it)
                 if (it) Engine.startService(ctx) else Engine.stopService(ctx)
             }
-            RowItem("Check every", "${Store.pollSec} s", "30 to 600 seconds. The provider allows 30 requests a minute; this app never sends more than ${SolarApi.MAX_PER_MIN}.") {
-                int("Check every (seconds)", "poll_sec", Store.pollSec, min = 30, max = 600)
+            RowItem("Check every", "${Store.pollSec} s", "5 to 600 seconds (a phone that is not paired with the server uses at least 30). The provider allows 30 requests a minute and blocks the key for an hour above that; this app never sends more than ${SolarApi.MAX_PER_MIN}.") {
+                int("Check every (seconds)", "poll_sec", Store.pollSec, min = 5, max = 600)
             }
             RowItem("Requests in the last minute", "${SolarApi.requestsLastMinute}")
         }
@@ -242,6 +253,11 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
             RowItem("History, export and backup", "Open", "Every day the app has seen, CSV export, backup and restore") { data = true }
         }
 
+        Section("Learning")
+        GCard(Modifier.fillMaxWidth()) {
+            SwitchItem("Use learned adjustments in the plan", "Off by default. When on, suggestions the app has tested on your own history (including AI suggestions) can change the night plan. They cannot switch anything.", Store.b("ai_plan_adjust", false)) { Store.set("ai_plan_adjust", it) }
+        }
+
         Section("Automation")
         GCard(Modifier.fillMaxWidth()) {
             RowItem("Automation", if (pk.nisar.solarmaster.core.Automation.enabled) (if (pk.nisar.solarmaster.core.Automation.dryRun) "Dry run" else "On") else "Off",
@@ -254,6 +270,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         }
 
         }
+        if (group == "server") ServerSettingsSection()
         if (group == "security") {
         Section("Security")
         GCard(Modifier.fillMaxWidth()) {

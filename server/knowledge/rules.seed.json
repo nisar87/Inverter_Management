@@ -1,0 +1,221 @@
+{
+ "version": 1,
+ "rules": [
+  {
+   "id": "BAT-001",
+   "condition": "battery chemistry unknown",
+   "action": "Ask owner for the chemistry and the battery datasheet; show 'unknown' and do not suggest any voltage or current number",
+   "reason": "Different chemistries need different settings",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/battery-theory.md",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "BAT-002",
+   "condition": "SOC shown comes from voltage only (no BMS or shunt) on lithium iron phosphate",
+   "action": "Label SOC as rough estimate",
+   "reason": "LFP curve is flat, voltage is a weak gauge",
+   "evidence": "published_source",
+   "source": "https://www.wevolver.com/article/lifepo4-voltage-chart-soc-voltages-for-32v12v24v48v-systems",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "BAT-003",
+   "condition": "SOC read while charging or under heavy load",
+   "action": "Do not use that voltage for SOC; wait for rest reading or use counted energy",
+   "reason": "Voltage reads high while charging and low under load",
+   "evidence": "published_source",
+   "source": "https://www.wevolver.com/article/lifepo4-voltage-chart-soc-voltages-for-32v12v24v48v-systems",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "BAT-004",
+   "condition": "SOC meter has not seen a full charge for a long time",
+   "action": "Suggest letting the battery reach full charge on a sunny day, then compare",
+   "reason": "Meters drift without a reference point",
+   "evidence": "published_source",
+   "source": "https://www.analog.com/en/resources/technical-articles/considerations-for-fuel-gauging-lithiumironphosphate-batteries.html",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "BAT-005",
+   "condition": "lithium bank has not reached its full-charge voltage for many days",
+   "action": "Tell owner balancing may be incomplete; ask the datasheet for balancing voltage and hold time",
+   "reason": "Cells can drift apart if the top is never reached",
+   "evidence": "published_source",
+   "source": "https://www.wevolver.com/article/lifepo4-voltage-chart-soc-voltages-for-32v12v24v48v-systems",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "BAT-006",
+   "condition": "battery temperature below 0 C and charging is requested (lithium)",
+   "action": "Tell owner cold charging can damage lithium cells; ask datasheet charge-temperature limit; do not suggest forcing charge",
+   "reason": "Lithium plating risk in cold",
+   "evidence": "published_source",
+   "source": "https://www.wevolver.com/article/lifepo4-voltage-chart-soc-voltages-for-32v12v24v48v-systems",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "BAT-007",
+   "condition": "battery room very hot (summer)",
+   "action": "Suggest shade, ventilation or cooling; ask datasheet maximum temperature",
+   "reason": "Heat speeds ageing",
+   "evidence": "engineering_consensus",
+   "source": "https://batteryuniversity.com/article/bu-403-charging-lead-acid",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "BAT-008",
+   "condition": "lead-acid battery stays below full charge for weeks",
+   "action": "Suggest a full charge cycle; remind that long undercharge causes sulfation",
+   "reason": "Undercharge hardens sulfate",
+   "evidence": "published_source",
+   "source": "https://batteryuniversity.com/article/bu-403-charging-lead-acid",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "BAT-009",
+   "condition": "lithium battery and equalisation is enabled on the inverter",
+   "action": "Tell owner to check the manual and the battery maker; equalisation is normally for flooded lead-acid only",
+   "reason": "Wrong mode can harm lithium",
+   "evidence": "published_source",
+   "source": "https://voltronicpower.com/content/download/Manual/Axpert%20VM%20IV-4K6K-TWIN-Off-grid-manual-20220629.pdf",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "BAT-010",
+   "condition": "owner asks for charge voltage, float voltage, cut-off voltage or max current for their battery",
+   "action": "Answer only from the owner's datasheet; otherwise say unknown and ask",
+   "reason": "Hard rule: never guess maker limits",
+   "evidence": "hard_rule",
+   "source": "docs/knowledge/battery-theory.md",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "INV-001",
+   "condition": "charge current setting is above battery maker's maximum or maker's maximum is unknown",
+   "action": "Do not suggest raising it; ask owner for datasheet value",
+   "reason": "Overcurrent heats and ages the battery",
+   "evidence": "engineering_consensus",
+   "source": "https://voltronicpower.com/content/download/Manual/Axpert%20VM%20IV-4K6K-TWIN-Off-grid-manual-20220629.pdf",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "INV-002",
+   "condition": "battery type setting does not match real battery",
+   "action": "Ask owner to check the type setting against the manual and battery label",
+   "reason": "Wrong type loads wrong voltages",
+   "evidence": "published_source",
+   "source": "https://voltronicpower.com/content/download/Manual/Axpert%20VM%20IV-4K6K-TWIN-Off-grid-manual-20220629.pdf",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "INV-003",
+   "condition": "back-to-grid and back-to-battery levels too close together or in wrong order",
+   "action": "Suggest owner widens the gap (cut-off < back-to-grid < back-to-battery)",
+   "reason": "Inverter may flip between sources",
+   "evidence": "published_source",
+   "source": "https://voltronicpower.com/content/download/Manual/Axpert%20VM%20IV-4K6K-TWIN-Off-grid-manual-20220629.pdf",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "INV-004",
+   "condition": "owner wants to change any inverter setting",
+   "action": "Give a suggestion only; owner changes it on the inverter or the manufacturer app; tell them to note old values",
+   "reason": "App never writes settings in this knowledge base",
+   "evidence": "hard_rule",
+   "source": "docs/knowledge/inverter-settings.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "INV-005",
+   "condition": "menu program numbers needed",
+   "action": "Say 'verify with the Inverex Yukon manual'; do not assume numbers from another model",
+   "reason": "Models and firmware differ",
+   "evidence": "hard_rule",
+   "source": "https://voltronicpower.com/content/download/Manual/Axpert%20VM%20IV-4K6K-TWIN-Off-grid-manual-20220629.pdf",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "SOL-001",
+   "condition": "PV output far below normal on a clear day",
+   "action": "Suggest checking dust, shade and tripped breaker by owner; do not diagnose electrical faults",
+   "reason": "Soiling and shade are common causes",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "SOL-002",
+   "condition": "long cloudy or monsoon period and battery staying low",
+   "action": "Suggest conserving loads or allowing grid charging within the owner's own settings; do not choose current numbers",
+   "reason": "Less solar to fill battery",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "SOL-003",
+   "condition": "PV output flat at the same ceiling at midday",
+   "action": "Explain it may be inverter or charger limit (clipping), not a fault",
+   "reason": "Array bigger than the limit",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "GRD-001",
+   "condition": "grid voltage outside inverter input window or swinging often",
+   "action": "Tell owner; suggest checking the manual's input window and wiring by a qualified electrician",
+   "reason": "Frequent switching stresses equipment",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": true
+  },
+  {
+   "id": "GRD-002",
+   "condition": "load shedding expected soon (from outage log pattern)",
+   "action": "Suggest keeping a reserve and reducing non-essential load",
+   "reason": "Battery is the only source in a cut",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "GRD-003",
+   "condition": "monthly grid units near a tariff threshold the owner entered",
+   "action": "Show units used and units left; suggest shifting load to solar hours",
+   "reason": "Crossing a slab can cost more",
+   "evidence": "engineering_consensus",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "GRD-004",
+   "condition": "question about current tariff rules",
+   "action": "Say rules change; verify with bill or official notice; do not state a threshold as fact",
+   "reason": "Pakistani rules changed several times",
+   "evidence": "hard_rule",
+   "source": "docs/knowledge/solar-and-grid-patterns.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "SAF-001",
+   "condition": "smoke, burning smell, swelling battery, sparks, or hot cables",
+   "action": "Tell owner to stay away, switch off power only if safe, and call a qualified electrician",
+   "reason": "Fire risk",
+   "evidence": "hard_rule",
+   "source": "docs/knowledge/battery-theory.md",
+   "needs_owner_or_datasheet": false
+  },
+  {
+   "id": "SAF-002",
+   "condition": "a rule would need a breaker or equipment command",
+   "action": "Do not issue it; suggest the owner decide",
+   "reason": "Knowledge base is advice only",
+   "evidence": "hard_rule",
+   "source": "docs/knowledge/decision-rules.md",
+   "needs_owner_or_datasheet": false
+  }
+ ]
+}

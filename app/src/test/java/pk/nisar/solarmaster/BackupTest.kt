@@ -53,4 +53,11 @@ class BackupTest {
         assertNull(Backup.decode(""))
         assertNotNull(Backup.decode(Backup.HEADER + "\n"))
     }
+
+    @Test fun aKeepOnOrKeepOffHoldTravelsWithABackupButNothingElseDoes() {
+        assertTrue(Backup.includePref("intent_mode"))
+        assertTrue(Backup.portableValue("intent_mode", "KEEP_OFF"))
+        assertFalse(Backup.portableValue("intent_mode", "SOMETHING_ELSE"))
+        assertFalse(Backup.portableValue("intent_mode", 3))
+    }
 }

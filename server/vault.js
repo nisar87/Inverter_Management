@@ -196,6 +196,17 @@ function open(text, recovery) {
   } catch (e) { return null; }
 }
 
+/** The random data key of a vault or backup, opened with the owner's recovery key (null for a wrong key or a damaged wrap). */
+function unwrapDataKey(wrap, recovery) {
+  try {
+    const r = normalize(recovery);
+    if (!r || !(wrap.iter >= 100000 && wrap.iter <= 5000000)) return null;
+    const b = (k) => Buffer.from(wrap[k], 'base64');
+    const key = ungcm(kek(r, b('salt'), wrap.iter), b('keyNonce'), AAD_KEY, b('wrappedKey'));
+    return key.length === 32 ? key : null;
+  } catch (e) { return null; }
+}
+
 const toServerSettings = (contents) => {
   const s = {}; const src = (contents && contents.server) || {};
   for (const k of SERVER_FIELDS) if (typeof src[k] === 'string' && src[k]) s[k] = src[k];
@@ -239,7 +250,7 @@ class VaultState {
 }
 
 module.exports = { seal, open, outline, newKeys, newRecoveryKey, normalize, format, toServerSettings, fromServerSettings, installationOf, VaultState, writeAtomic,
-  restoreInstallation, stateFile, DEFAULT_STATE_FILE, DEFAULT_TLS_DIR, SERVER_FIELDS,
+  restoreInstallation, stateFile, unwrapDataKey, gcm, ungcm, DEFAULT_STATE_FILE, DEFAULT_TLS_DIR, SERVER_FIELDS,
   sealFinance,openFinance,openFinanceWithDataKey,financeOutline,FINANCE_MAX_BYTES,FINANCE_JOURNAL_MAX };
 
 if (require.main === module) {

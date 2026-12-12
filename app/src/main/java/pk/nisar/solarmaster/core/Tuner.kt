@@ -63,7 +63,7 @@ object Tuner {
         val v = num(value) ?: return false
         return when (key) {
             "ac_charging_current" -> v >= 0 && v <= p.chargeCeilingA + 0.01 && v <= p.maxChgA
-            "max_charging_current" -> v >= 0 && v <= p.maxChgA
+            "max_charging_current" -> v >= 0 && v <= p.maxChgA && v <= p.chargeCeilingA + 0.01   // never above the owner/maker ceiling (audit A35)
             "battery_cut-off_volt" -> v >= p.cutoffMinV && v <= p.cutoffMaxV
             else -> true
         }

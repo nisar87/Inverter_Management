@@ -54,6 +54,9 @@ data class LinkState(
  *
  * Time: every freshness test uses the monotonic clock, so wall-clock changes cannot extend an approval.
  */
+/** What the Server tab needs to open the live page: the host, a READ-ONLY page token and the host keys this phone is pinned to. */
+data class WebSession(val origin: String, val token: String, val pins: List<String>)
+
 object DeviceLinkRepository {
     val state = MutableStateFlow(LinkState())
     /** Replaced only by tests, so the real repository logic can be driven without a network. */
@@ -130,6 +133,19 @@ object DeviceLinkRepository {
         return Identity(origin, fingerprint(token), token)
     }
     private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { id.token })
+    /** Read-only server facts and the meter reading entry. Null when this phone has no server address or no matching credential. */
+    fun insightsClient(): ServerInsightsClient? = identity()?.let { id -> ServerInsightsClient(transportFactory(id.origin), { id.token }) }
+    /** Asks the server for a read-only page token using this phone's saved link (no passcode). Null when not linked or unreachable. */
+    fun webSession(): WebSession? {
+        val id = identity() ?: return null
+        return try {
+            val r = transportFactory(id.origin).call("POST", "/api/device/web-session", id.token, "{}")
+            if (r.code !in 200..299) return null
+            val t = org.json.JSONObject(r.body).optString("token")
+            if (!WebViewRules.validToken(t)) return null
+            WebSession(id.origin, t, tlsAnchor()?.takeIf { it.origin == id.origin }?.pins(System.currentTimeMillis()) ?: emptyList())
+        } catch (_: Exception) { null }
+    }
     /** Names this installation for everything the sync remembers (cursor, outbox marks, conflicts). Another server or phone id gives a separate scope. */
     private fun credentialScope(id:Identity,generation:Long,you:String)=
         java.security.MessageDigest.getInstance("SHA-256").digest(
@@ -348,7 +364,20 @@ object DeviceLinkRepository {
             state.value = LinkState(); minuteReport.value=MinuteSyncReport()
         }
         incomingPairing.value = null
+        // A hold the owner set on this phone before joining must not silently turn into Auto (audit H-4): keep it until it is handed to the server.
+        Store.set("intent_carry", Store.s("intent_mode", "AUTO").takeIf { it == "KEEP_ON" || it == "KEEP_OFF" } ?: "")
         return null
+    }
+
+    /** Hands a hold from before pairing to the server once, only when the server still has no choice of its own (generation 0). */
+    fun carryIntent() {
+        val mode = Store.s("intent_carry", "").takeIf { it == "KEEP_ON" || it == "KEEP_OFF" } ?: return
+        if (!member) return
+        val seen = state.value.status?.intentGen ?: return
+        if (sharedIntent() == null) return
+        if (seen > 0L) { Store.set("intent_carry", ""); return }         // someone already decided on the server: never override it
+        pushIntent(Intent.valueOf(mode))
+        if (state.value.status?.intentGen?.let { it > 0L } == true) Store.set("intent_carry", "")
     }
 
     data class OwnerResult(val ok: Boolean, val message: String, val json: JSONObject? = null)
@@ -788,7 +817,7 @@ object DeviceLinkRepository {
                 kotlinx.coroutines.delay(ms)
             }
         }
-        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover(); FinancialBackupRepository.tick() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
+        loops = listOf(every(10_000) { backgroundSync() }, every(10_000) { runCatching { refreshBillingAccounts() }; syncShared(); retryCooldown(); runCatching { SharedAlerts.flush() }; SwitchTimeline.refresh() }, every(5_000) { runRequests() }, every(15_000) { runCatching { carryIntent() } }, every(30_000) { syncMinutes() }, every(30_000) { SharedSolarRepository.sync() }, every(30_000) { runCatching { SharedIntelligenceRepository.sync() } }, every(60_000L) { if (configured) runCatching { refreshAiStatus(); IntensiveReceiptRepository.recover(); FinancialBackupRepository.tick() } }, every(15 * 60_000L) { runCatching { AiRepository.dailyReport(); AiRepository.refresh() } })
     }
 
     /**
@@ -812,6 +841,16 @@ object DeviceLinkRepository {
 
     /** Master only. Until breaker switching is commissioned the actuator is [NoActuator], so every request is answered with an honest refusal. */
     @Volatile var actuator: GridActuator = NoActuator
+    /** The real breaker switch exists only while the owner has turned it on in Settings AND the breaker is configured; otherwise [actuator] (NoActuator). */
+    private fun liveActuator(): GridActuator {
+        if (!Store.b("breaker_switch_enabled", false) || !pk.nisar.solarmaster.service.TuyaMonitor.configured) return actuator
+        return pk.nisar.solarmaster.core.TuyaActuator({ Store.b("breaker_switch_enabled", false) && pk.nisar.solarmaster.service.TuyaMonitor.configured }, {
+            try {
+                val sock = pk.nisar.solarmaster.core.TuyaSocket(Store.s("tuya_ip", ""))
+                pk.nisar.solarmaster.core.TuyaSession(sock, Store.tuyaId, Store.tuyaKey).also { it.connect() }
+            } catch (e: Exception) { null }
+        })
+    }
     /** Held while a command is dispatched, and briefly by anything that changes this phone's role, so the two can never interleave. */
     internal val dispatchLock = Any()
     fun runRequests() {
@@ -820,7 +859,7 @@ object DeviceLinkRepository {
         if (!mayRunAutonomous() || st.status==null) return
         val solar = pk.nisar.solarmaster.service.Engine.status.value?.pvWatt
         try {
-            RequestExecutor(link(id), actuator, { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
+            RequestExecutor(link(id), liveActuator(), { state.value.status?.generation.takeIf { mayRunAutonomous() && identity()==id } }, { solar }, wallClock, monoClock, StoreLedger, dispatchLock,
                 interlocks = { on, other -> pk.nisar.solarmaster.service.SimController.interlocksFor(on, other) },
                 onPage = { u -> state.value.status?.generation?.let { g -> gridUnresolved = Triple(u, monoClock(), g) } }).process()
         } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "command.process", e) }

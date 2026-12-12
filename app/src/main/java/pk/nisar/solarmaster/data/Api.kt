@@ -27,11 +27,11 @@ data class ApiCall(val time: Long, val what: String, val result: String, val ms:
  */
 object SolarApi {
     private const val BASE = "https://smartsolar.net.pk/api/inverter/"
-    const val MAX_PER_MIN = 8
+    const val MAX_PER_MIN = 20   // the provider allows 30 a minute per key and bans for an hour above it; 5 s checks use 12, the rest stays well under
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+        .callTimeout(30, TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     private val writeClient = client.newBuilder().retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build()
     private val stamps = ArrayDeque<Long>()
@@ -82,6 +82,10 @@ object SolarApi {
         Thread { runCatching { DeviceLinkRepository.publishCooldown(ms, reason) } }.start()
     }
 
+    /** True when at least [calls] more requests fit in the rolling minute. Does not take a permit. */
+    @Synchronized
+    fun hasBudget(calls: Int): Boolean = ProviderBudget.live(stamps.toList(), mono()).size + calls <= MAX_PER_MIN
+
     @Synchronized
     private fun permit() {
         val now = System.currentTimeMillis(); val m = mono()
@@ -100,7 +104,7 @@ object SolarApi {
         if (stamps.size >= MAX_PER_MIN) throw ApiException(-1, "Safety limit: too many requests, wait a minute")
         stamps.addLast(m)
         // Persisted as monotonic stamps with a progress mark: neither a restart, a reboot nor a wall-clock change can reset the window.
-        if (Store.ready) { Store.quiet("api_stamps_mono", RateWindow.encode(stamps.toList())); advanceMark(m) }
+        if (Store.ready) Store.commitBudget("api_stamps_mono", RateWindow.encode(stamps.toList()), "budget_mono_mark", maxOf(m, mark()))   // one durable write before the call (audit NEW-01)
     }
 
     private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {

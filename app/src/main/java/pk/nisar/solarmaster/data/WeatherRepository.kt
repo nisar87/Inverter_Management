@@ -20,7 +20,7 @@ object WeatherRepository {
     @Volatile private var archiveMemo:ArchiveMemo?=null
     private val client = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).followRedirects(false).build()
     private val daily = "shortwave_radiation_sum,temperature_2m_min,temperature_2m_max,rain_sum,wind_speed_10m_max,sunshine_duration,sunrise,sunset,weather_code"
-    private val hourly = "temperature_2m,shortwave_radiation,cloud_cover,rain"
+    private val hourly = "temperature_2m,shortwave_radiation,cloud_cover,rain,direct_radiation,diffuse_radiation"
     fun site(): SolarSite? = if (!Store.b("weather_consent", false)) null else SolarSite(Store.lat.toDouble(), Store.lon.toDouble(), Store.panelW / 1000.0).takeIf { it.valid && key(it) == Store.s("weather_confirmed_site","") }
     fun key(s: SolarSite) = "${s.latitude}|${s.longitude}|${s.panelKw}"
     /** Site consent and coordinates are written together; old cached predictions become invalid. */
@@ -139,8 +139,15 @@ object WeatherRepository {
         require(u.optString("temperature_2m") == "°C" && u.optString("shortwave_radiation") == "W/m²" && u.optString("cloud_cover") == "%")
         val times = h.getJSONArray("time")
         require(times.length() in 1..168)
+        // Optional components: used only when present with the expected unit and a full-length array; otherwise ignored.
+        fun component(k: String): Boolean = h.optJSONArray(k)?.length() == times.length() && u.optString(k) == "W/m²"
+        val hasDirect = component("direct_radiation")
+        val hasDiffuse = component("diffuse_radiation")
+        fun plausible(v: Double?) = v?.takeIf { it in 0.0..1500.0 }
         return (0 until times.length()).map { i -> WeatherHour(LocalDateTime.parse(times.getString(i)), h.number("temperature_2m",i),
-            h.number("shortwave_radiation",i), h.number("cloud_cover",i), h.number("rain",i)) }
+            h.number("shortwave_radiation",i), h.number("cloud_cover",i), h.number("rain",i),
+            if (hasDirect) plausible(h.number("direct_radiation",i)) else null,
+            if (hasDiffuse) plausible(h.number("diffuse_radiation",i)) else null) }
     }
     /** IO thread only. Requests are capped independently of inverter polling, including failed attempts. */
     @Synchronized fun refresh(force: Boolean = false, now: Long = System.currentTimeMillis()): WeatherSnapshot {
@@ -185,10 +192,12 @@ object WeatherRepository {
             publishArchive(s,archiveAt,archive,archiveRows)
             val historical = archiveRows.filter { it.date in trainingStart(today)..today.minusDays(1) }
             val model = SolarForecast.calibrate(harvest,historical,s.panelKw,today)
-            val forecastDays=if(forecast.isBlank())emptyList() else days(forecast)
+            val earlyHours=if(forecast.isBlank())emptyList() else runCatching{hours(forecast)}.getOrDefault(emptyList())
+            val seedTable=CalibrationSeed.parseTable(Store.s("calibration_month_table",""))
+            val forecastDays=if(forecast.isBlank())emptyList() else days(forecast).map{SolarForecast.withHourlyRadiation(it,earlyHours)}
             val todayWeather=forecastDays.firstOrNull{it.date==today}
             val predictions = forecastDays.filter { it.date in today.plusDays(1)..today.plusDays(6) }
-                .map { SolarForecast.predict(it,s.panelKw,model,today) }
+                .map { SolarForecast.predict(it,s.panelKw,model,today,seedTable) }
             val completedAt = System.currentTimeMillis()
             val accuracy = if (MeterAccounting.date(completedAt)==today) runCatching {
                 ForecastAuditRepository.update(s,predictions,points,fetched,completedAt)

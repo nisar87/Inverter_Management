@@ -151,7 +151,7 @@ object Updater {
         if (code != expectedBuild.toLong() || code <= installedBuild(ctx)) return "The downloaded file is not the expected newer build. It was deleted."
         val mine = signers(pm.getPackageInfo(ctx.packageName, flags))
         val theirs = signers(archive)
-        if (mine.isEmpty() || theirs.isEmpty() || !theirs.any { it in mine }) return "The downloaded file is not signed by this app's publisher. It was deleted."
+        if (mine.isEmpty() || theirs.isEmpty() || !theirs.all { it in mine }) return "The downloaded file is not signed by this app's publisher. It was deleted."   // every signer of the new file must be one this app already trusts
         return null
     }
 

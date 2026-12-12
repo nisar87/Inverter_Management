@@ -503,3 +503,83 @@ test('HTTP: a device credential cannot reach the AI cap or resume routes', async
     assert.strictEqual(budget.cap, 500_000);
   } finally { server.close(); }
 });
+
+// ---- optional controller lease ----
+const LEASE = 60_000;
+const leased = (leaseMs) => {
+  const clock = { t: T0 };
+  const a = new Authority({ file: null, now: () => clock.t, leaseMs });
+  a.enroll(A); a.enroll(B);
+  return { a, clock };
+};
+const autoOk = (a, id = A) => a.authorizeAutomatic({ deviceId: id, controllerGeneration: a.generation, intentGen: a.intent.gen });
+
+test('lease off: a silent controller stays active and behaves as before', () => {
+  const { a, clock } = leased(undefined);
+  a.heartbeat(A, a.generation);
+  clock.t += 10 * 60 * 60_000;
+  assert.strictEqual(a.status().state, 'active');
+  assert.strictEqual(a.heartbeat(A, a.generation).ok, true);
+  assert.strictEqual(a.workLease(A, a.generation).ok, true);
+});
+
+test('lease on and renewed: stays active past the lease length', () => {
+  const { a, clock } = leased(LEASE);
+  for (let i = 0; i < 5; i++) { clock.t += LEASE - 1000; assert.strictEqual(a.heartbeat(A, a.generation).ok, true); }
+  assert.strictEqual(a.status().state, 'active');
+  assert.strictEqual(autoOk(a).allowed, true);
+});
+
+test('lease expired: lapsed, generation unchanged, every command refused', () => {
+  const { a, clock } = leased(LEASE);
+  a.heartbeat(A, a.generation);
+  const gen = a.generation;
+  clock.t += LEASE + 1;
+  assert.strictEqual(a.status().state, 'lapsed');
+  assert.strictEqual(a.status().controllerHealthy, false);
+  assert.strictEqual(a.generation, gen);
+  assert.strictEqual(a.heartbeat(A, gen).reason, 'lease_lapsed');
+  assert.strictEqual(a.workLease(A, gen).reason, 'lease_lapsed');
+  assert.strictEqual(autoOk(a).reason, 'lease_lapsed');
+  assert.strictEqual(a.beginTransfer(A, B).reason, 'lease_lapsed');
+  assert.strictEqual(a.advisoryAuthorityTag(A, gen), null);
+});
+
+test('lease: takeover after a lapse still needs acknowledgement and the stale wait, and fences the old controller', () => {
+  const { a, clock } = leased(LEASE);
+  a.heartbeat(A, a.generation);
+  clock.t += LEASE + 1;
+  assert.strictEqual(a.status().state, 'lapsed');
+  assert.strictEqual(a.takeover(B).reason, 'acknowledgement_required');
+  assert.strictEqual(a.takeover(B, { acknowledged: true }).reason, 'controller_recently_active');
+  clock.t += TAKEOVER_STALE_MS;
+  const old = a.generation;
+  assert.strictEqual(a.takeover(B, { acknowledged: true }).ok, true);
+  assert.strictEqual(a.generation, old + 1);
+  assert.strictEqual(a.status().state, 'active');
+  assert.strictEqual(a.heartbeat(A, old).reason, 'not_controller');
+  assert.strictEqual(a.heartbeat(B, a.generation).ok, true);
+});
+
+test('lease: a lapsed controller cannot revive itself, even by a heartbeat after the lapse', () => {
+  const { a, clock } = leased(LEASE);
+  a.heartbeat(A, a.generation);
+  clock.t += LEASE + 1;
+  assert.strictEqual(a.heartbeat(A, a.generation).ok, false);
+  assert.strictEqual(a.status().state, 'lapsed');
+});
+
+test('lease: a clock going backwards never revives an expired lease', () => {
+  const { a, clock } = leased(LEASE);
+  a.heartbeat(A, a.generation);
+  clock.t += LEASE + 1;
+  assert.strictEqual(a.status().state, 'lapsed');
+  clock.t = T0;                                           // clock stepped back to the moment of the last renewal
+  assert.strictEqual(a.status().state, 'lapsed');
+  assert.strictEqual(a.heartbeat(A, a.generation).ok, false);
+  assert.strictEqual(autoOk(a).allowed, false);
+});
+
+test('lease: bad leaseMs is refused', () => {
+  for (const bad of [0, -5, NaN, 'x']) assert.throws(() => new Authority({ file: null, leaseMs: bad }));
+});

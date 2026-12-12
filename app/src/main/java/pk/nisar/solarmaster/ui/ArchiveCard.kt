@@ -35,6 +35,8 @@ fun ArchiveCard() {
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     var recoveryShown by remember { mutableStateOf<String?>(null) }
+    var typedBack by remember { mutableStateOf("") }
+    var keyNote by remember { mutableStateOf<String?>(null) }
     var wantRecover by remember { mutableStateOf(false) }
     // LAI-10: the owner confirms the installation the archive belongs to before anything is restored.
     var confirm by remember { mutableStateOf<Pair<RecoveryRepository.Review, kotlinx.coroutines.CompletableDeferred<Boolean>>?>(null) }
@@ -49,7 +51,7 @@ fun ArchiveCard() {
         scope.launch {
             when (action) {
                 "setup" -> { val key = withContext(Dispatchers.IO) { runCatching { ArchiveRepository.setUp(svc, System.currentTimeMillis()) }.getOrNull() }
-                    if (key == null) note = "Google Drive could not be reached. Try again later." else recoveryShown = key }
+                    if (key == null) note = "Backups could not be set up (Google Drive, or this phone's secure storage, was not available). Nothing was saved. Try again later." else recoveryShown = key }
                 "recover" -> { archives = withContext(Dispatchers.IO) { runCatching { ArchiveRepository.discover(svc).map { it.first } }.getOrDefault(emptyList()) }
                     wantRecover = true; if (archives.isEmpty()) note = "No Solar Master archive was found in this Google account." }
                 else -> { ArchiveRepository.clearProblem(); note = "Google Drive connected again. Backups resume on their own." }
@@ -111,15 +113,28 @@ fun ArchiveCard() {
         note?.let { Text(it, color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
     }
     recoveryShown?.let { key -> AlertDialog(onDismissRequest = {}, title = { Text("Write down your recovery key") },
-        text = { Column {
-            Text("You need this key to restore on a new phone. It is shown only now and is not stored anywhere by the app.", fontSize = 13.sp)
+        text = { SecureWhileShown(); Column {
+            Text("You need this key to restore on a new phone. It is shown only now and is not stored anywhere by the app. Write it on paper, then type it below to prove you have it.", fontSize = 13.sp)
             Text(key, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(top = 10.dp))
+            OutlinedTextField(typedBack, { typedBack = it.take(40) }, label = { Text("Type the key from your paper") }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+                modifier = Modifier.padding(top = 8.dp))
+            keyNote?.let { Text(it, color = C.warn, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)) }
         } },
-        confirmButton = { TextButton(onClick = { recoveryShown = null; Store.set("archive_key_unconfirmed", false); note = "Backups are set up. They run on their own once a day." }) { Text("I have written it down") } }) }
+        confirmButton = { TextButton(enabled = typedBack.isNotBlank() && !busy, onClick = {
+            busy = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { runCatching { ArchiveRepository.confirmRecoveryKey(ArchiveRepository.service(), typedBack) }.getOrDefault(false) }
+                busy = false
+                if (ok) { recoveryShown = null; typedBack = ""; keyNote = null; note = "Recovery key confirmed. Backups run on their own once a day." }
+                else keyNote = "That does not match the key above. Check your paper and try again."
+            }
+        }) { Text("Confirm key") } }) }
     if (wantRecover && archives.isNotEmpty()) AlertDialog(onDismissRequest = { wantRecover = false }, title = { Text("Recover from Google Drive") },
-        text = { Column {
+        text = { SecureWhileShown(); Column {
             Text("${archives.size} archive(s) found. Enter the recovery key you wrote down when backups were set up.", fontSize = 13.sp)
-            OutlinedTextField(recoverKey, { recoverKey = it.take(40) }, label = { Text("Recovery key") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
+            OutlinedTextField(recoverKey, { recoverKey = it.take(40) }, label = { Text("Recovery key") }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password), modifier = Modifier.padding(top = 8.dp))
         } },
         confirmButton = { TextButton(enabled = recoverKey.isNotBlank() && !busy, onClick = {
             val svc = ArchiveRepository.service() ?: return@TextButton
@@ -142,4 +157,16 @@ fun ArchiveCard() {
         text = { Text(review.summary() + (if (review.installationMismatch) "\n\nThis archive belongs to another installation." else ""), fontSize = 13.sp) },
         confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text(if (review.installationMismatch) "Restore anyway" else "Restore") } },
         dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("Cancel") } }) }
+}
+
+
+/** Blocks screenshots, screen recording and the Recents preview of the dialog it is placed in, while it is on screen (audit M-9). */
+@Composable
+fun SecureWhileShown() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view) {
+        val w = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        w?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { w?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+    }
 }

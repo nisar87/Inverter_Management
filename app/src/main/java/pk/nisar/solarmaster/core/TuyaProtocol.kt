@@ -114,6 +114,7 @@ object TuyaProtocol {
     }
 
     fun queryJson(id: String) = "{\"gwId\":\"$id\",\"devId\":\"$id\"}"
+    fun switchJson(epochSec: Long, closed: Boolean) = "{\"protocol\":5,\"t\":$epochSec,\"data\":{\"dps\":{\"16\":$closed}}}"
     fun refreshJson(epochSec: Long) = "{\"protocol\":5,\"t\":$epochSec,\"data\":{\"dps\":{\"106\":true}}}"
 
     private val dpsObj = Regex("\"dps\"\\s*:\\s*\\{([^}]*)\\}")
@@ -151,6 +152,7 @@ interface TuyaTransport : AutoCloseable {
 class TuyaSession(private val transport: TuyaTransport, private val deviceId: String, localKey: String, private val clock: () -> Long = { System.currentTimeMillis() }) {
     private val key = localKey.toByteArray(Charsets.UTF_8)
     private var session: ByteArray? = null
+    internal fun nowSec() = clock() / 1000
     private var seq = 1
 
     fun connect() {
@@ -161,7 +163,7 @@ class TuyaSession(private val transport: TuyaTransport, private val deviceId: St
         session = sk
     }
 
-    private fun call(cmd: Int, json: String, header: Boolean): Map<String, Any?> {
+    internal fun call(cmd: Int, json: String, header: Boolean): Map<String, Any?> {
         val sk = session ?: throw TuyaProtocol.ProtocolException("Not connected")
         val answer = transport.exchange(TuyaProtocol.encode(cmd, seq++, TuyaProtocol.sealBody(sk, json, header), sk))
         val f = TuyaProtocol.decode(answer, sk, true)
