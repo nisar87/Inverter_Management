@@ -47,6 +47,8 @@ object Engine {
             val loadGeneration = Store.loadGeneration()
             var localObservation:Status?=null
             val s = when {
+                // Linked to the owner's server: the server collects from the inverter service; this phone only reads from the server.
+                membership -> pollServer(ctx)
                 master && Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also {
                     localObservation=it
                     try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "sync.telemetry", e) }
@@ -72,6 +74,17 @@ object Engine {
             if (pk.nisar.solarmaster.data.DeviceLinkRepository.mayRunAutonomous()) try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DECISION, "decision.evaluate", 2000) { SimController.evaluate() } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DECISION, "decision.evaluate", e) }
             s
         }
+    }
+
+    /** One cheap request to the owner's own server. No inverter-service request, no inverter key. */
+    private fun pollServer(ctx: Context): Status? {
+        val r = pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull()?.serverStatus()
+        val d = r?.value
+        if (d == null) { error.value = if (r != null && r.unreachable) "Your server is not reachable." else "Waiting for a reading from your server."; return null }
+        val s = try { SolarApi.parseStatus(d) } catch (e: Exception) { error.value = e.message ?: "Unreadable reading"; return null }
+        status.value = s; error.value = null
+        try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "widget.refresh", e) }
+        return s
     }
 
     private fun pollShared(ctx: Context): Status? {

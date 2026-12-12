@@ -275,6 +275,13 @@ function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, aut
       // Dedicated bounded history stream, with an installation identity separate
       // from device ids. All enrolled phones can read, only the current master
       // may append; reauthenticate after the body arrives.
+      // Graph data for phones: the same averaged series the page draws, so a phone never asks the inverter service for a chart.
+      if (req.method === 'GET' && req.url.startsWith('/api/device/series')) {
+        const q = new URL(req.url, 'http://x').searchParams, nowMs = (now || Date.now)();
+        const mins = Math.min(1440, Math.max(5, Number(q.get('minutes')) || 60));
+        const pts = loadLog.between(nowMs - mins * 60000, nowMs);
+        return send(res, 200, { from: nowMs - mins * 60000, to: nowMs, samples: pts.length, series: loadSeries(pts, 200) });
+      }
       if (req.url.startsWith('/api/device/history')) {
         if(!history)return send(res,404,{ok:false,reason:'history_unavailable'});
         const u=new URL(req.url,'http://localhost');

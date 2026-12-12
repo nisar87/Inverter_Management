@@ -177,7 +177,7 @@ function rowsOf(d){
 async function refresh(){try{const s=await api('/api/status');const d=s.status&&s.status.data||{};
  $('title').textContent='24.0V 3200W (3200VA) Inverter';
  $('tbl').innerHTML=rowsOf(d).map(r=>'<div class="row"><span>'+r[0]+'</span><b style="font-weight:400">'+r[1]+'</b></div>').join('');
- $('upd').textContent='Update: '+(d.Last_Update||'');$('problem').hidden=!s.error;$('problem').textContent=s.error||''}catch(e){}}
+ $('upd').textContent='Update: '+(d.Last_Update||'')+'  ·  checked '+new Date().toLocaleTimeString();$('problem').hidden=!s.error;$('problem').textContent=s.error||''}catch(e){}}
 let range={minutes:60};
 const hh=n=>String(n).padStart(2,'0');
 function fillHours(){const a=$('rg-a'),b=$('rg-b');if(a.options.length)return;for(let i=0;i<24;i++){a.add(new Option(hh(i)+':00',i));b.add(new Option(hh(i)+':59',i))}b.value=23}
@@ -240,5 +240,5 @@ async function refreshLoads(){
   }catch(_){}
 }
 $('ld-b').onchange=refreshLoads;$('ld-th').onchange=refreshLoads;$('ld-h').onchange=refreshLoads;
-show();if(token){refresh();refreshSeries();refreshCampaign();refreshLoads()}setInterval(()=>{if(token){refresh();refreshCampaign();refreshLoads()}},30000);setInterval(()=>{if(token&&!range.from)refreshSeries()},60000);
+show();if(token){refresh();refreshSeries();refreshCampaign();refreshLoads()}setInterval(()=>{if(token)refresh()},5000);setInterval(()=>{if(token){refreshCampaign();refreshLoads()}},30000);setInterval(()=>{if(token&&!range.from)refreshSeries()},60000);
 </script></body></html>
