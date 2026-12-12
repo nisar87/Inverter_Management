@@ -116,6 +116,10 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       const credential = req.headers['x-device-token'];
       const me = authority.authenticate(credential);
       if (!me) return send(res, 401, { error: 'Unknown device' });
+      if (req.method === 'POST' && req.url === '/api/device/web-session') {
+        // The enrolled phone opens the live page without typing the passcode. The token is READ-ONLY: live data routes only.
+        return send(res, 200, { ok: true, token: sessions.issueReadOnly() });
+      }
       if (req.url.startsWith('/api/device/ai/')) {
         // Enrolled phones may read reports and ask read-only questions. They can never change the cap, resume spending or see the
         // API key. FINAL-07: only the controller submits report evidence (its own qualified evidence); another phone gets a cached
@@ -369,7 +373,8 @@ function create({ apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, p
       }
       return send(res, 404, { error: 'Not found' });
     }
-    if (req.url.startsWith('/api/') && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
+    const readOnlyOk = req.method === 'GET' && /^\/api\/(status|summary|history|series|loads)(\?|$)/.test(req.url) && sessions.validReadOnly(tokenOf(req));
+    if (req.url.startsWith('/api/') && !readOnlyOk && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
     if (req.method === 'GET' && req.url === '/api/status')
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));

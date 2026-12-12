@@ -54,6 +54,9 @@ data class LinkState(
  *
  * Time: every freshness test uses the monotonic clock, so wall-clock changes cannot extend an approval.
  */
+/** What the Server tab needs to open the live page: the host, a READ-ONLY page token and the host keys this phone is pinned to. */
+data class WebSession(val origin: String, val token: String, val pins: List<String>)
+
 object DeviceLinkRepository {
     val state = MutableStateFlow(LinkState())
     /** Replaced only by tests, so the real repository logic can be driven without a network. */
@@ -132,6 +135,17 @@ object DeviceLinkRepository {
     private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { id.token })
     /** Read-only server facts and the meter reading entry. Null when this phone has no server address or no matching credential. */
     fun insightsClient(): ServerInsightsClient? = identity()?.let { id -> ServerInsightsClient(transportFactory(id.origin), { id.token }) }
+    /** Asks the server for a read-only page token using this phone's saved link (no passcode). Null when not linked or unreachable. */
+    fun webSession(): WebSession? {
+        val id = identity() ?: return null
+        return try {
+            val r = transportFactory(id.origin).call("POST", "/api/device/web-session", id.token, "{}")
+            if (r.code !in 200..299) return null
+            val t = org.json.JSONObject(r.body).optString("token")
+            if (!WebViewRules.validToken(t)) return null
+            WebSession(id.origin, t, tlsAnchor()?.takeIf { it.origin == id.origin }?.pins(System.currentTimeMillis()) ?: emptyList())
+        } catch (_: Exception) { null }
+    }
     /** Names this installation for everything the sync remembers (cursor, outbox marks, conflicts). Another server or phone id gives a separate scope. */
     private fun credentialScope(id:Identity,generation:Long,you:String)=
         java.security.MessageDigest.getInstance("SHA-256").digest(

@@ -252,3 +252,7 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 - This replaces his earlier "no release until audits pass". Release still needs CI green and branch protection respected; no new signing certificate; main repo stays public.
 - Breaker/command flags stay OFF. The phone app never sends electrical commands; only the server can, and only behind its flags.
 - Owner wants no passcode typing each time: the app stays paired and connected to the server.
+
+## 12 Dec 22:10 PKT - Server tab in the phone app
+- New "Server" tab: the live page inside the app (WebView), signed in by the phone's saved link, no passcode. Read-only token (24 h), live-data routes only; owner routes (campaign, enroll, revoke) stay passcode-only.
+- WebView accepts the self-signed host only when its key matches the key this phone is pinned to; it never leaves the paired host.

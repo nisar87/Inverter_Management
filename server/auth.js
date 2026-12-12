@@ -56,7 +56,22 @@ class Sessions {
   /** Removes expired sessions and old failed-try records so the maps do not grow forever. */
   prune(now = Date.now()) {
     for (const [t, exp] of this.tokens) if (exp < now) this.tokens.delete(t);
+    if (this.readOnly) for (const [t, exp] of this.readOnly) if (exp < now) this.readOnly.delete(t);
     for (const [k, f] of this.fails) if (now - f.last > 24 * 3600_000) this.fails.delete(k);
+  }
+  /** A READ-ONLY token for the owner's own enrolled phone (its web view of the live page): it may only read the live data routes. */
+  issueReadOnly(now = Date.now()) {
+    this.prune(now);
+    this.readOnly = this.readOnly || new Map();
+    const token = crypto.randomBytes(24).toString('hex');
+    this.readOnly.set(token, now + 24 * 3600_000);
+    return token;
+  }
+  validReadOnly(token, now = Date.now()) {
+    const exp = this.readOnly && this.readOnly.get(token);
+    if (!exp) return false;
+    if (exp < now) { this.readOnly.delete(token); return false; }
+    return true;
   }
   valid(token, now = Date.now()) {
     const exp = this.tokens.get(token);

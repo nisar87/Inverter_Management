@@ -53,7 +53,7 @@ fun Root(startTab: Int = 0) {
     // Detailed trail for support: which screen the owner was on (no readings, no values).
     LaunchedEffect(tab, settingsOpen) {
         pk.nisar.solarmaster.core.Diag.info(pk.nisar.solarmaster.core.DiagCat.APP, "nav.screen",
-            ctx = mapOf("screen" to (if (settingsOpen) "settings" else when (tab) { 0 -> "home"; 1 -> "energy"; else -> "activity" })))
+            ctx = mapOf("screen" to (if (settingsOpen) "settings" else when (tab) { 0 -> "home"; 1 -> "energy"; 3 -> "server"; else -> "activity" })))
     }
     val hasKey = remember(v) { Store.apiKey.isNotEmpty() }
     val paired = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.configured }
@@ -108,7 +108,7 @@ fun Root(startTab: Int = 0) {
                     }
                 }
                 NavigationBar(containerColor = C.card, tonalElevation = 0.dp) {
-                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity")
+                    listOf(Ic.Home to "Home", Ic.Energy to "Energy", Ic.Alerts to "Activity", Ic.Pulse to "Server")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i && !settingsOpen,
@@ -131,6 +131,7 @@ fun Root(startTab: Int = 0) {
                 else when (tab) {
                     0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 4; tab = 2 }, onForecast = { energyStart = 2; tab = 1 }, onBattery = { energyStart = 3; tab = 1 })
                     1 -> EnergyArea(v, onGear = { settingsOpen = true }, startTab = energyStart)
+                    3 -> ServerWebScreen()
                     else -> ActivityArea(v, onGear = { settingsOpen = true }, startTab = activityStart)
                 }
             } }

@@ -72,9 +72,10 @@ label{display:block;margin:10px 0;font-size:14px}label input:not([type=checkbox]
 <p id="campaign-msg" class="dim" role="status" aria-live="polite"></p>
 </section></div>
 <script>
-let token=sessionStorage.getItem('t')||'';
+let token=sessionStorage.getItem('t')||'';let RO=sessionStorage.getItem('ro')==='1';
+if(typeof location!=='undefined'){const m=/^#ro=([a-f0-9]{48})$/.exec(location.hash);if(m){token=m[1];RO=true;sessionStorage.setItem('t',token);sessionStorage.setItem('ro','1');history.replaceState(null,'',location.pathname)}}
 const $=id=>document.getElementById(id);
-const request=async (p,body)=>{const r=await fetch(p,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(r.status===401){token='';sessionStorage.removeItem('t');show();throw Error('Sign in first')}return {code:r.status,json:await r.json()}};
+const request=async (p,body)=>{const r=await fetch(p,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(r.status===401){token='';sessionStorage.removeItem('t');sessionStorage.removeItem('ro');show();throw Error('Sign in first')}return {code:r.status,json:await r.json()}};
 const api=async p=>(await request(p)).json;
 let campaignSetup=null,campaignBusy=false;
 const money=v=>Number.isFinite(v)?'US$ '+(v/1000000).toFixed(2):'unavailable';
@@ -100,7 +101,7 @@ function campaignPayload(setup,now=Date.now()){
     outputUsdPerMTok:setup.outputUsdPerMTok,returnOpenAi};
 }
 async function refreshCampaign(){
-  if(!token)return;
+  if(!token||RO)return;
   try{
     const r=await request('/api/ai/intensive/status');
     if(r.code===404){$('campaign').hidden=true;campaignSetup=null;resetCampaignForm();return}
@@ -204,7 +205,7 @@ fillHours();
 }
 try{initCharts()}catch(_){}
 $('go').onclick=async()=>{const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({passcode:$('pass').value})});const j=await r.json();
-if(j.token){token=j.token;sessionStorage.setItem('t',token);show();refresh();refreshSeries();refreshCampaign();refreshLoads()}else $('err').textContent=j.error||'Failed'};
+if(j.token){token=j.token;RO=false;sessionStorage.removeItem('ro');sessionStorage.setItem('t',token);show();refresh();refreshSeries();refreshCampaign();refreshLoads()}else $('err').textContent=j.error||'Failed'};
 
 const fmtT=t=>new Date(t).toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 const fmtD=m=>m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min';
