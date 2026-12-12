@@ -130,6 +130,8 @@ object DeviceLinkRepository {
         return Identity(origin, fingerprint(token), token)
     }
     private fun link(id: Identity): DeviceLink = DeviceLink(transportFactory(id.origin), token = { id.token })
+    /** Read-only server facts and the meter reading entry. Null when this phone has no server address or no matching credential. */
+    fun insightsClient(): ServerInsightsClient? = identity()?.let { id -> ServerInsightsClient(transportFactory(id.origin), { id.token }) }
     /** Names this installation for everything the sync remembers (cursor, outbox marks, conflicts). Another server or phone id gives a separate scope. */
     private fun credentialScope(id:Identity,generation:Long,you:String)=
         java.security.MessageDigest.getInstance("SHA-256").digest(

@@ -76,6 +76,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 RowItem("Whole-house breaker", "Open", if (Store.b("tuya_on", false)) "Reading is on (read only)" else "Reading is off (read only)") { group = "breaker" }
                 RowItem("Monitoring", "Open", "Check every ${Store.pollSec} s, live notification") { group = "monitoring" }
                 RowItem("Data, backup and help", "Open", "History, export, backup, automation, diagnostics") { group = "data" }
+                RowItem("Server", "Open", "Backup, meter, AI need (read only)") { group = "server" }
                 RowItem("Security", "Open", "Passcode and provider key") { group = "security" }
             }
         } else Row(Modifier.padding(bottom = 8.dp)) { Pill("All settings", C.dim, onClick = { group = null }) }
@@ -269,6 +270,7 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
         }
 
         }
+        if (group == "server") ServerSettingsSection()
         if (group == "security") {
         Section("Security")
         GCard(Modifier.fillMaxWidth()) {
