@@ -196,10 +196,13 @@ async function refreshSeries(){
   GROUPS.forEach((ks,i)=>drawChart($('ch'+i),pts,ks,r.from,r.to));
  }catch(_){}
 }
+function initCharts(){
 document.querySelectorAll('.ctl button[data-m]').forEach(b=>b.onclick=()=>{range={minutes:+b.dataset.m};document.querySelectorAll('.ctl button[data-m]').forEach(x=>x.classList.toggle('on',x===b));refreshSeries()});
 $('rg-go').onclick=()=>{const d=$('rg-day').value;if(!d)return;const [y,m,dd]=d.split('-').map(Number);const a=+$('rg-a').value,b=+$('rg-b').value;
  range={from:new Date(y,m-1,dd,a,0,0).getTime(),to:new Date(y,m-1,dd,b,59,59).getTime()};document.querySelectorAll('.ctl button[data-m]').forEach(x=>x.classList.remove('on'));refreshSeries()};
 fillHours();
+}
+try{initCharts()}catch(_){}
 $('go').onclick=async()=>{const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({passcode:$('pass').value})});const j=await r.json();
 if(j.token){token=j.token;sessionStorage.setItem('t',token);show();refresh();refreshSeries();refreshCampaign();refreshLoads()}else $('err').textContent=j.error||'Failed'};
 
