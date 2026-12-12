@@ -30,7 +30,7 @@ function stats(values) {
 }
 
 // ---------- (1) loader / validator ----------
-// Accepts the date under "date" or "day"; grid under "gridKwh" or "grid"; solar under "solarKwh" or "solar".
+// Accepts the date under "date" or "day". Real file names: "Grid Load", "Solar Power", "Inverter Load" (kWh per day); also gridKwh/solarKwh/grid/solar.
 const num = (...c) => { for (const x of c) if (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x < 1000) return x; return null; };
 
 function parseHistory(text) {
@@ -43,10 +43,11 @@ function parseHistory(text) {
     if (!o || typeof o !== 'object' || Array.isArray(o)) { out.skipped.push({ line: i + 1, reason: 'not an object' }); return; }
     const date = o.date !== undefined ? o.date : o.day;
     if (parseDate(date) === null) { out.skipped.push({ line: i + 1, reason: 'bad date' }); return; }
-    const grid = num(o.gridKwh, o.grid), solar = num(o.solarKwh, o.solar);
+    const grid = num(o.gridKwh, o.grid, o['Grid Load']), solar = num(o.solarKwh, o.solar, o['Solar Power']);
+    const inverterLoad = num(o.loadKwh, o['Inverter Load']);
     if (grid === null && solar === null) { out.skipped.push({ line: i + 1, reason: 'no valid kWh' }); return; }
     if (byDate.has(date)) out.duplicates.push(date); // the later line wins, as in the fetch script
-    byDate.set(date, { date, grid, solar });
+    byDate.set(date, { date, grid, solar, inverterLoad });
   });
   out.days = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
   out.basis = out.days.length;
@@ -69,7 +70,7 @@ function loadHistory(path) {
 // ---------- (2) profiles ----------
 // load = grid + solar of the same day (needs both). It ignores battery and conversion losses, so it is an approximation.
 function withLoad(days) {
-  return days.map((d) => ({ ...d, load: d.grid !== null && d.solar !== null ? d.grid + d.solar : null }));
+  return days.map((d) => ({ ...d, load: d.inverterLoad != null ? d.inverterLoad : (d.grid !== null && d.solar !== null ? d.grid + d.solar : null) }));
 }
 const monthOf = (s) => Number(s.slice(5, 7));
 const yearOf = (s) => Number(s.slice(0, 4));

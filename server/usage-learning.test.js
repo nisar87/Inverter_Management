@@ -212,3 +212,11 @@ test('end to end: history text to expected day with breaker correction', () => {
   const e = U.expectedDay(p, '2023-06-15', { breakerExtra: extra });
   assert.strictEqual(e.grid.mid, 11); assert.strictEqual(e.basis, 15);
 });
+
+test('loader reads the real Smart Solar series names', () => {
+  const { parseHistory, withLoad } = require('./usage-learning.js');
+  const r = parseHistory('{"day":"2026-11-01","Grid Load":7.5,"Solar Power":6.1,"Inverter Load":13.2}\n');
+  assert.equal(r.days.length, 1);
+  assert.equal(r.days[0].grid, 7.5); assert.equal(r.days[0].solar, 6.1);
+  if (typeof withLoad === 'function') assert.equal(withLoad(r.days)[0].load, 13.2);
+});
