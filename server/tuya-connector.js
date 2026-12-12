@@ -280,6 +280,8 @@ function createConnector(opts) {
   }
 
   return { poll, handlePush, getLatest, health, ensureToken, acquireFence, sendCommand,
+    // Extra audit lines (type 'step' etc.) in the same hash chain. Throws if the chain is broken.
+    appendLedger: (type, data) => ledger.append(String(type), data || {}),
     verifyLedger: () => verifyLedger(ledger.file), get fence() { return state.fence; } };
 }
 
