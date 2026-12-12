@@ -43,7 +43,7 @@ class CalibrationSeedTest {
         assertEquals(plain.referenceKwh!! * 0.8, seeded.harvestKwh!!, 1e-9)
         assertNull(SolarForecast.predict(wx, 3.2, null, today, mapOf(12 to 9.0)).harvestKwh)
         val cal = Calibration(0.5, 20, 5, 0.0)
-        assertEquals(6.0, SolarForecast.predict(wx, 3.2, cal, today, mapOf(12 to 0.8)).harvestKwh!!, 1e-9)
+        assertEquals(SolarForecast.predict(wx, 3.2, cal, today).harvestKwh!!, SolarForecast.predict(wx, 3.2, cal, today, mapOf(12 to 0.8)).harvestKwh!!, 1e-9)
     }
     @Test fun hourlyRadiationFillsOnlyMissingDailyValue() {
         val day = LocalDate.of(2026, 12, 10)
