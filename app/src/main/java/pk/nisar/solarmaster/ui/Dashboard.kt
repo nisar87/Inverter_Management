@@ -130,6 +130,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(Demo.on){
             StatusBanner(Kind.Info,"Demo mode","Example energy readings only. Live records and controls are not opened.",
                 modifier=Modifier.padding(bottom=8.dp))
+            Text("Demo \u00b7 example readings",color=C.dim,fontSize=T.cap,modifier=Modifier.padding(bottom=6.dp))
             PowerFlowCard(power,null)
             BatteryStrip(power)
             return@Screen

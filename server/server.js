@@ -25,7 +25,7 @@ const { createOpenAiProvider } = require('./ai-openai');
 
 function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
-  const poller = new Poller({ apiKey, fetchImpl, now, intervalMs: pollMs, onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
+  const poller = new Poller({ apiKey, fetchImpl, now, intervalMs: pollMs, pauseFile: process.env.VENDOR_PAUSE_FILE || null, log: (m) => console.error(m), onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
   const page = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));

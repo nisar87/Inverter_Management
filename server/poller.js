@@ -2,15 +2,24 @@
 // Talks to the vendor. One status request per minute, no matter how many people look at the dashboard.
 // The 403 rule of the vendor is respected: after a 403 nothing is sent for 65 minutes; a 429 honours a bounded Retry-After.
 // Timing is monotonic, and the installation-wide cooldown (from any phone) is honoured too (CP1-06).
+const fs = require('node:fs');
 const BASE = 'https://smartsolar.net.pk/api/inverter/';
 
 class Poller {
-  constructor({ apiKey, fetchImpl = fetch, now = null, mono = null, intervalMs = 60_000, storeEveryMs = 55_000, cooldownMs = () => 0, onCooldown = () => {}, onSample = () => {} }) {
+  constructor({ apiKey, fetchImpl = fetch, now = null, mono = null, intervalMs = 60_000, storeEveryMs = 55_000, cooldownMs = () => 0, onCooldown = () => {}, onSample = () => {}, pauseFile = null, log = () => {} }) {
+    this.pauseFile = pauseFile; this.log = log;
     this.apiKey = apiKey; this.fetch = fetchImpl; this.now = now || (() => Date.now()); this.intervalMs = intervalMs; this.storeEveryMs = storeEveryMs; this.lastStored = null;
     this.mono = mono || (!now ? () => Number(process.hrtime.bigint() / 1_000_000n) : this.now);   // real runs use the monotonic clock (audit NEW-05)
     this.cooldownMs = cooldownMs; this.onCooldown = onCooldown; this.onSample = onSample;
     this.latest = null; this.error = null; this.pausedUntil = 0; this.pausedMono = 0; this.lastRun = null;
     this.history = []; // {t, pv, load, batt}, one per poll, last 24 h
+    // A pause survives a restart: restarting the server must never send a request while the vendor's block is still running.
+    try {
+      if (pauseFile && fs.existsSync(pauseFile)) {
+        const until = Number(JSON.parse(fs.readFileSync(pauseFile, 'utf8')).until), t = this.now(), left = until - t;
+        if (Number.isFinite(left) && left > 0 && left <= 70 * 60_000) { this.pausedMono = this.mono() + left; this.pausedUntil = until; this.error = 'Vendor pause continues after a restart.'; }
+      }
+    } catch (_) { /* an unreadable file means no saved pause */ }
   }
 
   async tick() {
@@ -20,7 +29,11 @@ class Poller {
     if (this.lastRun !== null && m - this.lastRun < this.intervalMs - 1000) return 'too-soon';
     if (this.inFlight) return 'busy';          // one request at a time: a slow answer cannot overlap the next tick (audit A03)
     this.inFlight = true; this.lastRun = m;
-    const pause = (ms, reason, why) => { this.pausedMono = m + ms; this.pausedUntil = t + ms; this.error = why; this.onCooldown(ms, reason); };
+    const pause = (ms, reason, why) => {
+      this.pausedMono = m + ms; this.pausedUntil = t + ms; this.error = why; this.onCooldown(ms, reason);
+      try { this.log(`vendor ${reason}: paused until ${new Date(t + ms).toISOString()}`); } catch (_) { /* logging only */ }
+      try { if (this.pauseFile) fs.writeFileSync(this.pauseFile, JSON.stringify({ until: t + ms, reason })); } catch (_) { /* best effort */ }
+    };
     try {
       const r = await this.fetch(BASE + 'status.php', { headers: { 'X-API-KEY': this.apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
       if (r.status === 403) { pause(65 * 60_000, 'forbidden', 'Vendor answered 403. Paused for 65 minutes.'); return '403'; }
