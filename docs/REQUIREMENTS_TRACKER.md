@@ -260,3 +260,9 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 ## 12 Dec 22:15 PKT - owner: poll the inverter every 5 seconds
 - Owner chose 5 seconds ("5sec would be sweet spot"); he believes the vendor allows up to about 30 requests a minute. Not confirmed from a vendor document.
 - Server now polls every `POLL_INTERVAL_MS` (set to 5000). The live view updates each time; saved history and energy totals stay at one point a minute. A vendor 403 still pauses polling 65 minutes and a 429 is honoured, so the server backs off by itself.
+
+## 13 Dec 01:20 PKT - Release v1.0.502 published
+- PR #6 merged to main (CI green: build, android-device). Owner approved the signing step on GitHub. Jobs sign, release-verify and publish all succeeded.
+- APK SolarMaster-1.0.502.apk, sha256 5c4c7a2e07a49665ae29f0ca7f0cecae5333931141030a0dc7d732118d8f8d52 (matches the release notes). Sent to the owner.
+- Server on the VM runs the same code (34c4aa2) with 5-second polling and the AI live switch ON; breaker/command flags OFF.
+- NOT yet verified: the app on a real phone (Server tab, linking, read-only page token), the first paid AI request, real inverter 5-second polling cadence.
