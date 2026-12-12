@@ -1,6 +1,6 @@
 # Battery theory (plain words)
 
-Status: general knowledge. Anything with a number for THIS battery must come from the battery maker's datasheet or the owner. The repo docs do not say which chemistry the owner has (they only say the inverter is 24 V). Do not assume.
+Status: general knowledge. Anything with a number for THIS battery must come from the battery maker's datasheet or the owner. The owner's bank is known: 2 x Phoenix TX-2500, 12 V 230 Ah tall tubular flooded lead-acid, in series for 24 V, about 4 months old (see server/knowledge/system-profile.json). Maker charge/float/cut-off numbers still come from the Phoenix datasheet, not from guesses.
 
 Sources (paraphrased, not copied):
 - Battery University, BU-403 Charging Lead Acid: https://batteryuniversity.com/article/bu-403-charging-lead-acid

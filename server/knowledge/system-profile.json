@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "note": "Facts the owner told us (chat) or that were read from his inverter page on 8 Dec 2026. Current SETTINGS are not maker limits. Maker limits still come from the datasheet.",
+  "battery": { "model": "Phoenix TX-2500", "count": 2, "wiring": "series", "bankVolt": 24, "unitVolt": 12, "ahEach": 230, "type": "tall tubular deep-cycle lead-acid (flooded)", "ageNote": "about 4 months old in Dec 2026" },
+  "inverter": { "model": "Inverex Yukon 3.2kW", "maxPvInputV": 500, "ratedW": 3200 },
+  "pv": { "panels": 10, "wattEach": 525, "ageYears": "5-6", "peakSeenW": 3000 },
+  "ownerLimits": { "chargeCurrentMaxA": 40, "chargeCurrentBaseA": 10 },
+  "settingsSeen_2026_12_08": { "bulkV": 29.2, "floatV": 27.0, "cutOffV": 21.0, "backToGridV": 24.5, "backToDischargeV": 26.5, "maxChargingCurrentA": 40, "acChargingCurrentA": 10, "equalisationEveryDays": 30, "outputSourcePriority": "Solar (SUB)", "chargerSourcePriority": "Solar First" },
+  "meters": { "limitUnitsPerMeter": 170, "billedCeilingDesired": 200, "ids": ["A", "B"] },
+  "pumpOutsideInverter": true
+}
