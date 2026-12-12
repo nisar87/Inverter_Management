@@ -108,6 +108,8 @@ object SolarApi {
     }
 
     private fun exec(req: Request.Builder, expectedGeneration: String? = null): JSONObject {
+        // A phone linked to the owner's server reads everything from the server. It never calls the inverter service itself.
+        if (DeviceLinkRepository.member) throw ApiException(-4, "This phone reads from your server, so it does not contact the inverter service.")
         if (!DeviceLinkRepository.vendorAllowed()) throw ApiException(-4, "This phone is not the master, so it does not contact the inverter service.")
         val key = synchronized(Store) {
             if (expectedGeneration != null && Store.loadGeneration() != expectedGeneration)
@@ -180,8 +182,10 @@ object SolarApi {
         return ""
     }
 
-    fun status(generation: String? = null): Status {
-        val d = get("status.php",generation).getJSONObject("data")
+    fun status(generation: String? = null): Status = parseStatus(get("status.php",generation).getJSONObject("data"))
+
+    /** Reads one provider status record (the "data" object). The server hands phones the same record, so both paths share this. */
+    fun parseStatus(d: JSONObject): Status {
         // A reply without the battery or load figures is not usable; a missing field must never be read as 0.
         val observation = pk.nisar.solarmaster.core.VendorObservation
         val measuredV = observation.volts(d.str("Batt_Volt"))

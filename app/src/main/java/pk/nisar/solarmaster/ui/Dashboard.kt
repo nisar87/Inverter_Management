@@ -130,7 +130,8 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(Demo.on){
             StatusBanner(Kind.Info,"Demo mode","Example energy readings only. Live records and controls are not opened.",
                 modifier=Modifier.padding(bottom=8.dp))
-            HomeEnergyCard(power)
+            PowerFlowCard(power,null)
+            BatteryStrip(power)
             return@Screen
         }
         val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
@@ -139,37 +140,39 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
             "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
         HomeHero(power,err!=null)
-        ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
+        PowerFlowCard(power,status?.gridOn)
+        BatteryStrip(power)
         ServerAttentionBanner() // hidden unless the server, backup or meter needs attention
         // LAI-13: the attention centre also says when backups need the owner (for example, Drive access was withdrawn).
         val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
         archive.problem?.let { StatusBanner(Kind.Warning, "Backup needs attention", it, modifier = Modifier.padding(bottom = 8.dp)) }
-        // Front screen: only what matters now. Everything else is one tap away under "More".
-        LiveLine(power,now,err!=null)
-        HomeEnergyCard(power,onBattery)
-        // Keep the existing shared intent / simulation component untouched. No new actuator path.
-        GridControl()
-        DecisionCard() // the grid decision and its reason belong on the front page
-        val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
-        HomeMeterPanel((0..1).map{Store.meterName(it)},meters.active,
-            (0..1).map{meters.current(it,now)},onMeters)
-        var more by rememberSaveable{mutableStateOf(false)}
-        GCard(Modifier.fillMaxWidth().padding(bottom=12.dp),onClick={more=!more}){
+        // Everything else is one tap away. The front shows the picture, the battery and one status line.
+        var details by rememberSaveable{mutableStateOf(false)}
+        GCard(Modifier.fillMaxWidth().padding(bottom=12.dp),onClick={details=!details}){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(if(more)"Hide details" else "More details",color=C.text,fontSize=T.body,fontWeight=FontWeight.SemiBold)
-                    if(!more)Text("Decision, forecast, maintenance, today's totals",color=C.dim,fontSize=T.cap)
+                    Text(if(details)"Hide details" else "Details",color=C.text,fontSize=T.body,fontWeight=FontWeight.SemiBold)
+                    if(!details)Text("Meters, decision, forecast, maintenance, totals",color=C.dim,fontSize=T.cap)
                 }
-                Text(if(more)"▲" else "▼",color=C.dim,fontSize=T.body)
+                Text(if(details)"\u25b2" else "\u25bc",color=C.dim,fontSize=T.body)
             }
         }
-        if(more){
+        if(details){
+            ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
+            LiveLine(power,now,err!=null)
+            HomeEnergyCard(power,onBattery)
+            // Keep the existing shared intent / simulation component untouched. No new actuator path.
+            GridControl()
+            DecisionCard()
+            val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
+            HomeMeterPanel((0..1).map{Store.meterName(it)},meters.active,
+                (0..1).map{meters.current(it,now)},onMeters)
             SolarStringCard(status)
             HomeOutlookCard(now,onForecast,onBattery)
             MaintenanceSummary(onMaintenance)
             val today=remember(v,date){Store.days[date.toString()]}
             if(today!=null){
-                Section("Today · inverter totals")
+                Section("Today \u00b7 inverter totals")
                 GCard(Modifier.fillMaxWidth()){
                     fun kwh(x:Double)=x.takeIf{it.isFinite() && it>=0}?.let{"${it.f1()} kWh"} ?: "Unavailable"
                     RowItem("Solar generated",kwh(today.pv))
@@ -192,9 +195,12 @@ private fun HomeHero(power: pk.nisar.solarmaster.core.HomePower, connectionProbl
         q == pk.nisar.solarmaster.core.HomeReadingQuality.PARTIAL -> Triple("Mostly fine", "Some readings are missing right now.", C.warn)
         else -> Triple("All good", "Live readings are coming in.", C.batt)
     }
-    GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Text(head, color = col, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text(sub, color = C.dim, fontSize = T.body, modifier = Modifier.padding(top = 2.dp))
+    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(12.dp).clip(CircleShape).background(col))
+        Column(Modifier.padding(start = 10.dp)) {
+            Text(head, color = C.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(sub, color = C.dim, fontSize = T.cap)
+        }
     }
 }
 

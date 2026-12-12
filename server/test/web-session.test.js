@@ -47,3 +47,18 @@ test('read-only tokens expire after a day and are not owner sessions', () => {
   assert.equal(s.valid(t, t0 + 1000), false);
   assert.equal(s.validReadOnly(t, t0 + 25 * 3600_000), false);
 });
+
+test('phones read graph points and the inverter record from the server with the device token only', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws2-'));
+  const authority = new Authority({ file: path.join(dir, 'a.jsonl') });
+  const en = authority.enroll('phone-test-0002', 'Test phone');
+  const { server } = create({ apiKey: 'x', passcodeHash: 'x', authority });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  try {
+    assert.equal((await call(port, 'GET', '/api/device/series?minutes=60', {})).code, 401);
+    const s = await call(port, 'GET', '/api/device/series?minutes=60', { 'x-device-token': en.token });
+    assert.equal(s.code, 200); assert.ok(Array.isArray(s.json.series));
+    assert.equal((await call(port, 'GET', '/api/device/vendor/status', { 'x-device-token': en.token })).code, 200);
+  } finally { server.close(); }
+});

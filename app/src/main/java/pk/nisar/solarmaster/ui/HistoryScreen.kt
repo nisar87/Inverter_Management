@@ -74,7 +74,7 @@ fun HistoryScreen(v: Int) {
                         if (!busy) {
                             busy = true; chartMsg = null
                             scope.launch {
-                                try { chart = withContext(Dispatchers.IO) { SolarApi.chart(min) } }
+                                try { chart = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull()?.let { l -> serverChart(l, min) } ?: SolarApi.chart(min) } }
                                 catch (e: Exception) { chartMsg = e.message }
                                 busy = false
                             }
@@ -153,4 +153,11 @@ private fun LineChart(pts: List<ChartPoint>) {
         line({ it.pvW }, C.solar)
         line({ it.loadW }, C.load)
     }
+}
+
+/** Graph points from the owner's server (already stored there), so the app makes no inverter-service request for a chart. */
+private fun serverChart(link: pk.nisar.solarmaster.core.DeviceLink, minutes: Int): List<pk.nisar.solarmaster.data.ChartPoint> {
+    val rows = link.serverSeries(minutes).value ?: throw Exception("Your server is not reachable.")
+    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+    return rows.map { r -> pk.nisar.solarmaster.data.ChartPoint(fmt.format(java.util.Date(r[0].toLong())), r[1].toFloat(), r[2].toFloat(), r[3].toFloat(), r[4].toFloat()) }
 }

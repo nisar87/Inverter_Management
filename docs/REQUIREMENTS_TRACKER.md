@@ -275,3 +275,9 @@ Recorded as a general go-ahead for the remaining planned work. It does NOT remov
 - Owner said the device/phone linking and the app overall are too complicated for a normal person.
 - Done in source (screens only, no core logic): bottom tabs now Home, Live, Energy, Activity (Live is second); one plain "All good / Needs attention" line at the top of Home; the Live tab shows three plain steps and one big "Open my server page" button when the phone is not linked; a pairing link opens the Live tab by itself; the Join box has no name field and plain words; first-start screen puts "connect to your server" first; the address+passcode form is under "Advanced".
 - Not yet verified on a real phone (needs a new app build and the owner's signing approval).
+
+## 13 Dec 03:10 PKT - owner feedback after first use of 1.0.507
+- Owner: no change seen on the Live tab; Home is too busy and the graphics are weak (2 out of 10); the app must not call the inverter service itself and must take information from the server, also for graphs.
+- Done in source: Live page table refreshes every 5 s and shows a "checked" clock; a phone linked to the server reads the inverter record from the server (`/api/device/vendor/status`) and graph points from a new `/api/device/series` route; every direct inverter-service call is refused on a linked phone (`SolarApi.exec`). Home now shows one status line, an animated power-flow picture (solar, grid, house, battery) and a battery bar; everything else is under "Details".
+- Screenshots: `tools/shots.sh` now captures every tab and sub-screen in dark and light (workflow "Screenshots").
+- Not yet verified on a real phone: new build not released; the app side compiled only in CI.

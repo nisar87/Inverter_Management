@@ -249,6 +249,18 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
         return call("POST","/api/device/history/batch",body){SharedMinuteCodec.ack(it,streamId,rows.size)}
     }
 
+    /** The inverter record the server already collected (the "data" object), or null while the server has none. The phone makes no inverter-service request. */
+    fun serverStatus(): LinkResult<JSONObject> = call("GET", "/api/device/vendor/status", null) { j -> j.optJSONObject("status")?.optJSONObject("data") }
+
+    /** Graph points the server already stored: (time ms, load W, solar W, battery V, grid V). Oldest first. */
+    fun serverSeries(minutes: Int): LinkResult<List<DoubleArray>> = call("GET", "/api/device/series?minutes=$minutes", null) { j ->
+        val a = j.optJSONArray("series") ?: return@call emptyList<DoubleArray>()
+        (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            fun v(k: String) = if (o.has(k) && !o.isNull(k)) o.optDouble(k, Double.NaN) else Double.NaN
+            doubleArrayOf(o.optDouble("t", 0.0), v("Output_Load_W"), v("PV_Watt"), v("Batt_Volt"), v("AC_Volt"))
+        }
+    }
+
     fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =
         call("GET", "/api/device/shared/state?since=$since" + (types?.let { "&types=" + it.joinToString(",") } ?: ""), null) { SharedParse.page(it) }
 
