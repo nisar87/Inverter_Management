@@ -214,3 +214,9 @@ Owner wrote (chat): the physical breaker test may be done without him present to
 - His earlier conditions still apply first: failure-mode tests pass, command sender written and reviewed, read-only live Tuya test on the server.
 - Breaker test safety rules (set by me): only when grid is present, battery is high, house load is low, one switch off then straight back on, automatic restore if anything is unexpected, full log kept, stop on first doubt.
 - Flags stay OFF until each step above is done.
+
+## Owner approval record - 12 Dec 2026 09:28 PKT
+Owner wrote (chat): do not worry about the Claude API cost; focus on learning as much as possible in the next 25 days, every detail, so the system becomes self-sufficient and asks very few questions.
+- Raises the earlier AI budget. A safety ceiling stays (stops a bug from running up cost), set well above the old figure; the owner can raise it again.
+- AI stays advice only. It never sends breaker commands. The live AI switch stays OFF until the owner turns it on.
+- Learning plan: use the 4-year history first (offline, free), then AI analysis of patterns, then daily checks of its own predictions against what really happened.
