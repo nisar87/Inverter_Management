@@ -13,7 +13,7 @@ else read -r -s -p "Tuya Device ID (nothing will show as you type): " ID; echo; 
 read -r -s -p "Tuya local key (16 characters, nothing will show): " KEY; echo
 read -r -s -p "Type the local key again to confirm: " KEY2; echo
 if [ "$KEY" != "$KEY2" ]; then echo "The two local keys did not match. Nothing saved."; exit 1; fi
-if ! [[ "$KEY" =~ ^[0-9A-Za-z]{16}$ ]]; then echo "Local key must be exactly 16 letters or digits. Nothing saved."; exit 1; fi
+if [ "${#KEY}" -ne 16 ] || ! [[ "$KEY" =~ ^[[:graph:]]{16}$ ]]; then echo "Local key must be exactly 16 visible characters (letters, digits or symbols, no spaces). Nothing saved."; exit 1; fi
 if ! [[ "$ID" =~ ^[0-9A-Za-z]{8,40}$ ]]; then echo "Device ID looks wrong (8-40 letters or digits). Nothing saved."; exit 1; fi
 T="$(mktemp "$D/.tmp.XXXXXX")"
 printf 'TUYA_DEVICE_ID=%s\nTUYA_LOCAL_KEY=%s\n' "$ID" "$KEY" > "$T"
