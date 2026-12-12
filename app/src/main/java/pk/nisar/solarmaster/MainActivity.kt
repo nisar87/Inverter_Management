@@ -36,20 +36,23 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (demo) Demo.enter()
         val dark = if (intent?.hasExtra("dark") == true) intent.getBooleanExtra("dark", true) else null
         val start = intent?.getIntExtra("tab", 0) ?: 0
+        // Screenshot tooling only: open a given sub-screen or the settings directly.
+        val sub = intent?.getIntExtra("sub", 0) ?: 0
+        val openSettings = intent?.getBooleanExtra("settings", false) == true
         handlePairingIntent(intent)
-        setContent { if (dark != null) SolarTheme(dark) { Root(start) } else SolarTheme { Root(start) } }
+        setContent { if (dark != null) SolarTheme(dark) { Root(start, sub, openSettings) } else SolarTheme { Root(start, sub, openSettings) } }
     }
 }
 
 @Composable
-fun Root(startTab: Int = 0) {
+fun Root(startTab: Int = 0, startSub: Int = 0, startSettings: Boolean = false) {
     val ctx = LocalContext.current
     val v by Store.version.collectAsState()
     val liveStatus by Engine.status.collectAsState()
     var tab by remember { mutableIntStateOf(startTab) }
-    var activityStart by remember { mutableIntStateOf(0) }
-    var energyStart by remember { mutableIntStateOf(0) }
-    var settingsOpen by remember { mutableStateOf(false) }
+    var activityStart by remember { mutableIntStateOf(if (startTab == 2) startSub else 0) }
+    var energyStart by remember { mutableIntStateOf(if (startTab == 1) startSub else 0) }
+    var settingsOpen by remember { mutableStateOf(startSettings) }
     // Detailed trail for support: which screen the owner was on (no readings, no values).
     LaunchedEffect(tab, settingsOpen) {
         pk.nisar.solarmaster.core.Diag.info(pk.nisar.solarmaster.core.DiagCat.APP, "nav.screen",
