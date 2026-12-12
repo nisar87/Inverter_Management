@@ -207,3 +207,10 @@ Flags stay OFF until then: enabled=false, breakerSwitchingApproved=false, comman
 - Real test on the server at about 09:25 PKT: a small encrypted TEST bundle (made-up text, throwaway key) was uploaded
   to Drive folder "Solar Master backups (test)" and read back; size and md5 matched.
 - NOT done yet: the daily backup job is not wired into server.js; it has not been run with the real vault key.
+
+## Owner approval record - 12 Dec 2026 09:26 PKT
+Owner wrote (chat): the physical breaker test may be done without him present to confirm, and the Claude API results may be tested and fixed without his input.
+- Treated as his separate yes for ONE supervised-by-code breaker test and for small capped AI tests.
+- His earlier conditions still apply first: failure-mode tests pass, command sender written and reviewed, read-only live Tuya test on the server.
+- Breaker test safety rules (set by me): only when grid is present, battery is high, house load is low, one switch off then straight back on, automatic restore if anything is unexpected, full log kept, stop on first doubt.
+- Flags stay OFF until each step above is done.
