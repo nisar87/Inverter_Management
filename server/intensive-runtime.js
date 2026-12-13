@@ -30,25 +30,29 @@ const fields = ['ownerAuthorized','firstCampaignConfirmed','eligibleCreditConfir
  * history backfill, partial snapshots and demo (the app does not link in Demo mode) do not qualify.
  * This trusts an enrolled healthy controller, as does the existing evidence architecture; it
  * is not cryptographic attestation by the inverter/vendor. No extra vendor requests are made. */
-function qualifyObservation({ authority, shared, history, id, generation, now }) {
-  if (!authority?.advisoryAuthorityTag(id,generation) || !shared || shared.corrupt || shared.fault ||
-      !history || history.reason()) return null;
+function qualifyDetail({ authority, shared, history, id, generation, now, maxAgeMin = 2, slackMs = FRESH }) {
+  const no = why => ({ ok: false, why });
+  if (!authority?.advisoryAuthorityTag(id,generation)) return no('authority_not_current');
+  if (!shared || shared.corrupt || shared.fault) return no('shared_state_unavailable');
+  if (!history || history.reason()) return no('history_unavailable');
   const t=shared.currentTelemetry(), s=t?.status;
-  if (!s || t.by!==id || t.generation!==generation || t.ageMs>FRESH || !recent(t.atMs,now) ||
-      !recent(t.receivedAt,now) || !recent(s.fetchedAt,now) ||
-      !Number.isSafeInteger(s.updateAgeMin) || s.updateAgeMin<0 || s.updateAgeMin>2 ||
-      typeof s.lastUpdate!=='string' || !s.lastUpdate.trim() ||
-      !number(s.oPvW) || s.oPvW<0 || !number(s.oLoadW) || s.oLoadW<0 ||
-      !number(s.oBattV) || s.oBattV<=0) return null;
-  // Look up the actual recent minutes, not the latest uploaded rows (which may be historical backfill).
-  for(const r of history.rowsInRange(Math.max(1,Math.ceil((now-FRESH)/60000)),Math.floor(now/60000)+1).reverse()){
+  if (!s) return no('no_telemetry');
+  if (t.by!==id || t.generation!==generation) return no('telemetry_not_from_this_source');
+  if (t.ageMs>FRESH || !recent(t.atMs,now) || !recent(t.receivedAt,now) || !recent(s.fetchedAt,now)) return no('server_reading_not_fresh');
+  if (!Number.isSafeInteger(s.updateAgeMin) || s.updateAgeMin<0) return no('vendor_report_time_unreadable');
+  if (s.updateAgeMin>maxAgeMin) return no(`vendor_report_is_${s.updateAgeMin}_min_old_limit_${maxAgeMin}`);
+  if (typeof s.lastUpdate!=='string' || !s.lastUpdate.trim()) return no('vendor_report_time_missing');
+  if (!number(s.oPvW) || s.oPvW<0 || !number(s.oLoadW) || s.oLoadW<0 || !number(s.oBattV) || s.oBattV<=0) return no('vendor_values_missing');
+  // `slackMs` is FRESH for phones. The host sees a vendor report that is minutes old, so it widens only this row window.
+  const slackRecent=(v)=>Number.isSafeInteger(v) && v>0 && v<=now && now-v<=slackMs;
+  for(const r of history.rowsInRange(Math.max(1,Math.ceil((now-slackMs)/60000)),Math.floor(now/60000)+1).reverse()){
     const v=r.sample, atMs=v.minute*60000;
-    if(r.by!==id || r.generation!==generation || !recent(r.receivedAt,now) || !recent(atMs,now) ||
-       Math.abs(atMs-s.fetchedAt)>FRESH)continue;
-    if(v.pvW===s.oPvW && v.loadW===s.oLoadW && v.battV===s.oBattV)return {atMs};
+    if(r.by!==id || r.generation!==generation || !slackRecent(r.receivedAt) || !slackRecent(atMs) || Math.abs(atMs-s.fetchedAt)>slackMs)continue;
+    if(v.pvW===s.oPvW && v.loadW===s.oLoadW && v.battV===s.oBattV)return {ok:true,atMs:slackMs>FRESH?s.fetchedAt:atMs};
   }
-  return null;
+  return no('no_history_row_matches_the_reading');
 }
+function qualifyObservation(args) { const r=qualifyDetail(args); return r.ok?{atMs:r.atMs}:null; }
 
 /** Identity never leaves the server. Existing shared battery profiles are included so a
  * synchronized replacement invalidates a response; Android also rechecks its local epochs.
@@ -318,4 +322,4 @@ function createIntensiveRuntime({env=process.env,installation,history,shared=nul
     return runtime;
   } catch(_){campaign?.close();return unavailable();}
 }
-module.exports={createIntensiveRuntime,qualifyObservation,equipmentTag};
+module.exports={createIntensiveRuntime,qualifyObservation,qualifyDetail,equipmentTag};
