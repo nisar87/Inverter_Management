@@ -13,9 +13,9 @@ const reply={schema:'consult-2',interpretation:'More observations are needed.',m
   conditions:[],benefits:[],drawbacks:[],assumptions:[],principles:[],measurements:[],confidence:'low'};
 const pkt=ms=>{const d=new Date(ms+5*3600000),M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getUTCMonth()];
   return `Update: ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')} ${d.getUTCDate()}-${M}-${String(d.getUTCFullYear()).slice(2)}`;};
-function setup(t,{allowance=100000000,failProvider=false}={}){
+function setup(t,{allowance=100000000,failProvider=false,skew=0}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'host-ai-'));
-  let now=T, calls=0, fail=failProvider;
+  let now=T+skew, calls=0, fail=failProvider;
   const authority=new Authority({now:()=>now,mono:()=>now});
   const a=authority.enroll(A), generation=authority.generation;
   const hostRef={};
@@ -117,4 +117,64 @@ test('the host identity is accepted only for the current controller generation',
   assert.equal(f.host.isHost(HOST_ID,f.authority.generation+1),false);
   assert.equal(f.host.isHost('phone-master-0001',f.authority.generation),false);
   assert.equal(f.history.append('someone-else-0001',{streamId:f.history.streamId,generation:f.authority.generation,samples:[{minute:1,acV:null,acHz:null,outV:null,loadVA:null,loadW:1,loadPct:null,battV:24,chargeA:null,dischargeA:null,reportedSoc:null,pvV:null,pvW:0,temps:null,mode:null,faultCode:null}]}).reason,'not_controller');
+});
+
+// ---- Realistic cadence -------------------------------------------------------------------------------------------
+// The real vendor publishes a new report about every 5 minutes. The server polls every minute and sees that report
+// 0 to 4 minutes after its own "Update:" stamp. A report must still qualify, once, and not be counted as many minutes.
+const cadence=async(f,minutes,{every=5,phase=0}={})=>{
+  const out=[];
+  for(let m=0;m<minutes;m++){
+    if(m>0)f.advance(60000);
+    // phase = how many minutes the very first poll lags behind the vendor's newest report
+    const stamp=Math.floor((f.now-60000*0)/60000)*60000-((m+phase)%every)*60000;   // time of the vendor's newest report
+    f.poller.latest={fetchedAt:f.now,data:{PV_Watt:String(100+Math.floor((m+phase)/every)*10),Output_Load_W:'700',Batt_Volt:'24.8',AC_Volt:'230.1',Last_Update:pkt(stamp)}};
+    out.push(await f.host.tick());
+  }
+  return out;
+};
+
+test('a 5 minute vendor cadence still gets a real answer within a few minutes',async t=>{
+  const f=setup(t);
+  const out=await cadence(f,12);
+  assert.ok(f.calls>=1,'no consultation in 12 minutes: '+out.join(','));
+  assert.ok(out.slice(0,8).some(x=>x==='routine:ok'),'first answer later than 8 minutes: '+out.join(','));
+});
+
+test('one vendor report is one minute of history, not one per poll',async t=>{
+  const f=setup(t);
+  await cadence(f,12);
+  const rows=f.history.rowsInRange(Math.floor(T/60000)-5,Math.floor(T/60000)+13).filter(r=>r.by===HOST_ID);
+  assert.deepEqual(rows.map(r=>r.sample.minute-Math.floor(T/60000)),[0,5,10]);   // stamped at the vendor's own time
+});
+
+test('a vendor that stops updating stops consultations',async t=>{
+  const f=setup(t);
+  await cadence(f,12);
+  const before=f.calls;
+  for(let i=0;i<40;i++){f.advance(60000);f.poller.latest={fetchedAt:f.now,data:{PV_Watt:'150',Output_Load_W:'700',Batt_Volt:'24.8',Last_Update:pkt(T+10*60000)}};await f.host.tick();}
+  assert.equal(f.calls,before);                                     // the newest report is now 40+ minutes old
+});
+
+test('the failure reason is logged, repeated at most every ten minutes',async t=>{
+  const f=setup(t);
+  const lines=[];f.host.log=m=>lines.push(m);
+  f.poller.latest={fetchedAt:f.now,data:{PV_Watt:'0',Output_Load_W:'700',Batt_Volt:'24.8',Last_Update:pkt(T-3600000)}};
+  for(let i=0;i<25;i++){await f.host.tick();f.advance(60000);f.poller.latest={...f.poller.latest,fetchedAt:f.now};}
+  assert.equal(f.calls,0);
+  assert.ok(lines.length>=2&&lines.length<=4,'lines='+lines.length);
+  assert.ok(lines.every(l=>/host-ai /.test(l)&&/vendor_report_is_\d+_min_old|stale|no_/.test(l)),lines.join(' | '));
+});
+
+test('a start in the middle of a minute and a first poll that lags 3 minutes still gets an answer',async t=>{
+  const f=setup(t,{skew:21000});
+  const out=await cadence(f,15,{phase:3});
+  assert.ok(f.calls>=1,'no consultation in 15 minutes: '+out.join(','));
+  assert.ok(out.indexOf('routine:ok')<=9,'answer after '+out.indexOf('routine:ok')+' minutes: '+out.join(','));
+});
+
+test('"not yet" does not use up the 30 minute slot',async t=>{
+  const f=setup(t,{skew:21000});
+  const out=await cadence(f,6);
+  assert.ok(out.includes('routine:ok'),out.join(','));
 });
