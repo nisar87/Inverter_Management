@@ -178,6 +178,7 @@ def chart_ranges():
             nodes = dump()
             chips = [find(nodes, p) for p in (r"^(30 ?min|1 hour|1 ?h)$", r"^6 hours?$|^6 ?h$", r"^(24 hours?|24 ?h|Last day)$")]
             if all(chips): break
+            print("  chips on", tab, [bool(c) for c in chips], "clickable labels:", [label(n) for n in nodes if n["click"] and label(n)][:14], flush=True)
             sh("shell", "input", "swipe", "540", "1800", "540", "700", "350"); time.sleep(1)
         if all(chips):
             files = []
