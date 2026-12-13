@@ -25,6 +25,8 @@ const { createOpenAiProvider } = require('./ai-openai');
 
 function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
+  // Owner choice: the SERVER is the one collector (phones only read from it). Set HOST_COLLECTS=1 to keep polling after phones are linked.
+  const hostCollects = process.env.HOST_COLLECTS === '1';
   const poller = new Poller({ apiKey, fetchImpl, now, intervalMs: pollMs, pauseFile: process.env.VENDOR_PAUSE_FILE || null, log: (m) => console.error(m), onSample: (t, l, pv, d) => loadLog.add(t, l, pv, d), cooldownMs: () => (shared ? shared.cooldownMs() : 0),
     onCooldown: (ms, reason) => { if (shared) shared.hostCooldown(ms, reason); } });
   const sessions = new Sessions();
@@ -182,7 +184,7 @@ function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, aut
         // While the master phone is collecting, its reading is the one source; the host does not also ask the vendor.
         // Once an installation has a master, the host never asks the vendor itself ("collector mode"): the reading is the master's, with
         // its age measured by this server's own clock, or nothing.
-        if (shared && authority && authority.generation > 0) {
+        if (!hostCollects && shared && authority && authority.generation > 0) {
           const t = shared.currentTelemetry(), fresh = shared.masterIsCollecting();
           return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? t.ageMs : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
         }
@@ -458,7 +460,7 @@ function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, aut
   };
   const server = tls ? https.createServer(tls.serverOptions(), listener) : http.createServer(listener);
   /** One collector at a time: the host asks the vendor only while no master phone has reported recently. */
-  const tickVendor = () => (!apiKey || (authority && authority.generation > 0) ? undefined : poller.tick());   // collector mode: no host polling once a master exists
+  const tickVendor = () => (!apiKey || (!hostCollects && authority && authority.generation > 0) ? undefined : poller.tick());   // collector mode: no host polling once a master exists
   return { server, poller, sessions, tickVendor };
 }
 

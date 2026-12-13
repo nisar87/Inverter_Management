@@ -148,3 +148,13 @@ test('ARCH-12: only the healthy master phone can receive the vendor credentials;
   assert.strictEqual((await master.get('/api/device/vendor/credentials')).code, 403, 'a master that stopped heartbeating is no longer trusted with the key');
   await s.stop();
 });
+
+test('HOST_COLLECTS=1: the server stays the one collector after a phone is linked, and serves its own reading', async (t) => {
+  process.env.HOST_COLLECTS = '1'; t.after(() => { delete process.env.HOST_COLLECTS; });
+  const s = await boot(t, { apiKey: 'HOST-KEY' });
+  const m = (await redeem(s, (await s.o('POST', '/api/authority/pair', {})).body.code, 'phone-AAAA-0001')).body;
+  await s.tickVendor(); assert.strictEqual(s.vendorCalls(), 1, 'host still polls with a linked phone');
+  const v = (await s.phone(m.token).get('/api/device/vendor/status')).body;
+  assert.strictEqual(v.source, 'host');
+  await s.stop();
+});
