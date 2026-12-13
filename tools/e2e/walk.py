@@ -63,12 +63,25 @@ def find(nodes, pat, exact=False):
         t = label(n)
         if t and (t.lower() == pat.lower() if exact else re.search(pat, t, re.I)): return n
     return None
+def dismiss_emulator_dialog():
+    """The emulator's own launcher or System UI sometimes freezes on a slow CI machine and shows 'Pixel Launcher isn't responding'.
+    That is not the app. Press Wait for exactly those two system dialogs; an ANR of the Solar Master app itself is never dismissed."""
+    for _ in range(3):
+        nodes = dump()
+        txt = alltext(nodes)
+        if re.search(r"(Pixel Launcher|System UI) isn't responding", txt) and PKG not in txt.split("isn't responding")[0][-60:]:
+            w = find(nodes, r"^Wait$")
+            if w:
+                tap(w); print("note: dismissed an emulator launcher/system dialog (not the app)", flush=True); time.sleep(2); continue
+        break
+
 def start(**extra):
     sh("shell", "am", "force-stop", PKG)
     args = ["shell", "am", "start", "-n", f"{PKG}/.MainActivity"]
     for k, v in extra.items():
         args += (["--ez", k, "true" if v else "false"] if isinstance(v, bool) else ["--ei", k, str(v)])
     sh(*args); time.sleep(4)
+    dismiss_emulator_dialog()
 def checks(nodes, where):
     if not nodes: return fail(f"{where}: screen could not be read")
     if not any(n["pkg"] == PKG for n in nodes): fail(f"{where}: the app is not on screen (crash?): {alltext(nodes)[:120]}")
