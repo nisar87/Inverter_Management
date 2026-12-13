@@ -308,6 +308,9 @@ class ArchiveDriveTest {
         assertFalse("pairing alone does not prove the backup belongs to this installation", ArchiveRepository.configured)
         ArchiveRepository.refreshStatus()
         assertTrue(ArchiveRepository.status.value.problem!!.contains("installation"))
+        // The owner sees the true reason: the phone's own archive predates linking; it is not "another installation".
+        assertFalse(ArchiveRepository.status.value.problem!!.contains("another installation"))
+        assertTrue(ArchiveRepository.status.value.problem!!.contains("before the phone was linked"))
     }
 
     /** Final acceptance item 2: recovering onto a phone that already holds data proves nothing about that data being archived. */
