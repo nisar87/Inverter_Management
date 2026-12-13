@@ -80,4 +80,11 @@ class AlertStatePolicyTest {
             assertNull(VendorObservation.voltageReading(s))
         }
     }
+    @Test fun wordsThatMeanNoFaultNeverRaiseAFaultWarningButRealFaultTextDoes(){
+        for(ok in listOf("","No Error","no error","No Fault","none","Normal","OK","00")){
+            assertEquals("'$ok' means healthy","",evidence(status().copy(error=ok)).faultText)
+        }
+        assertEquals("Fault 07",evidence(status().copy(error="Fault 07")).faultText)
+        assertEquals("Grid Line Fail",evidence(status().copy(error="Grid Line Fail")).faultText)
+    }
 }
