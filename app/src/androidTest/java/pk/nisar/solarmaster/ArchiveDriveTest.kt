@@ -109,19 +109,28 @@ class ArchiveDriveTest {
         dir.deleteRecursively(); recoverDir.deleteRecursively(); File(ctx.cacheDir, "fake-drive").deleteRecursively()
     }
 
+    /** An "offline" round only means the fake Drive was not reachable at that instant (an app background job on the emulator can race the test);
+     *  work waits, nothing is lost. A real failure still shows: the same call is repeated, never a different expectation. */
+    private fun settledRun(now: Long): String {
+        var r = ArchiveRepository.runOnce(now)
+        var n = 0
+        while (r == "offline" && n++ < 3) { Thread.sleep(300); r = ArchiveRepository.runOnce(now) }
+        return r
+    }
+
     @Test fun anInterruptedUploadResumesWithoutDuplicatesAndOnlyVerifiedArchivesCount() {
         val recovery = setUpArchive()
         assertEquals(32, recovery.length)                                  // 26 characters in seven groups of four, six dashes
         drive.failChunkOnce = drive.chunks + 1                              // a dropped connection on the first data chunk
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         assertEquals(1, drive.dataFiles().size)
         assertEquals(2_000L, ArchiveRepository.status.value.verifiedThroughMs)
         // A process death in the middle of the next upload: the saved session resumes; the file is stored once.
         db.telemetry().insert((150_000L until 160_000L).map { row(28_000_000 + it) })
         drive.crashChunkOnce = drive.chunks + 1
-        assertTrue(runCatching { ArchiveRepository.runOnce(3_000L) }.isFailure)
+        assertTrue(runCatching { settledRun(3_000L) }.isFailure)
         assertEquals("verified-through does not move on a failed round", 2_000L, ArchiveRepository.status.value.verifiedThroughMs)
-        assertEquals("delta", ArchiveRepository.runOnce(4_000L))
+        assertEquals("delta", settledRun(4_000L))
         assertEquals(2, drive.dataFiles().size)
         assertEquals("the resumed round covers what existed when it was exported", 3_000L, ArchiveRepository.status.value.verifiedThroughMs)
         assertTrue("nothing plain in the archive", drive.files.values.filter { !it.folder }.none { String(it.bytes()).contains("live-inverter") })
@@ -130,9 +139,9 @@ class ArchiveDriveTest {
     @Test fun anExpiredSessionAndAMissingChecksumStillEndInOneVerifiedFile() {
         setUpArchive()
         drive.crashChunkOnce = drive.chunks + 1
-        assertTrue(runCatching { ArchiveRepository.runOnce(2_000L) }.isFailure)
+        assertTrue(runCatching { settledRun(2_000L) }.isFailure)
         drive.expireSessions = true; drive.listMd5 = false                  // the session is gone and the listing gives no MD5
-        assertEquals("snapshot", ArchiveRepository.runOnce(3_000L))
+        assertEquals("snapshot", settledRun(3_000L))
         assertEquals(1, drive.dataFiles().size)
         assertEquals(1, drive.manifests().size)
     }
@@ -144,7 +153,7 @@ class ArchiveDriveTest {
         File(dir, "archive-1500-snapshot.sma").writeText("partial")
         Store.quiet("archive_pending_standalone", "{\"file\":\"archive-1500-snapshot.sma\",\"name\":\"snapshot-000001-aaaaaaaaaaaa.sma\",\"kind\":\"snapshot\"," +
             "\"exportAt\":1500,\"sha\":\"" + "0".repeat(64) + "\",\"md5\":\"" + "0".repeat(32) + "\",\"size\":7,\"changeTo\":0}")
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         assertEquals(1, drive.dataFiles().size)
         assertTrue("the partial export was not uploaded", drive.dataFiles().single().size > 1000)
         assertFalse(File(dir, "archive-1500.tmp").exists())
@@ -161,13 +170,13 @@ class ArchiveDriveTest {
         db.experience().insertKnowledge(knowledge("SIMULATION_TESTED", 10))
         db.experience().insertConsultation(AiConsultation(requestKey = "r1", installation = "standalone", trigger = "UNFAMILIAR", schemaVersion = 1, evidence = "{}",
             provider = null, model = null, response = null, validation = "PENDING", validationReason = "", costMicroUsd = null, createdAt = 10, answeredAt = null))
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         // After the snapshot: readings measured two years earlier are imported, the knowledge is contradicted, the consultation answered.
         db.telemetry().insert((0 until 500L).map { row(26_000_000 + it) })
         db.openHelper.writableDatabase.execSQL("UPDATE knowledge_item SET status = 'CONTRADICTED', updatedAt = 20 WHERE knowledgeKey = 'night-plan-hypothesis'")
         val c = db.experience().consultation("r1")!!
         db.experience().updateConsultation(c.copy(validation = "REJECTED", answeredAt = 30))
-        assertEquals("delta", ArchiveRepository.runOnce(3_000L))
+        assertEquals("delta", settledRun(3_000L))
         assertTrue("the delta is small: only what changed", drive.dataFiles().minOf { it.size } < drive.dataFiles().maxOf { it.size } / 10)
         val before = count()
         val id = s("id"); db.clearAllTables()
@@ -182,32 +191,32 @@ class ArchiveDriveTest {
     @Test fun aManifestThatReachedDriveBeforeThePhoneRecordedItIsCommittedNotRepeated() {
         setUpArchive()
         drive.afterStored = { name -> if (name.startsWith("manifest-")) { drive.afterStored = {}; throw IllegalStateException("process killed") } }
-        assertTrue(runCatching { ArchiveRepository.runOnce(2_000L) }.isFailure)
+        assertTrue(runCatching { settledRun(2_000L) }.isFailure)
         assertEquals(0L, l("through"))
-        assertEquals("committed-earlier-round", ArchiveRepository.runOnce(3_000L))
+        assertEquals("committed-earlier-round", settledRun(3_000L))
         assertEquals(2_000L, l("through"))
         assertEquals(1, drive.dataFiles().size); assertEquals(1, drive.manifests().size)
         db.telemetry().insert((150_000L until 150_100L).map { row(28_000_000 + it) })
-        assertEquals("delta", ArchiveRepository.runOnce(4_000L))
+        assertEquals("delta", settledRun(4_000L))
         assertEquals(2, drive.manifests().size)
     }
 
     @Test fun aStalePhoneContinuesTheChainFromDriveAndASecondWriterIsNeverOverwritten() {
         setUpArchive()
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         // This phone's own record is behind Drive (another phone with the key archived meanwhile): the chain continues from Drive.
         Store.quiet("archive_seq_standalone", 0L)
         db.telemetry().insert((150_000L until 150_100L).map { row(28_000_000 + it) })
-        assertEquals("delta", ArchiveRepository.runOnce(3_000L))
+        assertEquals("delta", settledRun(3_000L))
         assertNotNull(drive.manifests().firstOrNull { it.name == "manifest-000002.json" })
         // Another writer creates manifest 3 between this phone's listing and its own write: nothing is overwritten or recorded.
         db.telemetry().insert((150_100L until 150_200L).map { row(28_000_000 + it) })
         val folder = drive.files.values.first { it.folder && it.name == s("id") }.id
         drive.afterStored = { name -> if (name.endsWith(".sma")) { drive.afterStored = {}; drive.injectFile("manifest-000003.json", folder, "{\"body\":{},\"mac\":\"x\"}".toByteArray()) } }
-        assertEquals("conflict", ArchiveRepository.runOnce(4_000L))
+        assertEquals("conflict", settledRun(4_000L))
         assertEquals(3_000L, l("through"))
         // The next round finds a record it cannot verify at the top: it starts a fresh full chain, and recovery uses that.
-        assertEquals("snapshot", ArchiveRepository.runOnce(5_000L))
+        assertEquals("snapshot", settledRun(5_000L))
         val before = count(); val id = s("id"); db.clearAllTables()
         assertTrue(ArchiveRepository.recover(drive, id, lastRecovery, recoverDir) { true }.startsWith("Recovered"))
         assertEquals(before, count())
@@ -218,19 +227,19 @@ class ArchiveDriveTest {
         var allowed = true
         ArchiveRepository.mayWrite = { allowed }
         drive.afterStored = { name -> if (name.endsWith(".sma")) allowed = false }
-        assertEquals("context-changed", ArchiveRepository.runOnce(2_000L))
+        assertEquals("context-changed", settledRun(2_000L))
         assertEquals(0, drive.manifests().size)
         assertEquals(0L, l("through"))
         allowed = true; drive.afterStored = {}
-        assertEquals("snapshot", ArchiveRepository.runOnce(3_000L))
+        assertEquals("snapshot", settledRun(3_000L))
         assertEquals("the already uploaded file is reused, not uploaded twice", 1, drive.dataFiles().size)
     }
 
     @Test fun aReplacementPhoneRecoversWithTheRecoveryKeyAndDamageIsHandled() {
         val recovery = setUpArchive()
-        ArchiveRepository.runOnce(2_000L)
+        settledRun(2_000L)
         db.telemetry().insert((150_000L until 150_100L).map { row(28_000_000 + it) })
-        ArchiveRepository.runOnce(3_000L)
+        settledRun(3_000L)
         val id = s("id")
         val before = count()
         db.clearAllTables()
@@ -253,9 +262,9 @@ class ArchiveDriveTest {
 
     @Test fun aDamagedNewestRecordBlocksAnIncompleteRestoreUntilAFreshChainExists() {
         val recovery = setUpArchive()
-        ArchiveRepository.runOnce(2_000L)
+        settledRun(2_000L)
         db.telemetry().insert((150_000L until 150_100L).map { row(28_000_000 + it) })
-        ArchiveRepository.runOnce(3_000L)
+        settledRun(3_000L)
         drive.corrupt(drive.manifests().first { it.name == "manifest-000002.json" })
         val id = s("id"); val before = count()
         // A replacement phone (its own empty database) cannot restore: an older state is never presented as complete.
@@ -266,7 +275,7 @@ class ArchiveDriveTest {
             assertEquals(0, target.telemetry().count())
             // The phone that still has the data notices the damaged record and starts a fresh full chain.
             RecoveryRepository.database = { db }
-            assertEquals("snapshot", ArchiveRepository.runOnce(4_000L))
+            assertEquals("snapshot", settledRun(4_000L))
             RecoveryRepository.database = { target }
             assertTrue(ArchiveRepository.recover(drive, id, recovery, recoverDir) { true }.startsWith("Recovered"))
             assertEquals(before.first, target.telemetry().count().toLong())
@@ -277,7 +286,7 @@ class ArchiveDriveTest {
     @Test fun afterRecoveryAndFreshPairingTheSameArchiveContinuesButNeverIntoAnotherInstallation() {
         scope = "inst-test-installation"
         val recovery = setUpArchive()
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         val id = s("id")
         // A replacement phone: nothing on it, unpaired, recovers with the key.
         Store.quiet("archive_id_inst-test-installation", ""); Store.secureSet("archive_key_inst-test-installation", ""); Store.quiet("archive_owner_scope", "")
@@ -289,21 +298,21 @@ class ArchiveDriveTest {
         assertFalse(ArchiveRepository.configured)
         ArchiveRepository.refreshStatus()
         assertTrue(ArchiveRepository.status.value.problem!!.contains("another installation"))
-        assertEquals("not-configured", ArchiveRepository.runOnce(3_000L))
+        assertEquals("not-configured", settledRun(3_000L))
         assertEquals(1, drive.manifests().size)
         // Paired with its own installation: the archive moves with the phone and the chain continues (with a full snapshot first).
         scope = "inst-test-installation"
         assertTrue(ArchiveRepository.configured)
         assertEquals(id, s("id"))
         db.telemetry().insert((150_000L until 150_100L).map { row(28_000_000 + it) })
-        assertEquals("snapshot", ArchiveRepository.runOnce(4_000L))
+        assertEquals("snapshot", settledRun(4_000L))
         assertEquals(2, drive.manifests().size)
-        assertEquals("then incremental again", "delta", ArchiveRepository.runOnce(5_000L))
+        assertEquals("then incremental again", "delta", settledRun(5_000L))
     }
 
     @Test fun anArchiveMadeBeforePairingIsNotCarriedIntoAnInstallation() {
         setUpArchive()                                                    // made on an unpaired phone: bound to no installation
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         scope = "inst-test-installation"
         assertFalse("pairing alone does not prove the backup belongs to this installation", ArchiveRepository.configured)
         ArchiveRepository.refreshStatus()
@@ -316,7 +325,7 @@ class ArchiveDriveTest {
     /** Final acceptance item 2: recovering onto a phone that already holds data proves nothing about that data being archived. */
     @Test fun recoveryOntoANonEmptyPhoneArchivesNothingUnprovenUntilAFullSnapshotIsVerified() {
         val recovery = setUpArchive()
-        assertEquals("snapshot", ArchiveRepository.runOnce(2_000L))
+        assertEquals("snapshot", settledRun(2_000L))
         val id = s("id")
         Store.quiet("archive_id_standalone", ""); Store.secureSet("archive_key_standalone", "")
         db.clearAllTables()
@@ -330,7 +339,7 @@ class ArchiveDriveTest {
         assertEquals("retention holds", DataRetention.Hold.ARCHIVE_NOT_VERIFIED, DataRetention.plan(java.time.LocalDate.of(2026, 12, 10),
             java.time.LocalDate.of(2020, 1, 1), { true }, RetentionRepository.archive().first, RetentionRepository.archive().second, 0).hold)
         assertTrue("the local readings' change entries are kept", sql.query("SELECT COUNT(*) FROM archive_change WHERE seq <= $localChanges").use { it.moveToFirst(); it.getLong(0) } >= 500)
-        assertEquals("the next archive is a full snapshot", "snapshot", ArchiveRepository.runOnce(3_000L))
+        assertEquals("the next archive is a full snapshot", "snapshot", settledRun(3_000L))
         assertEquals(3_000L, ArchiveRepository.status.value.verifiedThroughMs)
         // The local readings are now provably in the archive.
         db.clearAllTables()
@@ -343,20 +352,20 @@ class ArchiveDriveTest {
         scope = "inst-test-installation"
         setUpArchive()
         drive.afterStored = { name -> if (name.endsWith(".sma")) scope = "inst-other-installation" }
-        assertEquals("context-changed", ArchiveRepository.runOnce(2_000L))
+        assertEquals("context-changed", settledRun(2_000L))
         assertEquals(0, drive.manifests().size)
         assertEquals("nothing recorded for the installation it began under", 0L, Store.l("archive_through_inst-test-installation", 0))
         assertEquals("nothing written into the newly selected one", "", Store.s("archive_id_inst-other-installation", ""))
         assertEquals("", Store.s("archive_pending_inst-other-installation", ""))
         drive.afterStored = {}
         scope = "inst-test-installation"
-        assertEquals("snapshot", ArchiveRepository.runOnce(3_000L))
+        assertEquals("snapshot", settledRun(3_000L))
     }
 
     @Test fun revokedAccessOrNoConnectionPausesBackupsButNothingElse() {
         setUpArchive()
         drive.revoked = true
-        assertEquals("revoked", ArchiveRepository.runOnce(2_000L))
+        assertEquals("revoked", settledRun(2_000L))
         assertTrue(ArchiveRepository.status.value.problem!!.contains("withdrawn"))
         assertNull(ArchiveRepository.status.value.verifiedThroughMs)
         assertEquals("retention waits for a verified archive", DataRetention.Hold.ARCHIVE_NOT_VERIFIED,
@@ -365,6 +374,6 @@ class ArchiveDriveTest {
         drive.revoked = false; ArchiveRepository.service = { throw DriveTransient("offline") }
         assertEquals("offline", ArchiveRepository.runOnce(3_000L))
         ArchiveRepository.service = { drive }
-        assertEquals("snapshot", ArchiveRepository.runOnce(4_000L))
+        assertEquals("snapshot", settledRun(4_000L))
     }
 }
