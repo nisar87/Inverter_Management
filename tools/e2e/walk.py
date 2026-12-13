@@ -173,8 +173,11 @@ def chart_ranges():
     for tab in ("Energy", "Live", "Home"):
         nodes = dump(); tn = find(nodes, tab, exact=True)
         if tn: tap(tn)
-        nodes = dump()
-        chips = [find(nodes, p) for p in (r"^(30 ?min|1 hour|1 ?h)", r"^6 hours?|^6 ?h", r"^24 hours?|^24 ?h")]
+        for _ in range(4):
+            nodes = dump()
+            chips = [find(nodes, p) for p in (r"^(30 ?min|1 hour|1 ?h)$", r"^6 hours?$|^6 ?h$", r"^24 hours?$|^24 ?h$")]
+            if all(chips): break
+            sh("shell", "input", "swipe", "540", "1800", "540", "700", "350"); time.sleep(1)
         if all(chips):
             files = []
             for c, nm in zip(chips, ("1h", "6h", "24h")):
