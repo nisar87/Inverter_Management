@@ -201,7 +201,7 @@ class IntensiveRuntime {
     const s=this.status(),vaultReady=!this.financialBackup||this.financialBackup.ready();
     return {...s,setup:{canAuthorize:s.state==='not_authorized'&&s.configured&&vaultReady,
       vaultReady,model:this.pricing.model,inputUsdPerMTok:this.inputPrice,outputUsdPerMTok:this.outputPrice,
-      minimumReservationMicroUsd:this.pricing.reserve(this.advisor.maxOutputTokens??1800),
+      minimumReservationMicroUsd:this.pricing.reserve(this.advisor.maxOutputTokens??4096),
       maximumAllowanceMicroUsd:100000000,returnOpenAiAvailable:this.openAiConfigured,
       providerCreditVerified:false}};
   }
@@ -219,7 +219,7 @@ class IntensiveRuntime {
       body.inputUsdPerMTok!==this.inputPrice || body.outputUsdPerMTok!==this.outputPrice)
       throw Error('explicit authorization and confirmed credit-only configuration required');
     if(!Number.isSafeInteger(body.allowanceMicroUsd)||!Number.isSafeInteger(body.marginMicroUsd)||
-      body.allowanceMicroUsd-body.marginMicroUsd<this.pricing.reserve(this.advisor.maxOutputTokens??1800))
+      body.allowanceMicroUsd-body.marginMicroUsd<this.pricing.reserve(this.advisor.maxOutputTokens??4096))
       throw Error('allowance cannot cover one safe reservation');
     this.campaign.authorize({...body,binding:this.binding});
     if(this.markerFile){try{fs.writeFileSync(this.markerFile,`campaign authorised ${new Date(this.now()).toISOString()} allowance ${body.allowanceMicroUsd}\n`,{mode:0o600,flag:'w'});}catch(_){/* the ledger and witness still guard; the marker is the second place */}}

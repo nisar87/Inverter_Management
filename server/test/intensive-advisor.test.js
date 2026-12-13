@@ -66,7 +66,7 @@ test('only qualified current authority can dispatch; phase focus and allowlisted
 test('concurrent different evidence cannot cause two reservations or provider calls',async t=>{
   let release;const f=fixture(t,()=>new Promise(resolve=>{release=()=>resolve(reply());}));f.observe();
   const pending=f.consult();
-  assert.equal(f.campaign.status().reservedMicroUsd,pricing.reserve(1800));
+  assert.equal(f.campaign.status().reservedMicroUsd,pricing.reserve(4096));
   assert.equal((await f.consult({...request,evidence:{...request.evidence,nightHighKwh:4}})).status,'in_flight');
   assert.equal(f.calls,1);release();assert.equal((await pending).status,'ok');
 });
@@ -87,7 +87,7 @@ test('uncertain usage and unexpected cached tokens stop the campaign durably',as
   const f=fixture(t,async()=>reply({reportedUsage:undefined}));f.observe();
   assert.equal((await f.consult()).status,'usage_unreconciled');
   assert.equal(f.campaign.status().completionReason,'usage_unreconciled');
-  assert.equal(f.campaign.status().consumedMicroUsd,pricing.reserve(1800));
+  assert.equal(f.campaign.status().consumedMicroUsd,pricing.reserve(4096));
   f.restart();assert.equal(f.campaign.status().state,'complete');
   const g=fixture(t,async()=>reply({reportedUsage:{...tokens,cacheCreationInputTokens:100}}));g.observe();
   assert.equal((await g.consult()).status,'usage_unreconciled');
@@ -99,7 +99,7 @@ test('credit rejection stops rather than falling back or spending other credits'
   const f=fixture(t,async()=>{throw Object.assign(new Error('provider refused'),{spendLimit:true,notSent:false});});f.observe();
   assert.equal((await f.consult()).status,'provider_error');
   assert.equal(f.campaign.status().completionReason,'provider_credit_unavailable');
-  assert.equal(f.campaign.status().reservedMicroUsd,pricing.reserve(1800));
+  assert.equal(f.campaign.status().reservedMicroUsd,pricing.reserve(4096));
   f.advance(SLOT);f.observe();assert.equal((await f.consult()).status,'complete');assert.equal(f.calls,1);
 });
 

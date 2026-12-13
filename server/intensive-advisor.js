@@ -31,7 +31,7 @@ function fingerprint(clean, equipmentEpoch, phase = null) {
 function isCurrent(check) { try { return typeof check === 'function' && check() === true; } catch (_) { return false; } }
 const deny = status => ({ status });
 class IntensiveAdvisor {
-  constructor({ campaign, provider, pricing, maxOutputTokens = 1800 }) {
+  constructor({ campaign, provider, pricing, maxOutputTokens = 4096 }) {
     if (!campaign || !provider || !pricing || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 900 || maxOutputTokens > 4096)
       throw new Error('Invalid intensive advisor configuration');
     Object.assign(this, { campaign, provider, pricing, maxOutputTokens });
