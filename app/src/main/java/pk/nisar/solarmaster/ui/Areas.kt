@@ -32,7 +32,7 @@ import java.util.Locale
 @Composable
 fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
     val (tab, sub) = when (startTab) { 1 -> 1 to 0; 2 -> 2 to 0; 3 -> 2 to 1; 4 -> 1 to 1; else -> 0 to 0 }
-    AreaScaffold("Energy", listOf("Meters", "Usage", "Outlook"), onGear, tab) { i -> when (i) {
+    AreaScaffold("Energy", listOf("Bill", "Usage", "Solar"), onGear, tab) { i -> when (i) {
         0 -> MetersScreen(v)
         1 -> SubViews(listOf("History", "Loads"), if (tab == 1) sub else 0) { j -> if (j == 0) HistoryScreen(v) else LoadsScreen() }
         else -> SubViews(listOf("Forecast", "Battery"), if (tab == 2) sub else 0) { j -> if (j == 0) ForecastScreen() else BatteryScreen() }
@@ -42,7 +42,7 @@ fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
 @Composable
 fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
     val (tab, sub) = when (startTab) { 1 -> 0 to 1; 2 -> 1 to 0; 3 -> 0 to 2; 4 -> 2 to 0; 5 -> 2 to 1; 6 -> 3 to 0; else -> 0 to 0 }
-    AreaScaffold("Activity", listOf("Log", "Alerts", "Care", "Phones"), onGear, tab) { i -> when (i) {
+    AreaScaffold("Activity", listOf("History", "Alerts", "Service", "Phones"), onGear, tab) { i -> when (i) {
         0 -> SubViews(listOf("Decisions", "Switching", "Changes"), if (tab == 0) sub else 0) { j ->
             when (j) { 0 -> DecisionsScreen(v); 1 -> SwitchingScreen(); else -> ChangesScreen(v) } }
         1 -> AlertsScreen(v)
@@ -56,12 +56,8 @@ fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
 private fun SubViews(labels: List<String>, start: Int, content: @Composable (Int) -> Unit) {
     var current by rememberSaveable { mutableIntStateOf(start.coerceIn(0, labels.size - 1)) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            labels.forEachIndexed { i, label ->
-                Pill(label, if (i == current) C.accent else C.glass, modifier = Modifier.semantics { selected = i == current; role = Role.Tab }) { current = i }
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp)) { content(current) }
+        SubTabs(labels, current) { current = it }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 2.dp)) { content(current) }
     }
 }
 
@@ -73,10 +69,10 @@ fun DecisionsScreen(v: Int) {
     var rows by remember { mutableStateOf<List<pk.nisar.solarmaster.data.db.DecisionRow>?>(null) }
     LaunchedEffect(v) { rows = withContext(Dispatchers.IO) { History.decisions(100) } }
     Screen("Decisions", null) {
-        StatusBanner(Kind.Info, "Simulation", "This version records what it would do. It does not switch the breaker.", modifier = Modifier.padding(bottom = 12.dp))
+        StatusBanner(Kind.Info, "Practice only", "These lines show what the app would do. It does not switch the breaker.", modifier = Modifier.padding(bottom = 12.dp))
         val r = rows
         if (r == null) Text("Loading…", color = C.dim)
-        else if (r.isEmpty()) EmptyState(Ic.Pulse, "Nothing recorded yet. Decisions appear here every few minutes.")
+        else if (r.isEmpty()) EmptyState(Ic.Pulse, "Nothing yet. A new line appears here every few minutes.")
         else r.forEach { d ->
             GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                 Row {

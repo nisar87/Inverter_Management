@@ -373,8 +373,8 @@ fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.u
     val textMeasurer = rememberTextMeasurer()
     // Use the exact same explicit style for measurement and rendering. A natural
     // wrap-content size alone did not prevent overflow at large font scales.
-    val regular = TextStyle(fontFamily = Inter, fontSize = T.cap, fontWeight = FontWeight.Medium,
-        lineHeight = 18.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center)
+    val regular = TextStyle(fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        lineHeight = 20.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center)
     val chosen = regular.copy(fontWeight = FontWeight.SemiBold)
     BoxWithConstraints(Modifier.padding(horizontal = edge).fillMaxWidth()
         .clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)) {
@@ -420,6 +420,7 @@ fun AreaScaffold(title: String, tabs: List<String>, onGear: () -> Unit, startTab
             Text(title, color = C.text, fontSize = T.title, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             GearButton(onGear)
         }
+        UpdatedStrip(Modifier.padding(top = 2.dp))
         if (tabs.size > 1) { Spacer(Modifier.height(8.dp)); SegmentedTabs(tabs, pager.currentPage, 20.dp) { scope.launch { pager.animateScrollToPage(it) } } }
         Spacer(Modifier.height(8.dp))
         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { i -> CompositionLocalProvider(LocalEmbedded provides true) { page(i) } }
@@ -430,6 +431,66 @@ fun AreaScaffold(title: String, tabs: List<String>, onGear: () -> Unit, startTab
 fun GearButton(onClick: () -> Unit, desc: String = "App settings") {
     Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).background(C.glass).border(1.dp, C.line, RoundedCornerShape(24.dp)).clickable { onClick() },
         contentAlignment = Alignment.Center) { AppIcon(Ic.Gear, C.text, 20, desc) }
+}
+
+/** One calm line under an area title: when the inverter last reported, or that the reading is old. Never a bare dash. */
+@Composable
+fun UpdatedStrip(modifier: Modifier = Modifier) {
+    val st by pk.nisar.solarmaster.service.Engine.status.collectAsState()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(10_000) } }
+    val demo = Demo.on
+    val zone = runCatching { java.time.ZoneId.of(pk.nisar.solarmaster.data.Store.s("vendor_zone", "Asia/Karachi")) }
+        .getOrDefault(java.time.ZoneId.of("Asia/Karachi"))
+    val at = st?.let { pk.nisar.solarmaster.core.VendorObservation.timestampMs(it.lastUpdate, zone) }?.takeIf { it > 0 }
+    val ageMin = if (at == null) -1L else ((now - at).coerceAtLeast(0L) / 60_000L)
+    val clock = at?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(it)) }
+    val stale = !demo && (at == null || ageMin >= 5)
+    val text = when {
+        demo -> "Example readings"
+        at == null -> "No reading yet"
+        stale -> "Old reading from $clock ($ageMin min ago)"
+        else -> "Updated $clock"
+    }
+    val color = if (stale) C.warn else C.dim
+    Row(modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+        AppIcon(if (stale) Ic.Warning else Ic.Clock, color, 14)
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = color, fontSize = T.cap)
+    }
+}
+
+/** The second level of choice inside a tab: plain text with an underline, so it never looks like the main tabs above it. */
+@Composable
+fun SubTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val mark = if (C.dark) C.accentSoft else C.accent
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        labels.forEachIndexed { i, t ->
+            val on = i == selected
+            Column(Modifier.heightIn(min = 48.dp).selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) }).padding(horizontal = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(t, color = if (on) C.text else C.dim, fontSize = T.body, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.height(3.dp).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(if (on) mark else Color.Transparent))
+            }
+        }
+    }
+}
+
+/** A row in a list of choices: round icon, a title, one line of help, and a chevron. At least 56 dp high. */
+@Composable
+fun NavRow(icon: ImageVector, title: String, sub: String?, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(C.card2), contentAlignment = Alignment.Center) { AppIcon(icon, C.text, 20) }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = C.text, fontSize = T.body, fontWeight = FontWeight.SemiBold)
+            if (sub != null) Text(sub, color = C.dim, fontSize = T.cap)
+        }
+        AppIcon(Ic.Chevron, C.dim, 20)
+    }
 }
 
 /** A bottom sheet. The actions sit at the bottom. This replaces every pop-up dialog in the app. */

@@ -4,6 +4,8 @@ set -u
 mkdir -p shots
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant pk.nisar.solarmaster android.permission.POST_NOTIFICATIONS || true
+adb shell settings put global hide_error_dialogs 1 || true
+sleep 20
 shot() { # name tab sub settings theme [scroll]
   adb shell am force-stop pk.nisar.solarmaster
   d=true; [ "$5" = light ] && d=false
