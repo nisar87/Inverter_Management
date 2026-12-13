@@ -40,6 +40,7 @@ object AlertEngine {
         Rule("m_forecast", "Forecast: will cross limit", "Once per cycle when the current rate will pass the limit", true, group = "Meters"),
         Rule("m_total", "Both meters: cycle total too high", "Together the two meters are on course to pass twice the limit in this cycle", true, group = "Meters"),
         Rule("m_read", "Meter reading reminder", "The day before the reading date", false, group = "Meters"),
+        Rule("server", "Server not reachable", "This phone cannot get readings from your server", true, 10f, "min", 10),
     )
     private val byId = rules.associateBy { it.id }
 
@@ -70,7 +71,7 @@ object AlertEngine {
      */
     private val cleared = java.util.concurrent.CopyOnWriteArrayList<String>()
     /** Conditions that stay true are mentioned again after this long (only the ones that stay dangerous). */
-    private val repeatEveryMin = mapOf("batt_low" to 120, "temp" to 60, "offline" to 180, "overload" to 60)
+    private val repeatEveryMin = mapOf("batt_low" to 120, "temp" to 60, "offline" to 180, "overload" to 60, "server" to 180)
 
     private fun edge(id: String, cond: AlertCondition): Int {
         val old=AlertLatch(Store.b("act_$id",false),Store.l("since_$id",0),Store.l("told_$id",0))
@@ -85,6 +86,13 @@ object AlertEngine {
             AlertTransition.RECOVERED->{if(id in repeatEveryMin || id=="fault")cleared.add(id);-1}
             AlertTransition.NONE->0
         }
+    }
+
+    /** The phone asked its server and got (or did not get) an answer. Active only after it stays unreachable for the rule's sustain time. */
+    @Synchronized fun serverReachable(ctx: Context, ok: Boolean) {
+        if(edge("server",if(ok)AlertCondition.CLEAR else AlertCondition.ACTIVE)>0)
+            fire(ctx,"server","Your server is not reachable",
+                "This phone has had no reading from your server for ${thr("server").toInt()} minutes. The server keeps collecting; check the phone's internet and the server.")
     }
 
     private fun fire(ctx: Context, id: String, title: String, text: String) {

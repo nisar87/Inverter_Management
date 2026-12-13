@@ -19,6 +19,8 @@ object BatteryRepository {
     private var lastSource = ""
     private data class LiveRecoveryReference(val status:pk.nisar.solarmaster.data.Status,val source:String)
     @Volatile private var liveRecoveryReference:LiveRecoveryReference?=null
+    /** For tests: whether a live reading is currently held as battery-recovery evidence. */
+    internal fun hasLiveRecoveryReference() = liveRecoveryReference != null
     private var lastProfile = ""
     private var lastHistoryAt = 0L
     private var lastHistory = emptyList<BatteryMinute>()

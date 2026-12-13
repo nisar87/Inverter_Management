@@ -48,7 +48,8 @@ object Engine {
             var localObservation:Status?=null
             val s = when {
                 // Linked to the owner's server: the server collects from the inverter service; this phone only reads from the server.
-                membership -> pollServer(ctx)
+                // The linked phone gets the same follow-up work as before (warnings, history, learning) from the server's reading.
+                membership -> pollServer(ctx)?.also { localObservation=it }
                 master && Store.apiKey.isNotEmpty() -> pollOnce(ctx)?.also {
                     localObservation=it
                     try { pk.nisar.solarmaster.data.SharedSync.pushTelemetry(it) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.SYNC, "sync.telemetry", e) }
@@ -80,11 +81,37 @@ object Engine {
     private fun pollServer(ctx: Context): Status? {
         val r = pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull()?.serverStatus()
         val d = r?.value
-        if (d == null) { error.value = if (r != null && r.unreachable) "Your server is not reachable." else "Waiting for a reading from your server."; return null }
+        if (d == null) {
+            error.value = if (r != null && r.unreachable) "Your server is not reachable." else "Waiting for a reading from your server."
+            // A server that cannot be reached is a warning of its own (raised only after it stays unreachable for a while).
+            if (!pk.nisar.solarmaster.ui.Demo.on && Store.ready) try { AlertEngine.serverReachable(ctx, false) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "alerts.server", e) }
+            return null
+        }
         val s = try { SolarApi.parseStatus(d) } catch (e: Exception) { error.value = e.message ?: "Unreadable reading"; return null }
         status.value = s; error.value = null
         try { StatusWidget.refresh(ctx, s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "widget.refresh", e) }
+        afterServerReading(ctx, s)
         return s
+    }
+
+    /**
+     * What used to run only inside [pollOnce] (the phone asking the inverter service itself) now also runs on a reading that came from the
+     * owner's server, because a linked phone never calls [pollOnce]. Before this, a linked phone raised no warning, saved no history and
+     * learned nothing.
+     *
+     * Decisions (one place, so nobody has to guess):
+     *  - Warnings and this phone's own history run here, on every linked phone, from the server's reading.
+     *  - Battery recovery learning gets the reading through [pollStatus] (localObservation) and is still gated by the master rules.
+     *  - NOT run here: [pk.nisar.solarmaster.core.Automation.run] (it asks the inverter service for settings, and this phone makes no
+     *    inverter-service request); the decision simulation [SimController] already runs in [pollStatus].
+     *  - NOT pushed here: minute rows and controller telemetry. The server now writes its own minute history and runs its own AI
+     *    (server/host-ai.js), so a phone upload for the same minutes would only double-count.
+     */
+    internal fun afterServerReading(ctx: Context, s: Status) {
+        if (pk.nisar.solarmaster.ui.Demo.on || !Store.ready) return
+        try { AlertEngine.serverReachable(ctx, true) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "alerts.server", e) }
+        try { AlertEngine.evaluate(ctx, s) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "alerts.evaluate", e) }
+        try { pk.nisar.solarmaster.core.Diag.timed(pk.nisar.solarmaster.core.DiagCat.DB, "history.saveLive", 2000) { pk.nisar.solarmaster.data.db.History.saveLive(s) } } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.DB, "history.saveLive", e) }
     }
 
     private fun pollShared(ctx: Context): Status? {
@@ -178,7 +205,7 @@ object Engine {
     }
 
     fun startService(ctx: Context) {
-        if (!Store.liveEnabled || (Store.apiKey.isEmpty() && !TuyaMonitor.configured)) return
+        if (!Store.liveEnabled || (Store.apiKey.isEmpty() && !TuyaMonitor.configured && !pk.nisar.solarmaster.data.DeviceLinkRepository.member)) return
         try { ctx.startForegroundService(Intent(ctx, MonitorService::class.java)) } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "service.start", e) }
     }
 
