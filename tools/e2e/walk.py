@@ -171,8 +171,7 @@ else: note("no weather-location field found on any screen the crawl visited (the
 # ---- 4. graph ranges: tapping 1 hour / 6 hours / 24 hours must change the picture
 def chart_ranges():
     for tab in ("Energy", "Live", "Home"):
-        nodes = dump(); tn = find(nodes, tab, exact=True)
-        if tn: tap(tn)
+        start(tab={"Energy": 1, "Live": 3, "Home": 0}[tab])   # fresh start on that tab: the crawl may have left a dialog open
         for _ in range(3): sh("shell", "input", "swipe", "540", "700", "540", "1900", "300"); time.sleep(0.5)   # back to the top
         for _ in range(4):
             nodes = dump()
