@@ -42,7 +42,7 @@ def dump():
             m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
             if not m: continue
             l, t, r, b = map(int, m.groups())
-            nodes.append(dict(text=n.get("text", ""), desc=n.get("content-desc", ""), cls=n.get("class", ""), click=n.get("clickable") == "true",
+            nodes.append(dict(text=n.get("text", ""), desc=n.get("content-desc", ""), cls=n.get("class", ""), click=n.get("clickable") == "true", checkable=n.get("checkable") == "true", enabled=n.get("enabled") == "true",
                               edit="EditText" in n.get("class", ""), box=(l, t, r, b), c=((l + r) // 2, (t + b) // 2), pkg=n.get("package", "")))
         return nodes
     return []
@@ -78,12 +78,21 @@ checks(dump(), "first start"); shot("first_start")
 # ---- 1. join the server the way the owner does: open the pairing link, tick the fingerprint box, press Join
 sh("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'{link}'"); time.sleep(4)
 nodes = dump(); shot("pairing")
-box = find(nodes, r"matches the fingerprint")
-if box: tap(box)
-else: fail("pairing: fingerprint tick box not found")
-nodes = dump(); join = find(nodes, "Join", exact=True)
+def join_enabled(nodes):
+    j = find(nodes, "Join", exact=True)
+    return j is not None and j["enabled"]
+for attempt in range(4):
+    nodes = dump()
+    if join_enabled(nodes): break
+    cb = next((n for n in nodes if n["checkable"]), None)
+    lab = find(nodes, r"matches the fingerprint")
+    if cb: tap(cb)
+    elif lab: sh("shell", "input", "tap", str(max(lab["box"][0] - 80, 20)), str(lab["c"][1])); time.sleep(1.2)   # the box sits left of its words
+    else: break
+nodes = dump(); shot("fingerprint_ticked")
+if not join_enabled(nodes): fail("pairing: could not tick the fingerprint box (Join stays disabled)")
+join = find(nodes, "Join", exact=True)
 if join: tap(join)
-else: fail("pairing: Join button not found")
 time.sleep(5); nodes = dump(); shot("after_join")
 if find(nodes, r"Joined"): ok("phone joined the server")
 else: fail("pairing: 'Joined.' never appeared: " + alltext(nodes)[:200])
@@ -187,10 +196,11 @@ if re.search(r"FATAL EXCEPTION[\s\S]{0,300}" + re.escape(PKG), log): fail("the a
 if f"ANR in {PKG}" in log: fail("the app stopped responding (ANR)")
 if not sh("shell", "pidof", PKG).strip(): fail("the app is not running at the end")
 hosts = {json.loads(l)["host"] for l in open(os.path.join(stack, "proxy.log")) if l.strip()} if os.path.exists(os.path.join(stack, "proxy.log")) else set()
-print("hosts the phone tried:", sorted(hosts) or "none through the proxy", flush=True)
-bad = [h for h in hosts if h not in ("10.0.2.2", "127.0.0.1", "localhost")]
+print("hosts the phone tried (others are Android/Google background noise):", sorted(hosts) or "none through the proxy", flush=True)
+if "10.0.2.2" not in hosts: note("phone traffic to the server was not seen by the proxy")
+bad = [h for h in hosts if "smartsolar" in h]
 if bad: fail("the phone tried to reach other hosts directly: " + ", ".join(sorted(bad)))
-else: ok("phone only talked to the Solar Master server (no direct vendor requests)")
+else: ok("phone never asked the vendor (smartsolar) itself")
 if not hosts: note("proxy saw no traffic (phone may bypass the proxy): direct vendor calls not proven")
 vlog = json.loads(subprocess.run(["curl", "-s", f"http://127.0.0.1:{st['vendorPort']}/__log"], capture_output=True, text=True).stdout)["log"]
 if any(e["unexpected"] for e in vlog): fail("something other than a status read reached the vendor")
