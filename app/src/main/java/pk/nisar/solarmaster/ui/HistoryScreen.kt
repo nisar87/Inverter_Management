@@ -46,8 +46,16 @@ fun HistoryScreen(v: Int) {
     val linked = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull() != null }
     // The graph comes from the owner's server and refreshes once a minute. Nothing here calls the inverter service.
     LaunchedEffect(cr, linked) {
-        if (!linked) return@LaunchedEffect
         val minutes = listOf(30, 60, 360, 1440)[cr]
+        if (!linked) {
+            // Demo only: a made-up example so the graph can be seen. Real readings come from the server.
+            if (Demo.on) chart = (0 until 40).map { i ->
+                val t = i / 39f
+                ChartPoint("2026-01-01 %02d:%02d:00".format(10 + (t * minutes / 60f).toInt() % 14, (t * minutes).toInt() % 60),
+                    900f + 700f * kotlin.math.sin(t * 6f).coerceAtLeast(-0.5f), (2200f * kotlin.math.sin(t * 3.1f)).coerceAtLeast(0f), 25.6f, 230f)
+            }
+            return@LaunchedEffect
+        }
         while (true) {
             busy = true
             try {
@@ -75,7 +83,7 @@ fun HistoryScreen(v: Int) {
             } else if (!busy && chartMsg == null) {
                 if (linked) Text("No readings saved for this period yet.", color = C.dim, fontSize = 13.sp)
                 else {
-                    Text("Link your server to see this graph. It never asks the inverter service itself.", color = C.dim, fontSize = 13.sp)
+                    Text("Link this phone to your server to see the graph.", color = C.dim, fontSize = 13.sp)
                 }
             }
         }

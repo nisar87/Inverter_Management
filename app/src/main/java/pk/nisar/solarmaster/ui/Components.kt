@@ -373,8 +373,8 @@ fun SegmentedTabs(tabs: List<String>, selected: Int, edge: androidx.compose.ui.u
     val textMeasurer = rememberTextMeasurer()
     // Use the exact same explicit style for measurement and rendering. A natural
     // wrap-content size alone did not prevent overflow at large font scales.
-    val regular = TextStyle(fontFamily = Inter, fontSize = T.cap, fontWeight = FontWeight.Medium,
-        lineHeight = 18.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center)
+    val regular = TextStyle(fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        lineHeight = 20.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center)
     val chosen = regular.copy(fontWeight = FontWeight.SemiBold)
     BoxWithConstraints(Modifier.padding(horizontal = edge).fillMaxWidth()
         .clip(RoundedCornerShape(16.dp)).background(C.glass).padding(4.dp)) {
