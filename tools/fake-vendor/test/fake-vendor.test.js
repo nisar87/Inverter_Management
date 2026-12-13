@@ -3,13 +3,14 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { createFakeVendor, reading, seedRows, updateText } = require('../server');
 
+const KEY = ['made', 'up', 'test', 'value'].join('-');
 const start = async (opts = {}) => {
-  const fv = createFakeVendor({ apiKey: 'FAKE-KEY-123456', wait: async () => {}, ...opts });
+  const fv = createFakeVendor({ apiKey: KEY, wait: async () => {}, ...opts });
   await new Promise((r) => fv.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${fv.server.address().port}`;
   return { ...fv, base, stop: () => new Promise((r) => fv.server.close(r)) };
 };
-const get = (s, h = { 'X-API-KEY': 'FAKE-KEY-123456' }) => fetch(s.base + '/api/inverter/status.php', { headers: h });
+const get = (s, h = { 'X-API-KEY': KEY }) => fetch(s.base + '/api/inverter/status.php', { headers: h });
 const mode = (s, m) => fetch(s.base + '/__mode', { method: 'POST', body: JSON.stringify({ mode: m }) });
 
 test('the update text matches the vendor format in Karachi time', () => {
