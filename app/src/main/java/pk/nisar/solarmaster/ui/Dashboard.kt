@@ -120,10 +120,11 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
     val status by Engine.status.collectAsState()
     val err by Engine.error.collectAsState()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while(true){now=System.currentTimeMillis();kotlinx.coroutines.delay(15_000)} }
+    LaunchedEffect(Unit) { while(true){now=System.currentTimeMillis();kotlinx.coroutines.delay(5_000)} }
     val zone=runCatching{java.time.ZoneId.of(Store.s("vendor_zone","Asia/Karachi"))}
         .getOrDefault(pk.nisar.solarmaster.core.MeterAccounting.zone)
-    val power=pk.nisar.solarmaster.core.HomePowerEvidence.fromStatus(status,now,zone,Demo.on)
+    // A reading fetched after the last clock tick must not look "from the future": the clock is never older than the reading it judges.
+    val power=pk.nisar.solarmaster.core.HomePowerEvidence.fromStatus(status,maxOf(now,status?.fetchedAt ?: 0L),zone,Demo.on)
     val date=pk.nisar.solarmaster.core.MeterAccounting.date(now)
     Screen("Solar Master",date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM",Locale.ENGLISH)),
         action={GearButton(onSettings)}){
