@@ -399,7 +399,7 @@ class WorkflowPolicyTest(unittest.TestCase):
         for j in ("build", "android-device"):
             self.assertNotIn("secrets.", json.dumps(jobs[j]), j)
         sign = jobs["sign"]
-        self.assertEqual(sorted(sign["needs"]), ["android-device", "build"])
+        self.assertEqual(sorted(sign["needs"]), ["android-device", "build", "e2e-gate"])
         self.assertEqual(sign["environment"], "release")
         self.assertNotIn("claude", sign["if"]); self.assertIn("refs/heads/main", sign["if"])
         self.assertFalse(any("actions/checkout" in str(st.get("uses")) for st in sign["steps"]), "the signing job runs no repository code")
