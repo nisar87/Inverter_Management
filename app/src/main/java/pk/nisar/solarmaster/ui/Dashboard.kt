@@ -154,17 +154,10 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
             }
         }
         if(details){
-            ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
-            LiveLine(power,now,err!=null)
-            // Keep the existing shared intent / simulation component untouched. No new actuator path.
+            // Everything else lives in one tab only: decisions and alerts in Activity, meters and forecast in Energy, setup in Settings.
+            // The owner's Auto / Keep ON / Keep OFF choice has no other home, so it stays.
             GridControl()
-            DecisionCard()
-            val meters by pk.nisar.solarmaster.data.db.MeterRepository.state.collectAsState()
-            HomeMeterPanel((0..1).map{Store.meterName(it)},meters.active,
-                (0..1).map{meters.current(it,now)},onMeters)
             SolarStringCard(status)
-            HomeOutlookCard(now,onForecast,onBattery)
-            MaintenanceSummary(onMaintenance)
         }
     }
 }
