@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
+const { HostAi } = require('./host-ai');
 const { LoadLog, report: loadReport, series: loadSeries } = require('./load-events');
 const { Pairing } = require('./pairing');
 const { AiBudget, validCap } = require('./ai-budget');
@@ -23,7 +24,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null }) {
+function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null}) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
   // Owner choice: the SERVER is the one collector (phones only read from it). Set HOST_COLLECTS=1 to keep polling after phones are linked.
   const hostCollects = process.env.HOST_COLLECTS === '1';
@@ -78,6 +79,10 @@ function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, aut
     return {...normal,intensive:s};
   };
   const intensiveContext = (id,credential) => ({authority,shared,history,financeProjection,id,credential,generation:authority?.generation});
+  // Server-driven learning campaign (HOST_AI=1 with HOST_COLLECTS=1): the server qualifies its own observations. Advice only.
+  const hostAi = hostAiEnabled && intensive && authority && shared && history
+    ? new HostAi({ authority, shared, history, intensive, poller, financeProjection, now: now || Date.now, log: (m) => console.error(m) }) : null;
+  if (hostRef) hostRef.ai = hostAi;
   const observeIntensive = (id,credential) => {
     try { intensive?.observe(intensiveContext(id,credential)); } catch (_) { /* campaign fault must not interrupt monitoring */ }
   };
@@ -461,7 +466,7 @@ function create({ pollMs = 60_000, apiKey, passcodeHash, fetchImpl, now, ai, aut
   const server = tls ? https.createServer(tls.serverOptions(), listener) : http.createServer(listener);
   /** One collector at a time: the host asks the vendor only while no master phone has reported recently. */
   const tickVendor = () => (!apiKey || (!hostCollects && authority && authority.generation > 0) ? undefined : poller.tick());   // collector mode: no host polling once a master exists
-  return { server, poller, sessions, tickVendor };
+  return { server, poller, sessions, tickVendor, tickHostAi: () => (hostAi ? hostAi.tick() : undefined), hostAi };
 }
 
 if (require.main === module) {
@@ -497,8 +502,9 @@ if (require.main === module) {
   const configSync = new ConfigSync({ file: e.CONFIG_FILE || path.join(__dirname, 'config.jsonl') });
   const shared = new SharedLog({ file: e.SHARED_FILE || path.join(__dirname, 'shared.jsonl'), generation: () => authority.generation, intentGen: () => authority.intent.gen, isController: (id, gen) => id === authority.controllerId && gen === authority.generation && authority.status().controllerHealthy , accountOf: (m) => (typeof billing !== 'undefined' && billing ? billing.accountOf(m) : null) });
   const pairing = new Pairing({ authority });
+  const hostRef = {};   // filled by create() when HOST_AI=1, so the history can accept the server's own rows
   const history = new MinuteHistory({file:e.MINUTE_HISTORY_FILE || path.join(__dirname,'minute-history.jsonl'),
-    isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy});
+    isController:(id,gen)=>(id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy)||!!hostRef.ai?.isHost(id,gen)});
   const billing=history.reason()?null:new BillingRegistry({
     file:e.BILLING_EVIDENCE_FILE||path.join(__dirname,'billing-evidence.jsonl'),streamId:history.streamId,
     isController:(id,gen)=>id===authority.controllerId&&gen===authority.generation&&authority.status().controllerHealthy&&authority.status().state==='active',
@@ -539,7 +545,7 @@ if (require.main === module) {
   let meter = null, playbook = null;
   try { meter = buildMeter(e); } catch (err) { console.error('Meter tracker not started: ' + String(err.message).slice(0, 120)); }
   try { playbook = buildPlaybook(e); } catch (err) { console.error('Playbook not started: ' + String(err.message).slice(0, 120)); }
-  const { server, tickVendor } = create({ pollMs, apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) });
+  const { server, tickVendor, tickHostAi } = create({ pollMs, apiKey, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef });
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
@@ -548,6 +554,7 @@ if (require.main === module) {
   }, 86_400_000);
   setInterval(tickVendor, Math.min(15_000, pollMs)); // the poller itself keeps to one request a minute, and stands aside while the master phone collects
   tickVendor();
+  if (e.HOST_AI === '1') setInterval(() => { tickHostAi(); }, 60_000);   // never throws; one step a minute
   server.listen(process.env.PORT || (tls ? 8443 : 8080), bind, () => console.log('Solar Master server listening'));
 }
 
