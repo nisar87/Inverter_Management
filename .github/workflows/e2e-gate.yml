@@ -1,0 +1,69 @@
+name: E2E gate
+# The release gate: the REAL server (talking to a FAKE vendor on this machine) and the app on an emulator, used like a person:
+# join the server, watch Home for minutes, open every tab and control, change graph ranges, type the weather location.
+# Fails on: Home numbers disappearing, blank/error screens, crashes, ANRs, the phone asking the vendor itself.
+# It cannot prove how the REAL vendor, Drive or AI behave: those are checked on the real server after each release.
+on:
+  push:
+    branches: [claude/release-gate]   # while the gate is being built; removed before merge
+  workflow_dispatch:
+    inputs:
+      home_minutes:
+        description: Minutes to watch the Home screen
+        default: '10'
+  workflow_call:
+    inputs:
+      home_minutes:
+        type: string
+        default: '10'
+permissions:
+  contents: write
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 8.10.2
+      - name: Fake vendor and server tests
+        run: |
+          node --test tools/fake-vendor/test/*.test.js
+          cd server && node --test test/vendor-base.test.js test/pairing.test.js
+      - name: Real server + fake vendor + pretend phone (60 s)
+        run: tools/e2e/run-smoke.sh 60
+      - name: Build debug APK (no signing key involved)
+        run: gradle assembleDebug --no-daemon
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: pip install --quiet pillow
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: ./tools/e2e/run-gate.sh app/build/outputs/apk/debug/app-debug.apk ${{ inputs.home_minutes || (github.event_name == 'push' && '3') || '10' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-gate
+          path: |
+            e2e-out/shots/*.png
+            e2e-out/*.log
+            e2e-out/*.out
+      - name: Publish screenshots to the screenshots branch
+        if: always()
+        run: |
+          d=$(mktemp -d); cp e2e-out/shots/*.png "$d"/ || exit 0
+          cd "$d" && git init -q && git checkout -q -b screenshots
+          git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
+          git add . && git commit -qm "E2E gate screenshots for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" screenshots

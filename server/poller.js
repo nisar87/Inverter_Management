@@ -3,7 +3,14 @@
 // The 403 rule of the vendor is respected: after a 403 nothing is sent for 65 minutes; a 429 honours a bounded Retry-After.
 // Timing is monotonic, and the installation-wide cooldown (from any phone) is honoured too (CP1-06).
 const fs = require('node:fs');
-const BASE = 'https://smartsolar.net.pk/api/inverter/';
+const REAL_BASE = 'https://smartsolar.net.pk/api/inverter/';
+/** The vendor address. Only the release gate (E2E_TEST_MODE=1) may point it at a fake vendor on this machine; production always uses the real one. */
+function vendorBase(env = process.env) {
+  if (env.E2E_TEST_MODE !== '1' || !env.VENDOR_BASE_URL) return REAL_BASE;
+  const u = String(env.VENDOR_BASE_URL);
+  return /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}\/api\/inverter\/$/.test(u) ? u : REAL_BASE;
+}
+const BASE = vendorBase();
 
 class Poller {
   constructor({ apiKey, fetchImpl = fetch, now = null, mono = null, intervalMs = 60_000, storeEveryMs = 55_000, cooldownMs = () => 0, onCooldown = () => {}, onSample = () => {}, pauseFile = null, log = () => {} }) {
@@ -77,4 +84,4 @@ function summary(history, now = Date.now()) {
   return { samples: history.length, solarKwh: +kwh('pv').toFixed(2), loadKwh: +kwh('load').toFixed(2), at: now };
 }
 
-module.exports = { Poller, num, summary, BASE, retryAfterMs };
+module.exports = { vendorBase, Poller, num, summary, BASE, retryAfterMs };
