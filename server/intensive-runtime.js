@@ -94,7 +94,7 @@ function observationSummary({history,shared,id,generation,now,qualifiedAt,starte
 class IntensiveRuntime {
   constructor({campaign,pricing,provider,binding,liveEnabled,history,openAiConfigured,now=Date.now}) {
     Object.assign(this,{campaign,pricing,binding,liveEnabled,history,historyStream:history.streamId,openAiConfigured,now});
-    this.advisor=new IntensiveAdvisor({campaign,pricing,provider});
+    this.advisor=new IntensiveAdvisor({campaign,pricing,provider,rejectDump:campaign&&campaign.file?String(campaign.file)+'.last-rejected.json':null});
   }
   configurationValid(){
     return this.liveEnabled===true && !this.campaign.archivalOnly && !hasRecoveryHold(this.campaign.file) && this.campaign.checkIntegrity() &&
