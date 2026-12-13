@@ -72,7 +72,7 @@ fun HistoryScreen(v: Int) {
         Spacer(Modifier.height(12.dp))
         Section("Power now and before")
         GCard(Modifier.fillMaxWidth()) {
-            SegmentedTabs(listOf("30 min", "1 hour", "6 hours", "24 hours"), cr, 0.dp) { cr = it }
+            SegmentedTabs(listOf("30 min", "1 hour", "6 hr", "24 hr"), cr, 0.dp) { cr = it }
             Spacer(Modifier.height(10.dp))
             if (busy && chart.isEmpty()) Text("Loading…", color = C.dim)
             chartMsg?.let { Text(it, color = C.danger, fontSize = 13.sp) }

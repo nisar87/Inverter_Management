@@ -32,7 +32,7 @@ import java.util.Locale
 @Composable
 fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
     val (tab, sub) = when (startTab) { 1 -> 1 to 0; 2 -> 2 to 0; 3 -> 2 to 1; 4 -> 1 to 1; else -> 0 to 0 }
-    AreaScaffold("Energy", listOf("Bill", "Usage", "Solar & battery"), onGear, tab) { i -> when (i) {
+    AreaScaffold("Energy", listOf("Bill", "Usage", "Solar"), onGear, tab) { i -> when (i) {
         0 -> MetersScreen(v)
         1 -> SubViews(listOf("History", "Loads"), if (tab == 1) sub else 0) { j -> if (j == 0) HistoryScreen(v) else LoadsScreen() }
         else -> SubViews(listOf("Forecast", "Battery"), if (tab == 2) sub else 0) { j -> if (j == 0) ForecastScreen() else BatteryScreen() }

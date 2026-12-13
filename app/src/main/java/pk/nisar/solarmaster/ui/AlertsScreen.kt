@@ -43,7 +43,7 @@ fun AlertsScreen(v: Int) {
     }
 
     Screen("Alerts", "Notifications follow your phone's sound mode") {
-        SegmentedTabs(listOf("Inbox", "Outages and errors", "Rules"), sub, 0.dp) { sub = it }
+        SegmentedTabs(listOf("Inbox", "Outages", "Rules"), sub, 0.dp) { sub = it }
         Spacer(Modifier.height(12.dp))
         when (sub) {
             0 -> {
