@@ -66,20 +66,26 @@ class MultiYearArchiveTest {
         val log = StringBuilder()
         fun <T> timed(name: String, f: () -> T): T { val t = System.nanoTime(); try { return f() } finally { log.append("$name=${(System.nanoTime() - t) / 1_000_000}ms ") } }
         val recovery = ArchiveRepository.setUp(drive, 1_000L)
-        drive.failChunkOnce = drive.chunks + 3                                     // a dropped connection early in the upload
-        drive.crashChunkOnce = drive.chunks + 8                                    // and the process killed a little later
-        assertTrue(runCatching { timed("snapshot-interrupted") { ArchiveRepository.runOnce(2_000L) } }.isFailure)
+        // Both failures are set early, so they fire whatever the export size turns out to be (the old +3/+8 needed at least 8 chunks of
+        // 1 MiB; a smaller export finished without any failure and the test could not tell why).
+        drive.failChunkOnce = drive.chunks + 1                                     // a dropped connection at the first data chunk
+        drive.crashChunkOnce = drive.chunks + 3                                    // and the process killed a little later
+        val chunksAtStart = drive.chunks
+        val interrupted = runCatching { timed("snapshot-interrupted") { ArchiveRepository.runOnce(2_000L) } }
+        assertTrue("the upload should have been killed, but runOnce returned '${interrupted.getOrNull()}'; chunks sent ${drive.chunks - chunksAtStart}" +
+            " (chunk ${ArchiveFormat.CHUNK} bytes), files on drive ${drive.files.values.map { it.name to it.size }}, archive problem '${Store.s("archive_problem_standalone", "")}'," +
+            " source rows ${count(source)}, $log", interrupted.isFailure)
         assertEquals(0L, Store.l("archive_through_standalone", 0))
         val chunksBefore = drive.chunks
         assertEquals("snapshot", timed("snapshot-resumed") { ArchiveRepository.runOnce(3_000L) })
         val snapshot = drive.dataFiles().single()
-        assertTrue("the resumed upload sent only the rest of the file", (drive.chunks - chunksBefore).toLong() * ArchiveFormat.CHUNK < snapshot.size + 2L * ArchiveFormat.CHUNK)
+        assertTrue("the resumed upload sent only the rest of the file: ${drive.chunks - chunksBefore} chunks for ${snapshot.size} bytes", (drive.chunks - chunksBefore).toLong() * ArchiveFormat.CHUNK < snapshot.size + 2L * ArchiveFormat.CHUNK)
         // Two years later readings are imported late; a knowledge revision is contradicted.
         source.telemetry().insert((0 until 43_200L).map { row(first - 2 * 525_600 + it) })
         source.openHelper.writableDatabase.execSQL("UPDATE knowledge_item SET status = 'CONTRADICTED', updatedAt = 20")
         assertEquals("delta", timed("delta") { ArchiveRepository.runOnce(4_000L) })
         val delta = drive.dataFiles().first { it.name.startsWith("delta") }
-        assertTrue("the delta carries only what changed", delta.size < snapshot.size / 20)
+        assertTrue("the delta carries only what changed: delta ${delta.size} bytes, snapshot ${snapshot.size} bytes", delta.size < snapshot.size / 20)
         // A replacement phone with an empty database recovers everything, once.
         RecoveryRepository.database = { target }
         Store.quiet("archive_id_standalone", ""); Store.secureSet("archive_key_standalone", "")
