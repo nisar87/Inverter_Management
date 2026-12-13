@@ -214,11 +214,19 @@ jobs:
             test-manifest.tsv
             manifest-summary.txt
 
+  e2e-gate:
+    # The release gate: real server + fake vendor + the app used like a person on an emulator. sign waits for it.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
+    needs: [build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/e2e-gate.yml
+
   sign:
     # Audit item 1: the only job that sees the signing key. It runs in the protected "release" environment (the owner restricts it
     # to main and the integration branch and keeps the signing secrets there), only after every mandatory job passed, never on a
     # maintenance or rollback branch, and it does not check out or run repository code: it signs exactly the tested, unsigned file.
-    needs: [build, android-device]
+    needs: [build, android-device, e2e-gate]
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/chatgpt/v2-final-integration'
     runs-on: ubuntu-latest
     environment: release
