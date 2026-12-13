@@ -29,7 +29,7 @@ def shot(name):
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
     return fn
 
-def dump():
+def _dump():
     for _ in range(3):
         sh("shell", "uiautomator", "dump", "/sdcard/ui.xml")
         x = sh("exec-out", "cat", "/sdcard/ui.xml")
@@ -63,17 +63,21 @@ def find(nodes, pat, exact=False):
         t = label(n)
         if t and (t.lower() == pat.lower() if exact else re.search(pat, t, re.I)): return n
     return None
-def dismiss_emulator_dialog():
-    """The emulator's own launcher or System UI sometimes freezes on a slow CI machine and shows 'Pixel Launcher isn't responding'.
-    That is not the app. Press Wait for exactly those two system dialogs; an ANR of the Solar Master app itself is never dismissed."""
-    for _ in range(3):
-        nodes = dump()
-        txt = alltext(nodes)
-        if re.search(r"(Pixel Launcher|System UI) isn't responding", txt) and PKG not in txt.split("isn't responding")[0][-60:]:
-            w = find(nodes, r"^Wait$")
-            if w:
-                tap(w); print("note: dismissed an emulator launcher/system dialog (not the app)", flush=True); time.sleep(2); continue
-        break
+_DLG = re.compile(r"(Pixel Launcher|System UI) isn't responding")
+def dump():
+    """Read the screen. The emulator's own launcher / System UI sometimes freezes on a slow CI machine and shows a 'Wait' dialog.
+    That is not the app: press Wait for exactly those two system dialogs (an ANR of the Solar Master app itself is never dismissed)."""
+    nodes = _dump()
+    for _ in range(4):
+        txt = " | ".join(label(n) for n in nodes if label(n))
+        if not _DLG.search(txt): break
+        w = next((n for n in nodes if label(n).lower() == "wait"), None)
+        if not w: break
+        sh("shell", "input", "tap", str(w["c"][0]), str(w["c"][1])); time.sleep(2)
+        print("note: dismissed an emulator launcher/system dialog (not the app)", flush=True)
+        nodes = _dump()
+    return nodes
+def dismiss_emulator_dialog(): dump()
 
 def start(**extra):
     sh("shell", "am", "force-stop", PKG)
