@@ -139,22 +139,16 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
         if(upd is pk.nisar.solarmaster.data.UpdateState.Available || upd is pk.nisar.solarmaster.data.UpdateState.Ready)
             Pill("Update available",C.accent,Modifier.padding(bottom=8.dp),onClick=onSettings)
-        if(err!=null)StatusBanner(Kind.Warning,"Inverter connection needs attention",
-            "Check the connection if fresh readings do not return.",modifier=Modifier.padding(bottom=8.dp))
         HomeHero(power,err!=null)
         PowerFlowCard(power,status?.gridOn)
         BatteryStrip(power)
-        ServerAttentionBanner() // hidden unless the server, backup or meter needs attention
-        // LAI-13: the attention centre also says when backups need the owner (for example, Drive access was withdrawn).
-        val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
-        archive.problem?.let { StatusBanner(Kind.Warning, "Backup needs attention", it, modifier = Modifier.padding(bottom = 8.dp)) }
+        HomeNotice() // ONE box, shown only when something really needs the owner
         // Everything else is one tap away. The front shows the picture, the battery and one status line.
         var details by rememberSaveable{mutableStateOf(false)}
         GCard(Modifier.fillMaxWidth().padding(bottom=12.dp),onClick={details=!details}){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(if(details)"Hide details" else "Details",color=C.text,fontSize=T.body,fontWeight=FontWeight.SemiBold)
-                    if(!details)Text("Meters, decision, forecast, maintenance, totals",color=C.dim,fontSize=T.cap)
+                    Text(if(details)"Show less" else "More",color=C.text,fontSize=T.body,fontWeight=FontWeight.SemiBold)
                 }
                 Text(if(details)"\u25b2" else "\u25bc",color=C.dim,fontSize=T.body)
             }
@@ -185,6 +179,32 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
             }
         }
     }
+}
+
+/**
+ * The only warning box on Home. It appears only when the owner has something to do: the server cannot be reached, backups are failing
+ * or locked, or a meter is near its limit. "Server data is old" is left out: this phone reads its numbers from the server itself,
+ * and the status line at the top already says when readings are old. Display only.
+ */
+@Composable
+private fun HomeNotice() {
+    val link by pk.nisar.solarmaster.data.DeviceLinkRepository.state.collectAsState()
+    val backup by pk.nisar.solarmaster.data.ServerInsightsRepository.backup.collectAsState()
+    val meter by pk.nisar.solarmaster.data.ServerInsightsRepository.meter.collectAsState()
+    val archive by pk.nisar.solarmaster.data.ArchiveRepository.status.collectAsState()
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { pk.nisar.solarmaster.data.ServerInsightsRepository.refresh() } }
+            kotlinx.coroutines.delay(5 * 60_000L)
+        }
+    }
+    val state = currentServerState(link)
+    val lines = buildList {
+        archive.problem?.let { add(it) }
+        addAll(pk.nisar.solarmaster.core.ServerAttention.lines(link.linked, state, backup, meter).filter { it != "Server data is old." })
+    }.distinct()
+    if (lines.isEmpty()) return
+    StatusBanner(Kind.Warning, "Needs your attention", lines.take(3).joinToString("\n"), modifier = Modifier.padding(bottom = 8.dp))
 }
 
 /** One plain line at the very top: is everything fine right now? Display only. */
