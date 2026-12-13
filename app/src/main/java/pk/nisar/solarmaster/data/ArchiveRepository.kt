@@ -65,8 +65,7 @@ object ArchiveRepository {
         // another installation, or one made before installations were bound (no identity in its manifests), stays where it was.
         val bound = Store.s(k("installation", from), "")
         if (bound != now) {
-            Store.quiet(ADOPT_REFUSED, if (bound.isEmpty()) "The recovered backup does not say which installation it belongs to, so it was not continued here. Set up backups for this installation."
-                else "The recovered backup belongs to another installation, so it was not continued here. Set up backups for this installation.")
+            Store.quiet(ADOPT_REFUSED, pk.nisar.solarmaster.core.ArchiveRefusal.text(bound, from))
             return
         }
         STRINGS.forEach { Store.quiet(k(it, now), Store.s(k(it, from), "")); Store.quiet(k(it, from), "") }
