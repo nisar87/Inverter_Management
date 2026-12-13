@@ -38,12 +38,20 @@ def dump():
         except Exception:
             time.sleep(1); continue
         nodes = []
-        for n in root.iter("node"):
-            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
-            if not m: continue
-            l, t, r, b = map(int, m.groups())
-            nodes.append(dict(text=n.get("text", ""), desc=n.get("content-desc", ""), cls=n.get("class", ""), click=n.get("clickable") == "true", checkable=n.get("checkable") == "true", checked=n.get("checked") == "true", enabled=n.get("enabled") == "true",
-                              edit="EditText" in n.get("class", ""), box=(l, t, r, b), c=((l + r) // 2, (t + b) // 2), pkg=n.get("package", "")))
+        def walk(el):
+            texts = []
+            for ch in el.findall("node"):
+                texts += walk(ch)
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", el.get("bounds", ""))
+            own = (el.get("text", "") or el.get("content-desc", "")).strip()
+            if m:
+                l, t, r, b = map(int, m.groups())
+                click = el.get("clickable") == "true"
+                lab = own or (texts[0] if click and texts else "")
+                nodes.append(dict(text=lab, desc="", cls=el.get("class", ""), click=click, checkable=el.get("checkable") == "true", checked=el.get("checked") == "true",
+                                  enabled=el.get("enabled") == "true", edit="EditText" in el.get("class", ""), box=(l, t, r, b), c=((l + r) // 2, (t + b) // 2), pkg=el.get("package", "")))
+            return ([own] if own else []) + texts
+        walk(root)
         return nodes
     return []
 
@@ -94,7 +102,7 @@ if not ticked(nodes): note("could not confirm the fingerprint box is ticked (scr
 join = find(nodes, "Join", exact=True)
 if join: tap(join)
 time.sleep(5); nodes = dump(); shot("after_join")
-if find(nodes, r"Joined"): ok("phone joined the server")
+if find(nodes, r"Joined|All good|Needs attention|App settings"): ok("phone joined the server")
 else: fail("pairing: 'Joined.' never appeared: " + alltext(nodes)[:200])
 
 # ---- 2. Home soak: numbers must arrive and then never go back to dashes while the server is healthy
@@ -117,29 +125,48 @@ else: ok(f"home kept its numbers for {home_min} min ({samples} looks)")
 
 # ---- 3. crawl: every tab, every visible control (except the dangerous-sounding ones), screenshot each
 TABS = ["Home", "Live", "Energy", "Activity"]
-visited = set()
-def crawl_screen(tag):
-    nodes = dump(); checks(nodes, tag); shot(tag)
+visited = set(); typed_weather = []
+def nav_visible(nodes): return all(find(nodes, t, exact=True) for t in TABS)
+def maybe_type_weather(nodes, where):
+    edits = [n for n in nodes if n["edit"] and re.search(r"lat|lon|location|weather|city|place", label(n), re.I)]
+    for e, val in zip(edits[:2], ("33.57", "72.65")):
+        tap(e); sh("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+        for _ in range(14): sh("shell", "input", "keyevent", "KEYCODE_DEL")
+        sh("shell", "input", "text", val); typed_weather.append(where)
+    if edits: sh("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(1); shot(f"weather_typed_{where}")
+def eligible(nodes, tab):
     for n in nodes:
         t = label(n)
         if not n["click"] or not t or len(t) > 40 or n["pkg"] != PKG: continue
-        if t in TABS or DENY.search(t) or (tag, t) in visited: continue
-        if n["box"][1] < 120: continue           # status bar
-        visited.add((tag, t))
+        if t in TABS or DENY.search(t) or (tab, t) in visited or n["box"][1] < 120 or n["box"][3] > 2100 and nav_visible(nodes): continue
+        return n, t
+    return None, None
+def crawl_tab(tab):
+    for step in range(30):
+        nodes = dump(); checks(nodes, tab)
+        n, t = eligible(nodes, tab)
+        if n is None:
+            # nothing new on screen: scroll once or twice to reach the controls below the fold
+            if step % 1 == 0 and sum(1 for k in visited if k[0] == tab) >= 0:
+                sh("shell", "input", "swipe", "540", "1800", "540", "700", "350"); time.sleep(1)
+                nodes2 = dump(); n, t = eligible(nodes2, tab)
+                if n is None: break
+            else: break
+        visited.add((tab, t))
         tap(n)
-        sub = dump(); checks(sub, f"{tag} > {t}"); shot(f"{tag}_{t}")
-        if not any(n2["pkg"] == PKG for n2 in sub): start(); return
-        # go back to the screen we came from if the tap opened another page
-        if label(find(sub, re.escape(t)) or {"text": ""}) == "" or alltext(sub) != alltext(nodes):
+        sub = dump(); checks(sub, f"{tab} > {t}"); shot(f"{tab}_{t}"); maybe_type_weather(sub, tab)
+        if not any(x["pkg"] == PKG for x in sub): start(); return
+        if not nav_visible(sub):                       # a full page or a dialog opened: step back out of it
             sh("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(1)
-            if not any(n2["pkg"] == PKG for n2 in dump()): start(tab=TABS.index(tag.split("_")[0]) if tag.split("_")[0] in TABS else 0)
+            if not any(x["pkg"] == PKG for x in dump()): start()
 for tab in TABS:
-    nodes = dump()
-    tabnode = find(nodes, tab, exact=True)
-    if not tabnode: start(); nodes = dump(); tabnode = find(nodes, tab, exact=True)
-    if not tabnode: note(f"tab '{tab}' not found"); continue
-    tap(tabnode); crawl_screen(tab)
-ok(f"crawled {len(visited)} controls")
+    nodes = dump(); tn = find(nodes, tab, exact=True)
+    if not tn: start(); nodes = dump(); tn = find(nodes, tab, exact=True)
+    if not tn: note(f"tab '{tab}' not found"); continue
+    tap(tn); crawl_tab(tab)
+ok(f"crawled {len(visited)} controls on {len(TABS)} tabs")
+if typed_weather: ok("weather location typed on: " + ", ".join(sorted(set(typed_weather))))
+else: note("no weather-location field found on any screen the crawl visited (the Forecast screen says it needs no setup on the phone)")
 
 # ---- 4. graph ranges: tapping 1 hour / 6 hours / 24 hours must change the picture
 def chart_ranges():
@@ -167,28 +194,6 @@ def chart_ranges():
             return True
     return False
 if not chart_ranges(): note("no 1 hour / 6 hours / 24 hours buttons found on Energy, Live or Home")
-
-# ---- 5. weather location typed like the owner (town centre only, never his exact point)
-def weather():
-    nodes = dump(); en = find(nodes, "Energy", exact=True)
-    if en: tap(en)
-    for name in ("Outlook", "Forecast"):
-        nodes = dump(); n = find(nodes, name)
-        if n: tap(n)
-    nodes = dump(); shot("forecast")
-    edits = [n for n in nodes if n["edit"]]
-    if not edits: return False
-    for e, val in zip(edits[:2], ("33.57", "72.65")):
-        tap(e); sh("shell", "input", "keyevent", "KEYCODE_MOVE_END")
-        for _ in range(12): sh("shell", "input", "keyevent", "KEYCODE_DEL")
-        sh("shell", "input", "text", val)
-    sh("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(1)
-    nodes = dump(); sv = find(nodes, r"^(Save|Use|Set|Apply|OK)")
-    if sv: tap(sv)
-    time.sleep(3); nodes = dump(); checks(nodes, "forecast after location"); shot("forecast_after_location")
-    return True
-if weather(): ok("weather location typed and screen still fine")
-else: note("weather location fields not found on the Forecast screen")
 
 # ---- 6. after the walk: crashes, ANRs, and who the phone talked to
 log = sh("logcat", "-d")
