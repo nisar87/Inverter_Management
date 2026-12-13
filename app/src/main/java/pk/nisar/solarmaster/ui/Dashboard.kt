@@ -156,7 +156,6 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(details){
             ReadinessCard(v,onSettings,onMeters,onMaintenance,onForecast)
             LiveLine(power,now,err!=null)
-            HomeEnergyCard(power,onBattery)
             // Keep the existing shared intent / simulation component untouched. No new actuator path.
             GridControl()
             DecisionCard()
@@ -166,17 +165,6 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
             SolarStringCard(status)
             HomeOutlookCard(now,onForecast,onBattery)
             MaintenanceSummary(onMaintenance)
-            val today=remember(v,date){Store.days[date.toString()]}
-            if(today!=null){
-                Section("Today \u00b7 inverter totals")
-                GCard(Modifier.fillMaxWidth()){
-                    fun kwh(x:Double)=x.takeIf{it.isFinite() && it>=0}?.let{"${it.f1()} kWh"} ?: "Unavailable"
-                    RowItem("Solar generated",kwh(today.pv))
-                    RowItem("Inverter grid energy",kwh(today.gridUnits))
-                    RowItem("Inverter output",kwh(today.outLoad))
-                    Text("Provider totals, not whole-house grid import or verified bill savings.",color=C.dim,fontSize=T.cap)
-                }
-            }
         }
     }
 }
