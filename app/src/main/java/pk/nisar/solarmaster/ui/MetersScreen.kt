@@ -72,7 +72,7 @@ fun MetersScreen(v: Int) {
         if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             val active = snapshot.active
-            Text(if (active == null) "Confirm the physical meter" else "${Store.meterName(active)} is in use",
+            Text(if (active == null) "Which meter is in use?" else "${Store.meterName(active)} is in use",
                 color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
             if (active == null) {
                 Text("Check the actual changeover position and confirm the meter. Until then, consumption is unassigned.", color = C.dim, fontSize = T.cap)
@@ -106,7 +106,7 @@ fun MetersScreen(v: Int) {
                 if(!Demo.on) accounts.firstOrNull{it.slot==m}?.let {
                     Text("Account ending ${it.identity.consumerSuffix} · serial ending ${it.identity.serialSuffix}",color=C.dim,fontSize=T.cap)
                 }
-                Text(left?.let { "${(it / 100.0).f1()} kWh remaining" } ?: "Allowance not confirmed",
+                Text(left?.let { "${(it / 100.0).f1()} kWh remaining" } ?: "Units left: not confirmed",
                     color = if (left == null || left == 0L) C.warn else C.batt, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 if (a.billing == null && snapshot.latestBills.getOrNull(m) != null)
                     Text("Reconcile the physical reading against the latest confirmed bill.",color=C.warn,fontSize=T.cap)
@@ -116,7 +116,7 @@ fun MetersScreen(v: Int) {
                 RowItem("Billing period", usageLabel(a.billing), a.billStart?.let { "Since $it" } ?: "Reading date not confirmed")
                 if (!Demo.on) OutlookRows(snapshot.outlooks.getOrNull(m))
                 TextButton(onClick = { historyMeter = m }, enabled = !Demo.on) { Text("Bill history") }
-                OutlinedButton(onClick = { reconcile = m }, enabled = !busy && !Demo.on) { Text("Reconcile meter reading") }
+                OutlinedButton(onClick = { reconcile = m }, enabled = !busy && !Demo.on) { Text("Match meter reading") }
             }
         }
         GCard(Modifier.fillMaxWidth()) {

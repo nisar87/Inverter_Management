@@ -24,6 +24,8 @@ object HomePowerEvidence {
     const val MAX_AGE_MS = 180_000L
     private fun valid(v: Double?,lo:Double,hi:Double) =
         v?.takeIf { it.isFinite() && it in lo..hi }
+    /** The clock a reading is judged against is never older than the reading itself (a UI clock that ticks slower than the polls must not make a fresh reading look like it is from the future). */
+    fun judgedAt(now:Long,s:Status?):Long=maxOf(now,s?.fetchedAt ?: 0L)
     fun fromStatus(s:Status?,now:Long,zone:ZoneId,demo:Boolean=false):HomePower {
         if(s==null)return HomePower(if(demo) HomeReadingQuality.DEMO else HomeReadingQuality.UNAVAILABLE)
         val at=VendorObservation.timestampMs(s.lastUpdate,zone)
