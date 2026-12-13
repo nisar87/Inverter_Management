@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "pk.nisar.solarmaster"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "pk.nisar.solarmaster.IsolatedTestRunner"
         minSdk = 26
         targetSdk = 35
         versionCode = buildNumber

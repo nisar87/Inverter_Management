@@ -8,7 +8,7 @@
 set -u
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-RUNNER=pk.nisar.solarmaster.test/androidx.test.runner.AndroidJUnitRunner
+RUNNER=pk.nisar.solarmaster.test/pk.nisar.solarmaster.IsolatedTestRunner
 CLS=pk.nisar.solarmaster.RoomSyncIntegrationTest
 MANIFEST=test-manifest.tsv
 printf 'run\tclass\ttest\tresult\n' > "$MANIFEST"
