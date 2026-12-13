@@ -71,7 +71,14 @@ class MultiYearArchiveTest {
         drive.failChunkOnce = drive.chunks + 1                                     // a dropped connection at the first data chunk
         drive.crashChunkOnce = drive.chunks + 3                                    // and the process killed a little later
         val chunksAtStart = drive.chunks
-        val interrupted = runCatching { timed("snapshot-interrupted") { ArchiveRepository.runOnce(2_000L) } }
+        // The dropped connection makes a round return "offline" (work waits, nothing lost). The kill must still come, so after an
+        // "offline" round the kill is set for the very next chunk and the round is repeated (at most 3 rounds).
+        var interrupted = runCatching { timed("snapshot-interrupted") { ArchiveRepository.runOnce(2_000L) } }
+        var round = 0
+        while (interrupted.isSuccess && interrupted.getOrNull() == "offline" && round++ < 3) {
+            drive.crashChunkOnce = drive.chunks + 1
+            interrupted = runCatching { timed("snapshot-interrupted-$round") { ArchiveRepository.runOnce(2_000L + round) } }
+        }
         assertTrue("the upload should have been killed, but runOnce returned '${interrupted.getOrNull()}'; chunks sent ${drive.chunks - chunksAtStart}" +
             " (chunk ${ArchiveFormat.CHUNK} bytes), files on drive ${drive.files.values.map { it.name to it.size }}, archive problem '${Store.s("archive_problem_standalone", "")}'," +
             " source rows ${count(source)}, $log", interrupted.isFailure)
