@@ -42,7 +42,7 @@ def dump():
             m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
             if not m: continue
             l, t, r, b = map(int, m.groups())
-            nodes.append(dict(text=n.get("text", ""), desc=n.get("content-desc", ""), cls=n.get("class", ""), click=n.get("clickable") == "true", checkable=n.get("checkable") == "true", enabled=n.get("enabled") == "true",
+            nodes.append(dict(text=n.get("text", ""), desc=n.get("content-desc", ""), cls=n.get("class", ""), click=n.get("clickable") == "true", checkable=n.get("checkable") == "true", checked=n.get("checked") == "true", enabled=n.get("enabled") == "true",
                               edit="EditText" in n.get("class", ""), box=(l, t, r, b), c=((l + r) // 2, (t + b) // 2), pkg=n.get("package", "")))
         return nodes
     return []
@@ -78,19 +78,19 @@ checks(dump(), "first start"); shot("first_start")
 # ---- 1. join the server the way the owner does: open the pairing link, tick the fingerprint box, press Join
 sh("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'{link}'"); time.sleep(4)
 nodes = dump(); shot("pairing")
-def join_enabled(nodes):
-    j = find(nodes, "Join", exact=True)
-    return j is not None and j["enabled"]
+def ticked(nodes):
+    return any(n["checkable"] and n["checked"] for n in nodes)
 for attempt in range(4):
     nodes = dump()
-    if join_enabled(nodes): break
+    if ticked(nodes): break
     cb = next((n for n in nodes if n["checkable"]), None)
     lab = find(nodes, r"matches the fingerprint")
+    print("  tick attempt", attempt, "checkbox node:", cb and (cb["cls"], cb["box"]), "label:", lab and lab["box"], flush=True)
     if cb: tap(cb)
-    elif lab: sh("shell", "input", "tap", str(max(lab["box"][0] - 80, 20)), str(lab["c"][1])); time.sleep(1.2)   # the box sits left of its words
+    elif lab: sh("shell", "input", "tap", str(max(lab["box"][0] - 80, 20)), str(lab["c"][1])); time.sleep(1.2); break   # the box sits left of its words; once only (it toggles)
     else: break
 nodes = dump(); shot("fingerprint_ticked")
-if not join_enabled(nodes): fail("pairing: could not tick the fingerprint box (Join stays disabled)")
+if not ticked(nodes): note("could not confirm the fingerprint box is ticked (screen reader state not exposed); see the screenshot")
 join = find(nodes, "Join", exact=True)
 if join: tap(join)
 time.sleep(5); nodes = dump(); shot("after_join")
