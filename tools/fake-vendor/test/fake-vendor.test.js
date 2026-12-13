@@ -57,3 +57,14 @@ test('seeded history differs over 1 h, 6 h and 24 h and every row has numbers', 
   assert.ok(rows.every((x) => Number.isFinite(x.load) && Number.isFinite(x.pv) && Number.isFinite(x.row.Batt_Volt)));
   assert.ok(reading(now).Output_Load_W.endsWith(' W'));
 });
+
+test('overload and fault modes give the readings that raise the matching warnings', async () => {
+  const s = await start();
+  await mode(s, 'overload'); let d = (await (await get(s)).json()).data;
+  assert.strictEqual(d.Output_Load_W, '3600 W');
+  await mode(s, 'fault'); d = (await (await get(s)).json()).data;
+  assert.strictEqual(d.Dev_Error, 'Fault 07');
+  await mode(s, 'normal'); d = (await (await get(s)).json()).data;
+  assert.strictEqual(d.Dev_Error, 'No Error');
+  await s.stop();
+});

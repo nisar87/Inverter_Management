@@ -199,6 +199,35 @@ def chart_ranges():
     return False
 if not chart_ranges(): note("no 1 hour / 6 hours / 24 hours buttons found on Energy, Live or Home")
 
+# ---- 5. warnings on a LINKED phone: the phone gets its reading from the server only, and must still raise the warning
+# (this is the path that used to be dead: a linked phone never evaluated alerts). Needs notifications allowed (granted in step 0).
+def vendor_mode(mode):
+    subprocess.run(["curl", "-s", "-X", "POST", "-d", json.dumps({"mode": mode}), f"http://127.0.0.1:{st['vendorPort']}/__mode"], capture_output=True, text=True)
+
+def notified(pat):
+    out = sh("shell", "dumpsys", "notification", "--noredact")
+    return re.search(pat, out, re.I) is not None
+
+def expect_warning(mode, pat, what, wait_s=75):
+    start(); time.sleep(3)
+    vendor_mode(mode)
+    t0 = time.time()
+    while time.time() - t0 < wait_s:
+        if notified(pat): ok(f"linked phone raised the warning: {what} (after {int(time.time()-t0)} s)"); shot("warning_" + mode); break
+        time.sleep(5)
+    else:
+        shot("warning_missing_" + mode); fail(f"linked phone did NOT raise the warning '{what}' within {wait_s} s from the server's reading")
+    vendor_mode("normal")
+
+try:
+    if sh("shell", "dumpsys", "package", PKG).find("android.permission.POST_NOTIFICATIONS: granted=true") < 0:
+        note("notifications are not allowed on this emulator: linked-phone warnings not checked")
+    else:
+        expect_warning("overload", r"Load is very high", "load near capacity")
+        expect_warning("fault", r"Inverter reports", "inverter fault")
+except Exception as e:
+    fail(f"warning check could not run: {e}")
+
 # ---- 6. after the walk: crashes, ANRs, and who the phone talked to
 log = sh("logcat", "-d")
 if re.search(r"FATAL EXCEPTION[\s\S]{0,300}" + re.escape(PKG), log): fail("the app crashed during the walk (logcat)")

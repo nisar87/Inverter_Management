@@ -1,7 +1,7 @@
 'use strict';
 // A fake of the solar vendor's status service, for the release gate only. It never leaves this machine.
 //   GET  /api/inverter/status.php   (header X-API-KEY)  ->  { status, data: {...} } shaped like the real answer
-//   POST /__mode  { mode, slowMs? }  normal | slow | 403 | 429 | gaps
+//   POST /__mode  { mode, slowMs? }  normal | slow | 403 | 429 | gaps | overload (3600 W load) | fault (inverter error text)
 //   GET  /__log                      every request seen: who, what, when (the gate checks that only the server asked)
 // Anything other than a status read is answered 404 and marked "unexpected": the app must never command the vendor.
 const http = require('node:http');
@@ -70,7 +70,7 @@ function createFakeVendor({ apiKey, now = Date.now, wait = (ms) => new Promise((
     const entry = { t: now(), method: req.method, path: url, remote: req.socket.remoteAddress, hasKey: !!req.headers['x-api-key'], mode: state.mode, unexpected: false };
     if (url === '/__mode' && req.method === 'POST') {
       let b = ''; for await (const c of req) b += c;
-      try { const j = JSON.parse(b || '{}'); if (!['normal', 'slow', '403', '429', 'gaps'].includes(j.mode)) return send(400, { error: 'unknown mode' }); state.mode = j.mode; if (Number.isFinite(j.slowMs)) state.slowMs = j.slowMs; return send(200, { mode: state.mode }); }
+      try { const j = JSON.parse(b || '{}'); if (!['normal', 'slow', '403', '429', 'gaps', 'overload', 'fault'].includes(j.mode)) return send(400, { error: 'unknown mode' }); state.mode = j.mode; if (Number.isFinite(j.slowMs)) state.slowMs = j.slowMs; return send(200, { mode: state.mode }); }
       catch (_) { return send(400, { error: 'bad body' }); }
     }
     if (url === '/__log' && req.method === 'GET') return send(200, { log });
@@ -81,7 +81,11 @@ function createFakeVendor({ apiKey, now = Date.now, wait = (ms) => new Promise((
     if (state.mode === '429') return send(429, { message: 'Too many requests' }, { 'Retry-After': '60' });
     if (state.mode === 'gaps') { state.gapToggle = !state.gapToggle; if (state.gapToggle) return send(500, { message: 'Temporary problem' }); }
     if (state.mode === 'slow') await wait(state.slowMs);
-    return send(200, { status: 'success', data: reading(now()) });
+    const data = reading(now());
+    // Warning scenarios for the gate: a linked phone must raise the matching warning from the server's reading.
+    if (state.mode === 'overload') Object.assign(data, { Output_Load_W: '3600 W', Output_Load_VA: '3700 VA', Output_Load_P: '112 %' });
+    if (state.mode === 'fault') data.Dev_Error = 'Fault 07';
+    return send(200, { status: 'success', data });
   });
   return { server, state, log };
 }
