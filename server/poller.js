@@ -20,6 +20,7 @@ class Poller {
     this.cooldownMs = cooldownMs; this.onCooldown = onCooldown; this.onSample = onSample;
     this.latest = null; this.error = null; this.pausedUntil = 0; this.pausedMono = 0; this.lastRun = null;
     this.history = []; // {t, pv, load, batt}, one per poll, last 24 h
+    this.apiData = null; this.lastApiAt = null; this.liveData = null; this.liveAt = null; this.live = null;   // live = status of the live-page reader, shown to phones
     // A pause survives a restart: restarting the server must never send a request while the vendor's block is still running.
     try {
       if (pauseFile && fs.existsSync(pauseFile)) {
@@ -27,6 +28,23 @@ class Poller {
         if (Number.isFinite(left) && left > 0 && left <= 70 * 60_000) { this.pausedMono = this.mono() + left; this.pausedUntil = until; this.error = 'Vendor pause continues after a restart.'; }
       }
     } catch (_) { /* an unreadable file means no saved pause */ }
+  }
+
+  /** A reading arrives, from the account key ('api', about once a minute) or the live page ('live', every few seconds).
+   *  Live fields win while the live reading is fresh; fields only the key knows are kept. Saved history still gets one point a minute. */
+  accept(data, t, source = 'api') {
+    if (source === 'live') { this.liveData = data; this.liveAt = t; } else { this.apiData = data; this.lastApiAt = t; }
+    const liveFresh = this.liveAt !== null && this.liveAt !== undefined && t - this.liveAt < 60_000 && t >= this.liveAt;
+    const merged = { ...(this.apiData || {}), ...(liveFresh && this.liveData ? this.liveData : {}) };
+    this.latest = { fetchedAt: t, data: merged, source: liveFresh ? 'live' : 'api' };
+    const d = this.latest.data;
+    const pv = num(d.PV_Watt), load = num(d.Output_Load_W), batt = num(d.Batt_Status);
+    // Only a sample with real numbers counts towards energy; an unreadable one is not stored as zero.
+    // Fast polling keeps the live view fresh; the saved history and energy totals still get one point a minute.
+    const store = this.lastStored === null || t - this.lastStored >= this.storeEveryMs || t < this.lastStored;
+    if (pv !== null && load !== null && store) { this.lastStored = t; this.history.push({ t, pv, load, batt }); try { this.onSample(t, load, pv, d); } catch (_) { /* logging must never stop polling */ } }
+    const cutoff = t - 24 * 3600_000;
+    while (this.history.length && this.history[0].t < cutoff) this.history.shift();
   }
 
   async tick() {
@@ -51,16 +69,8 @@ class Poller {
       if (!r.ok) { this.error = `Vendor answered ${r.status}`; return 'error'; }
       const body = await r.json();
       if (!body || typeof body.data !== 'object' || body.data === null || Array.isArray(body.data)) { this.error = 'Vendor answer had no data'; return 'error'; }
-      this.latest = { fetchedAt: t, data: body.data };
       this.error = null;
-      const d = this.latest.data;
-      const pv = num(d.PV_Watt), load = num(d.Output_Load_W), batt = num(d.Batt_Status);
-      // Only a sample with real numbers counts towards energy; an unreadable one is not stored as zero.
-      // Fast polling keeps the live view fresh; the saved history and energy totals still get one point a minute.
-      const store = this.lastStored === null || t - this.lastStored >= this.storeEveryMs || t < this.lastStored;
-      if (pv !== null && load !== null && store) { this.lastStored = t; this.history.push({ t, pv, load, batt }); try { this.onSample(t, load, pv, d); } catch (_) { /* logging must never stop polling */ } }
-      const cutoff = t - 24 * 3600_000;
-      while (this.history.length && this.history[0].t < cutoff) this.history.shift();
+      this.accept(body.data, t, 'api');
       return 'ok';
     } catch (e) { this.error = 'Connection problem'; return 'error'; }
     finally { this.inFlight = false; }
