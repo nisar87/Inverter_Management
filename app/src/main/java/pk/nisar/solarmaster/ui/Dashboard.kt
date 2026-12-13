@@ -139,7 +139,10 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         val upd by pk.nisar.solarmaster.data.Updater.state.collectAsState()
         if(upd is pk.nisar.solarmaster.data.UpdateState.Available || upd is pk.nisar.solarmaster.data.UpdateState.Ready)
             Pill("Update available",C.accent,Modifier.padding(bottom=8.dp),onClick=onSettings)
-        HomeHero(power,err!=null)
+        val hold = remember { pk.nisar.solarmaster.core.ProblemHold() }
+        val q = power.quality
+        val bad = err != null || q == pk.nisar.solarmaster.core.HomeReadingQuality.UNAVAILABLE || q == pk.nisar.solarmaster.core.HomeReadingQuality.STALE
+        HomeHero(power, hold.shown(bad, now))
         PowerFlowCard(power,status?.gridOn)
         BatteryStrip(power)
         HomeNotice() // ONE box, shown only when something really needs the owner
@@ -193,7 +196,7 @@ private fun HomeNotice() {
 private fun HomeHero(power: pk.nisar.solarmaster.core.HomePower, connectionProblem: Boolean) {
     val q = power.quality
     val (head, sub, col) = when {
-        connectionProblem || q == pk.nisar.solarmaster.core.HomeReadingQuality.UNAVAILABLE || q == pk.nisar.solarmaster.core.HomeReadingQuality.STALE ->
+        connectionProblem ->
             Triple("Needs attention", "Readings are old or missing. Check the internet and the inverter.", C.warn)
         q == pk.nisar.solarmaster.core.HomeReadingQuality.PARTIAL -> Triple("Mostly fine", "Some readings are missing right now.", C.warn)
         else -> Triple("All good", "Live readings are coming in.", C.batt)
