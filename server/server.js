@@ -570,6 +570,7 @@ if (require.main === module) {
       const stateDir = path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl'));
       const flags = { enabled: e.BREAKER_ENABLED === '1', breakerSwitchingApproved: e.BREAKER_APPROVED === '1' };
       let sender = null, tuyaConnector = null;
+      const alertSink = { fn: (a) => console.error('breaker ' + a.level + ' ' + a.code + ': ' + a.message) };
       if (e.BREAKER_SENDER === '1') {
         try {
           const { loadTuyaConfig, createTuyaTransport } = require('./tuya-transport');
@@ -584,7 +585,7 @@ if (require.main === module) {
           tuyaConnector = connector;
           setInterval(() => { Promise.resolve(connector.poll()).catch(() => {}); }, 20_000);   // read only: keeps the token fresh and shows Tuya health
           sender = createCommandSender({ connector, fence: connector.acquireFence(), readBreaker: createVendorReadBreaker({ getLatest: () => poller.latest }),
-            alert: (a) => console.error('breaker ' + a.level + ' ' + a.code + ': ' + a.message), enabled: flags.enabled, breakerSwitchingApproved: flags.breakerSwitchingApproved,
+            alert: (a) => alertSink.fn(a), enabled: flags.enabled, breakerSwitchingApproved: flags.breakerSwitchingApproved,
             commandsEnabled: e.BREAKER_COMMANDS === '1', dryRun: e.BREAKER_DRYRUN !== '0', readbackTimeoutMs: 180_000, readbackPollMs: 5_000, maxAgeMs: 30_000,
             armTestMaxLoadW: Number(e.BREAKER_ARMTEST_MAX_LOAD_W) || 500 });
         } catch (err) { console.error('Breaker sender not started: ' + String(err.message).slice(0, 100)); }
@@ -624,6 +625,11 @@ if (require.main === module) {
         const gh = createGridRequestHandler({ shared, authority, hostId: HOST_ID, sender, snapshot: () => rt.snapshot(), extra: () => (rt.snapshot().state ? { pumpEvidence: rt.snapshot().state.pumpEvidence } : {}),
           readBreaker: createVendorReadBreakerLazy(), onSwitched: (on) => rt.noteManual(on), faulted: () => rt.faulted(), markCut: (v) => rt.markCut(v), afterManual: () => rt.afterManual(), log: (m) => console.log(m) });
         setInterval(() => { gh.tick().catch(() => {}); }, 3_000);
+        // A failed restore or a latched fault reaches every phone as an alert (not only a log line).
+        const { createBreakerAlerter } = require('./breaker-alerts');
+        const alerter = createBreakerAlerter({ shared, authority, hostId: HOST_ID, log: (m) => console.error(m) });
+        alertSink.fn = alerter.fromSender;
+        setInterval(() => { try { alerter.watch(rt.status()); } catch (_) { /* alerts must never stop the loop */ } }, 10_000);
       }
       breakerHolder.status = () => ({ ...rt.status(), tuya: tuyaConnector ? tuyaConnector.health() : null });
       setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
