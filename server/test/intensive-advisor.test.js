@@ -83,6 +83,19 @@ test('malicious output is paid for but not accepted',async t=>{
   assert.equal((await f.consult()).status,'rejected_output');
   assert.equal(f.campaign.reports.size,0);assert.equal(f.campaign.status().consumedMicroUsd,4000);
 });
+test('a refused answer says why and the last one is kept for the engineer',async t=>{
+  const f=fixture(t,async()=>reply({text:JSON.stringify({...sample,command:'open breaker'}),stopReason:'end_turn',blockTypes:['text']}));f.observe();
+  const dump=path.join(os.tmpdir(),'rej-'+process.pid+'.json');t.after(()=>fs.rmSync(dump,{force:true}));
+  f.campaign.dumpPath=dump;
+  const adv=new IntensiveAdvisor({campaign:f.campaign,provider:{complete:async()=>reply({text:JSON.stringify({...sample,command:'x'}),stopReason:'end_turn',blockTypes:['text']})},pricing,rejectDump:dump});
+  const r=await adv.consult(request,{current:()=>true,equipmentEpoch:'battery-A'});
+  assert.equal(r.status,'rejected_output');assert.equal(r.why,'answer_failed_validation');
+  const d=JSON.parse(fs.readFileSync(dump,'utf8'));assert.equal(d.stopReason,'end_turn');assert.match(d.text,/consult-2/);
+  const cut=new IntensiveAdvisor({campaign:f.campaign,provider:{complete:async()=>reply({text:'',stopReason:'max_tokens'})},pricing});
+  f.advance(SLOT);f.observe();
+  const r2=await cut.consult({...request,evidence:{...request.evidence,nightHighKwh:3.9}},{current:()=>true,equipmentEpoch:'battery-A'});
+  assert.equal(r2.status,'rejected_output');assert.equal(r2.why,'no_usable_answer_max_tokens');
+});
 test('uncertain usage and unexpected cached tokens stop the campaign durably',async t=>{
   const f=fixture(t,async()=>reply({reportedUsage:undefined}));f.observe();
   assert.equal((await f.consult()).status,'usage_unreconciled');

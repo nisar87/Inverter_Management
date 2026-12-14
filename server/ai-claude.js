@@ -121,7 +121,7 @@ function createClaudeProvider({ apiKey, model, fetchImpl = fetch, timeoutMs = 60
           try { const value = JSON.parse(textBlocks[0].text); if (value && typeof value === 'object' && !Array.isArray(value)) text = textBlocks[0].text; }
           catch (_) { /* Invalid structured output still costs money. */ }
         }
-        return { text, usage, reportedUsage, provider: 'anthropic', model: actualModel };
+        return { text, usage, reportedUsage, provider: 'anthropic', model: actualModel, stopReason: typeof response.stop_reason === 'string' ? response.stop_reason.slice(0, 30) : null, blockTypes: content.map(c => String(c?.type).slice(0, 20)).slice(0, 8) };
       } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
     }
   };
