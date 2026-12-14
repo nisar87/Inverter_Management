@@ -869,8 +869,10 @@ object DeviceLinkRepository {
     fun requestGrid(on: Boolean): String {
         val id = identity() ?: return "This phone is not linked to a server."
         if (pk.nisar.solarmaster.ui.Demo.on) return "Demo mode does not change anything."
-        val r = GridRequests.submit(link(id), on)
-        return if (r.ok) "Requested. The master phone will answer shortly." else GridRequests.explain(r.reason)
+        val l = link(id)
+        val r = GridRequests.submit(l, on)
+        if (!r.ok) return GridRequests.explain(r.reason)
+        return GridRequests.describe(GridRequests.awaitAnswer(l, r.value!!), on)
     }
 
     val sharedReport = MutableStateFlow<SyncReport?>(null)
