@@ -281,7 +281,8 @@ const CONSULT2_SYSTEM = 'You advise the energy-management software of one home s
   '(harvestFactor 0.5-1.0, the share of expected solar to count on), CHARGE_RECOVERY (recoveryReservePct 0-15, extra reserve while recovering), ' +
   'USABLE_CAPACITY (capacityFactor 0.6-1.0, never above what is measured), GRID_BUDGET (budgetHeadroomPct 0-30) and ECONOMIC ' +
   '(costToleranceKwh 0-1, only to choose among already safe options). The software tests every proposal itself before using it. ' +
-  'Say what is missing and what to measure. Reply with only JSON matching the schema.';
+  'Say what is missing and what to measure. Keep it short: at most 5 missingInformation, 5 conditions, 3 benefits, 3 drawbacks, 5 assumptions, 3 principles, 5 measurements, ' +
+  'each under 160 to 240 characters, interpretation under 600. Reply with only JSON matching the schema.';
 const CONSULT2_SCHEMA = { type: 'object', additionalProperties: false,
   required: ['schema', 'interpretation', 'missingInformation', 'proposals', 'conditions', 'benefits', 'drawbacks', 'assumptions', 'principles', 'measurements', 'confidence'],
   properties: { schema: { type: 'string', enum: [CONSULT2_VERSION] }, interpretation: short(600),
@@ -390,8 +391,26 @@ function parseConsultation(text) {
 }
 
 /** LAI-FINAL-01: consult-2 replies: up to three bounded principle proposals, everything else as in consult-1. */
+/** Claude's schema mode ignores maxItems/maxLength, so a good answer can come back a little too long (e.g. 6 measurements).
+ *  Cut only the advice TEXT down to the size limits (never numbers, keys or proposals' values), then validate strictly. */
+function trimText(v, n) {
+  if (typeof v !== 'string' || v.length <= n) return v;
+  const cut = v.slice(0, n - 1), sp = cut.lastIndexOf(' ');
+  return (sp > n * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, '') + '\u2026';
+}
+function clampConsultation2(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return o;
+  o.interpretation = trimText(o.interpretation, 600);
+  for (const [k, max, n] of [['missingInformation', 5, 160], ['conditions', 5, 200], ['benefits', 3, 200], ['drawbacks', 3, 200], ['assumptions', 5, 200], ['measurements', 5, 160]]) {
+    if (Array.isArray(o[k])) o[k] = o[k].slice(0, max).map((x) => trimText(x, n));
+  }
+  if (Array.isArray(o.principles)) o.principles = o.principles.slice(0, 3).map((p) => (p && typeof p === 'object' ? { ...p, statement: trimText(p.statement, 240), appliesWhen: trimText(p.appliesWhen, 240) } : p));
+  if (Array.isArray(o.proposals)) o.proposals = o.proposals.slice(0, 3).map((p) => (p && typeof p === 'object' ? { ...p, appliesWhen: trimText(p.appliesWhen, 240) } : p));
+  return o;
+}
 function parseConsultation2(text) {
   let o; try { o = JSON.parse(text); } catch (e) { return null; }
+  o = clampConsultation2(o);
   const keys = CONSULT2_SCHEMA.required;
   if (!o || typeof o !== 'object' || Array.isArray(o) || Object.keys(o).sort().join() !== [...keys].sort().join() || o.schema !== CONSULT2_VERSION) return null;
   const strs = (a, max, n) => Array.isArray(a) && a.length <= max && a.every((x) => typeof x === 'string' && x.length <= n);
