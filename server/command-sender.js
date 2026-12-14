@@ -191,6 +191,33 @@ function createCommandSender(opts) {
     } finally { busy = false; }
   }
 
+  // An owner request from the phone ("grid ON" / "grid OFF"). The caller has already applied the rules for the direction asked.
+  // Here: every gate, a fresh state, our lease/fence, no latched fault, rate limit for a cut. Never retried. -> { outcome, ... }
+  async function sendManual(action, requestId, ctx) {
+    if (busy) return refuse('busy');
+    busy = true;
+    try {
+      if (!['cut_grid', 'restore_grid'].includes(action) || typeof requestId !== 'string' || !requestId) return refuse('not-an-action');
+      if (fault) return refuse('fault-latched', { fault });
+      const c = ctx || {};
+      if (!c.state || !c.settings || !num(c.now) || Math.abs(clock.now() - c.now) > cfg.maxAgeMs) return refuse('state-stale');
+      if (!Number.isInteger(fence) || connector.fence !== fence) return refuse('fencing-lost');
+      if (!num(c.state.authorityGeneration)) return refuse('no-generation');
+      const now = clock.now();
+      if (action === 'cut_grid') {
+        const recent = recentTransitions(now);
+        if (recent.length >= cfg.maxTransitionsPerHour) return refuse('rate-limit');
+        if (recent.length && now - recent[recent.length - 1] < cfg.cooldownMs) return refuse('cool-down');
+      }
+      if (cfg.dryRun !== false) return { outcome: 'dry-run', gatesOpen: gatesOpen(), blockedBy: gateBlockers() };
+      if (!gatesOpen()) return refuse('gates-closed', { blockedBy: gateBlockers() });
+      const key = keyFor('manual:' + requestId, c.state.authorityGeneration);
+      if (seen.has(key)) return { outcome: 'refused', reason: 'duplicate-or-outcome-unknown', key, duplicate: true };
+      const r = await switchBreaker(key, action === 'restore_grid', 'manual ' + action);
+      return { ...r, key };
+    } finally { busy = false; }
+  }
+
   // The owner-approved physical test: exactly ONE open-then-close cycle. Needs every flag; restores on any failure.
   async function armTest(p, ctx) {
     if (busy) return refuse('busy');
@@ -241,7 +268,7 @@ function createCommandSender(opts) {
 
   function clearFault(p) { if (!p || p.owner_ok !== true) return false; fault = null; tryLog('fault_cleared', {}); return true; }
 
-  return { send, armTest, clearFault, get fault() { return fault; }, alerts, config: () => ({ ...cfg }) };
+  return { send, sendManual, armTest, clearFault, get fault() { return fault; }, alerts, config: () => ({ ...cfg }) };
 }
 
 module.exports = { createCommandSender, BREAKER_CODE };
