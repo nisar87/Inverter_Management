@@ -851,9 +851,14 @@ object DeviceLinkRepository {
             } catch (e: Exception) { null }
         })
     }
+    /** Fixed off: only the server switches the breaker. */
+    internal const val PHONE_MAY_SWITCH = false
     /** Held while a command is dispatched, and briefly by anything that changes this phone's role, so the two can never interleave. */
     internal val dispatchLock = Any()
     fun runRequests() {
+        // The Google VM server is the ONLY controller of the breaker. A phone must never claim or answer a grid request,
+        // or it can race the server and give a wrong answer. Kept as a no-op so the loop and tests stay simple.
+        if (!PHONE_MAY_SWITCH) return
         val id = identity() ?: return
         val st = state.value
         if (!mayRunAutonomous() || st.status==null) return

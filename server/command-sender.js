@@ -142,7 +142,7 @@ function createCommandSender(opts) {
     const saved = fault;
     const sent = await sendOne(rkey, BREAKER_CODE, true, true);
     let ok = false;
-    if (sent.outcome === 'sent') ok = (await readBack(true, clock.now())).ok;
+    if (sent.outcome === 'sent') { const rb = await readBack(true, clock.now()); ok = rb.ok; tryLog('readback', { key: rkey, wantClosed: true, ok: rb.ok, kind: rb.kind }); }
     tryLog('restore_attempt', { key: rkey, outcome: sent.outcome, ok });
     fault = saved;                                              // the fault stays latched either way
     raise(ok ? 'warn' : 'critical', ok ? 'restore_ok' : 'restore_failed', ok ? 'Grid restored after failed cut; fault stays latched until the owner clears it.' : 'Automatic restore FAILED; owner must check the breaker now.');
@@ -254,7 +254,7 @@ function createCommandSender(opts) {
       if (!off.ok) { tryLog('armtest_end', { result: 'off-failed' }); return { ...off, outcome: 'armtest-failed', step: 'off' }; }
       const on = await sendOne(base + ':on', BREAKER_CODE, true, true);
       let ok = false;
-      if (on.outcome === 'sent') ok = (await readBack(true, clock.now())).ok;
+      if (on.outcome === 'sent') { const rb = await readBack(true, clock.now()); ok = rb.ok; tryLog('readback', { key: base + ':on', wantClosed: true, ok: rb.ok, kind: rb.kind }); }
       if (!ok) {
         setFault('armtest_on_failed', 'armTest: ON step failed or did not read back; restoring.');
         await restoreAfterFailure(base + ':on');

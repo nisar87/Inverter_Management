@@ -6,7 +6,7 @@ const { createMeterTracker, fromJSON, alerts } = require('./meter-tracker');
 const { createStore, aiNeed } = require('./playbook');
 const { writeAtomic } = require('./vault');
 
-const todayOf = (ms) => new Date(ms).toISOString().slice(0, 10); // server clock, UTC date is fine for a reading day check
+const todayOf = (ms) => new Date(ms + 5 * 3600000).toISOString().slice(0, 10); // Pakistan date (UTC+5), same as the owner's meter reading day
 
 function buildMeter(e, { now = Date.now } = {}) {
   if (!e.METER_ID || !e.METER_FILE) return null;

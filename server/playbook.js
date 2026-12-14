@@ -35,7 +35,7 @@ const DEFAULTS = {
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const round = (x, d = 4) => Math.round(x * 10 ** d) / 10 ** d;
-const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+const day = (ms) => new Date(ms + 5 * 3600000).toISOString().slice(0, 10); // Pakistan date (UTC+5)
 
 function canon(v) {
   if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
