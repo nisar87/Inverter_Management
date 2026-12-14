@@ -8,7 +8,7 @@
 const { runwayMin } = require('./control-logic');
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
 
-function createGridRequestHandler({ shared, authority, hostId, sender, snapshot, extra, readBreaker, now = Date.now, log = () => {}, onSwitched = () => {} }) {
+function createGridRequestHandler({ shared, authority, hostId, sender, snapshot, extra, readBreaker, now = Date.now, log = () => {}, onSwitched = () => {}, faulted = () => false, markCut = () => {}, afterManual = () => {} }) {
   let busy = false;
   const done = new Set();
   const w = (type, id, payload, tag) => shared.write({ deviceId: hostId, generation: authority.generation, opId: ('srv-' + id + '-' + tag).slice(0, 64), type, payload });
@@ -32,7 +32,7 @@ function createGridRequestHandler({ shared, authority, hostId, sender, snapshot,
     if (!sender) return reject('not_commissioned');
     const c = sender.config();
     if (!(c.enabled && c.breakerSwitchingApproved && c.commandsEnabled) || c.dryRun !== false) return reject('not_commissioned');
-    if (sender.fault) return reject('interlock:breaker fault latched, owner must check');
+    if (sender.fault || faulted()) return reject('interlock:breaker fault latched, owner must check');
     const snap = snapshot();
     if (!snap.state || !snap.state.inverter || !(snap.state.breaker && typeof snap.state.breaker.closed === 'boolean')) return reject('interlock:no fresh reading');
     if (!(snap.state.inverter.ageMs >= 0 && snap.state.inverter.ageMs <= 60_000)) return reject('interlock:reading is old');
@@ -46,7 +46,10 @@ function createGridRequestHandler({ shared, authority, hostId, sender, snapshot,
     try {
       if (snap.state.breaker.closed === on) { observed = on ? 'ON' : 'OFF'; outcome = 'CONFIRMED'; reason = 'already in that state'; }   // nothing to send
       else {
+        if (!on) markCut(true);   // remembered on disk BEFORE the OFF is sent
         const res = await sender.sendManual(on ? 'restore_grid' : 'cut_grid', id, { state: snap.state, settings: snap.settings, now: snap.now });
+        afterManual();
+        if (!on && (res.outcome === 'refused' || res.outcome === 'dry-run')) markCut(false);   // nothing was sent
         if (res.outcome === 'confirmed') { try { onSwitched(on); } catch (_) { /* bookkeeping only */ } outcome = 'CONFIRMED'; observed = on ? 'ON' : 'OFF'; reason = 'confirmed by inverter'; }
         else reason = String(res.reason || res.outcome).slice(0, 60);
       }

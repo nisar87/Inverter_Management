@@ -32,6 +32,19 @@ function createBreakerRuntime(opts) {
   let persisted = { lastSwitchAtMs: now(), cutByUs: false, transitions: [] };   // after a restart we wait one dwell before any switch
   try { if (o.stateFile) persisted = { ...persisted, ...JSON.parse(fs.readFileSync(o.stateFile, 'utf8')) }; } catch (e) { /* first run */ }
   const save = () => { if (!o.stateFile) return; try { fs.mkdirSync(path.dirname(o.stateFile), { recursive: true, mode: 0o700 }); fs.writeFileSync(o.stateFile + '.tmp', JSON.stringify(persisted), { mode: 0o600 }); fs.renameSync(o.stateFile + '.tmp', o.stateFile); } catch (e) { /* best effort */ } };
+  // A fault is remembered across restarts. The owner clears it by creating the clear-fault file in the state folder (see README).
+  const faultOnDisk = () => persisted.fault && persisted.fault.code ? persisted.fault : null;
+  function checkClearFile() {
+    if (o.clearFaultFile && faultOnDisk() && fs.existsSync(o.clearFaultFile)) {
+      try { fs.unlinkSync(o.clearFaultFile); } catch (e) { return; }
+      if (sender && typeof sender.clearFault === 'function') sender.clearFault({ owner_ok: true });
+      persisted.fault = null; save();
+    }
+  }
+  function noteFault() {
+    const f = sender && sender.fault;
+    if (f && !faultOnDisk()) { persisted.fault = { code: f.code, at: f.at }; save(); }
+  }
   let last = { at: null, action: 'hold', reason: 'not started yet', alerts: [] };
   let lastLogged = '';
   let sending = false;
@@ -85,6 +98,7 @@ function createBreakerRuntime(opts) {
     if (sending) return last;
     try {
       const t = now();
+      checkClearFile();
       const settings = o.getSettings();
       const latest = o.getLatest();
       record(settings, latest, t);
@@ -93,26 +107,39 @@ function createBreakerRuntime(opts) {
       if (sender && o.armTestFile && fs.existsSync(o.armTestFile)) {
         try { fs.unlinkSync(o.armTestFile); } catch (e) { /* if it cannot be removed, do not run */ return last; }
         const batt = state.batteryLowPct;
+        if (faultOnDisk()) {
+          last = { ...last, at: t, armTest: { outcome: 'refused', reason: 'fault remembered from before; owner must check the breaker and clear it' } };
+          logChange({ at: t, action: 'armtest', reason: 'refused: fault remembered from before' });
+          return last;
+        }
+        persisted.cutByUs = true; save();     // written BEFORE any OFF is sent: after a restart we still know we may have cut the grid
         sending = true;
         try {
           const res = await sender.armTest({ owner_ok: true, testId: 'owner-' + t, batteryHigh: num(batt) && batt >= (o.armTestMinBatteryPct || 80), gridPresent: state.breaker.closed === true, loadLowW: state.inverter.loadW },
-            { state, settings, now: t });
+            { state: { ...state, manualOverride: false }, settings, now: t });
           last = { ...last, at: t, armTest: { outcome: res.outcome, reason: res.reason, step: res.step } };
           logChange({ at: t, action: 'armtest', reason: String(res.outcome) + (res.reason ? ': ' + res.reason : '') });
-          if (res.outcome === 'armtest-ok') { persisted.lastSwitchAtMs = now(); save(); }
+          if (res.outcome === 'armtest-ok') { persisted.cutByUs = false; persisted.lastSwitchAtMs = now(); save(); }
+          else if (res.outcome === 'refused' || res.outcome === 'dry-run') { persisted.cutByUs = false; save(); }   // nothing was sent
+          noteFault();
         } finally { sending = false; }
         return last;
       }
       const decision = decide(state, settings, t);
       last = { at: t, action: decision.action, amps: decision.amps, reason: decision.reason, wouldHaveDone: decision.wouldHaveDone, alerts: (decision.alerts || []).slice(0, 5) };
       logChange({ at: t, action: decision.action, reason: decision.reason, wouldHaveDone: decision.wouldHaveDone, flags: { enabled: state.enabled, approved: state.breakerSwitchingApproved } });
-      if (sender && decision.action !== 'hold') {
+      if (sender && decision.action !== 'hold' && faultOnDisk()) {
+        last.sent = { outcome: 'refused', reason: 'fault remembered from before; owner must check the breaker and clear it' };
+      } else if (sender && decision.action !== 'hold') {
         sending = true;
         try {
+          if (decision.action === 'cut_grid') { persisted.cutByUs = true; save(); }   // written BEFORE the OFF is sent
           const id = 'rt-' + decision.action + '-' + Math.floor(t / 60_000);
           const ctx = { state, settings, now: t, getFreshState: async () => { const t2 = now(); return { state: buildState(settings, o.getLatest(), t2), settings, now: t2 }; } };
           const res = await sender.send({ id, action: decision.action, amps: decision.amps, reason: decision.reason }, ctx);
           last.sent = { outcome: res.outcome, reason: res.reason };
+          if (decision.action === 'cut_grid' && (res.outcome === 'refused' || res.outcome === 'dry-run')) { persisted.cutByUs = false; save(); }   // nothing was sent
+          noteFault();
           if (res.outcome === 'confirmed' || res.outcome === 'sent') {
             const t3 = now();
             if (decision.action === 'cut_grid') { persisted.cutByUs = true; persisted.transitions.push(t3); persisted.lastSwitchAtMs = t3; }
@@ -130,7 +157,7 @@ function createBreakerRuntime(opts) {
   function status() {
     const sc = sender ? sender.config() : null;
     return { last, mode: !sender ? 'dry-run (no sender)' : (sc && sc.dryRun === false && sc.enabled && sc.breakerSwitchingApproved && sc.commandsEnabled ? 'live' : 'dry-run (gates closed)'),
-      fault: sender && sender.fault ? { code: sender.fault.code, at: sender.fault.at } : null, cutByUs: persisted.cutByUs === true, flags: { enabled: flags.enabled === true, breakerSwitchingApproved: flags.breakerSwitchingApproved === true } };
+      fault: (sender && sender.fault ? { code: sender.fault.code, at: sender.fault.at } : faultOnDisk()), cutByUs: persisted.cutByUs === true, flags: { enabled: flags.enabled === true, breakerSwitchingApproved: flags.breakerSwitchingApproved === true } };
   }
   /** The same state the loop decides on, for the owner-request handler. -> { state, settings, now } */
   function snapshot() { const t = now(); const settings = o.getSettings(); return { state: buildState(settings, o.getLatest(), t), settings, now: t }; }
@@ -141,7 +168,12 @@ function createBreakerRuntime(opts) {
     persisted.transitions = persisted.transitions.filter((x) => t - x < 3_600_000);
     save();
   }
-  return { tick, status, snapshot, noteManual, _state: () => ({ persisted, samples }) };
+  /** For the owner-request handler: a fault (in memory or remembered from before a restart) stops every request. */
+  function faulted() { return !!((sender && sender.fault) || faultOnDisk()); }
+  /** Written BEFORE a manual OFF is sent (true) and undone if nothing was sent (false). */
+  function markCut(v) { persisted.cutByUs = v === true; save(); }
+  function afterManual() { noteFault(); }
+  return { tick, status, snapshot, noteManual, faulted, markCut, afterManual, _state: () => ({ persisted, samples }) };
 }
 
 module.exports = { createBreakerRuntime };
