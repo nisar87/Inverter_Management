@@ -31,10 +31,10 @@ function fingerprint(clean, equipmentEpoch, phase = null) {
 function isCurrent(check) { try { return typeof check === 'function' && check() === true; } catch (_) { return false; } }
 const deny = status => ({ status });
 class IntensiveAdvisor {
-  constructor({ campaign, provider, pricing, maxOutputTokens = 4096 }) {
+  constructor({ campaign, provider, pricing, maxOutputTokens = 4096, rejectDump = null }) {
     if (!campaign || !provider || !pricing || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 900 || maxOutputTokens > 4096)
       throw new Error('Invalid intensive advisor configuration');
-    Object.assign(this, { campaign, provider, pricing, maxOutputTokens });
+    Object.assign(this, { campaign, provider, pricing, maxOutputTokens, rejectDump });
   }
 
   /** equipmentEpoch is a trusted opaque server-side identity used only in the local deduplication hash.
@@ -107,6 +107,11 @@ class IntensiveAdvisor {
     const parsed = parseConsultation2(reply?.text);
     const stale = !isCurrent(current) || !!signal?.aborted;
     const hold = stale ? 'authority_or_equipment_changed' : !actual || actual.anomalous || actual.microUsd > reserve ? 'usage_unreconciled' : null;
+    if (!parsed && this.rejectDump) {
+      // Keep the LAST answer that was refused, so the owner's engineer can see why (advice text only: no keys, no personal data).
+      try { require('node:fs').writeFileSync(this.rejectDump, JSON.stringify({ at: new Date(this.campaign.now()).toISOString(), stopReason: reply?.stopReason ?? null,
+        blockTypes: reply?.blockTypes ?? null, usage: reply?.usage ?? null, text: String(reply?.text ?? '').slice(0, 60_000) }), { mode: 0o600 }); } catch (_) { /* diagnostics only */ }
+    }
     const consultation = parsed ? { kind:'consultation', trigger:clean.trigger, response:parsed, provider:'anthropic',
       model:reply.model === this.pricing.model ? reply.model : null, generatedAt:new Date(this.campaign.now()).toISOString(),
       evidence:clean.evidence, campaignId:status.campaignId, phase:status.phase, ...(daily?{reviewDay}:{}), ...(observedEvent?{eventType:event.type,eventAt:event.atMs}:{}),
@@ -118,7 +123,7 @@ class IntensiveAdvisor {
     } catch (_) { return deny('ledger_error'); }
     if (hold) return { status:stale ? 'authority_changed' : 'usage_unreconciled', key };
     return consultation ? { status:'ok', consultation, key, costMicroUsd:actual.microUsd } :
-      { status:'rejected_output', key, costMicroUsd:actual.microUsd };
+      { status:'rejected_output', key, costMicroUsd:actual.microUsd, why:reply?.text ? 'answer_failed_validation' : `no_usable_answer_${reply?.stopReason ?? 'unknown'}` };
   }
 }
 module.exports = { IntensiveAdvisor, PHASE_FOCUS, fingerprint };
