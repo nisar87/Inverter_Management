@@ -569,16 +569,18 @@ if (require.main === module) {
     try {
       const stateDir = path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl'));
       const flags = { enabled: e.BREAKER_ENABLED === '1', breakerSwitchingApproved: e.BREAKER_APPROVED === '1' };
-      let sender = null;
+      let sender = null, tuyaConnector = null;
       if (e.BREAKER_SENDER === '1') {
         try {
           const { loadTuyaConfig, createTuyaTransport } = require('./tuya-transport');
           const { createConnector } = require('./tuya-connector');
           const { createCommandSender } = require('./command-sender');
           const { createVendorReadBreaker } = require('./breaker-readback');
-          const cfg = loadTuyaConfig(path.join(stateDir, 'tuya-state.json'), e);
+          const cfg = loadTuyaConfig(path.join(stateDir, 'tuya-login.json'), { ...e, TUYA_CLIENT_ID: e.TUYA_CLIENT_ID || 'HA_3y9q4ak7g4ephrvke' });   // a COPY of the monitor's login; tuya-state.json is the connector's own
           const connector = createConnector({ transport: createTuyaTransport({ endpoint: cfg.endpoint, clientId: cfg.clientId, deviceId: cfg.deviceId }), stateDir,
             commandsEnabled: e.BREAKER_COMMANDS === '1', breakerSwitchingApproved: flags.breakerSwitchingApproved, initialTokenInfo: cfg.tokenInfo });
+          tuyaConnector = connector;
+          setInterval(() => { Promise.resolve(connector.poll()).catch(() => {}); }, 60_000);   // read only: keeps the token fresh and shows Tuya health
           sender = createCommandSender({ connector, fence: connector.acquireFence(), readBreaker: createVendorReadBreaker({ getLatest: () => poller.latest }),
             alert: (a) => console.error('breaker ' + a.level + ' ' + a.code + ': ' + a.message), enabled: flags.enabled, breakerSwitchingApproved: flags.breakerSwitchingApproved,
             commandsEnabled: e.BREAKER_COMMANDS === '1', dryRun: e.BREAKER_DRYRUN !== '0', readbackTimeoutMs: 180_000, readbackPollMs: 5_000, maxAgeMs: 30_000,
@@ -588,7 +590,7 @@ if (require.main === module) {
       const { createBreakerRuntime } = require('./breaker-runtime');
       const rt = createBreakerRuntime({ getLatest: () => poller.latest, getSettings: () => configSync.get().values, stateFile: path.join(stateDir, 'breaker-runtime.json'),
         logFile: path.join(stateDir, 'breaker-decisions.jsonl'), armTestFile: path.join(stateDir, 'breaker-armtest-now'), sender, flags, bankWh: Number(e.BANK_WH) || undefined });
-      breakerHolder.status = rt.status;
+      breakerHolder.status = () => ({ ...rt.status(), tuya: tuyaConnector ? tuyaConnector.health() : null });
       setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
     } catch (err) { console.error('Breaker loop not started: ' + String(err.message).slice(0, 100)); }
   }

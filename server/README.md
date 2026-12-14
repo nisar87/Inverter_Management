@@ -64,6 +64,6 @@ Initial limits: 120-day eligible backfill, 200,000 retained minute records or 96
 ## Breaker decision loop (dry run by default)
 `breaker-runtime.js` asks `control-logic.decide()` every 10 s using the live readings and records what it WOULD do
 (`breaker-decisions.jsonl`, and `breaker` in the status JSON). Unknown inputs (pump, external load, battery size `BANK_WH`, meter budget)
-make it hold. It can only switch when `BREAKER_SENDER=1`, a Tuya cloud login file `tuya-state.json` exists next to the other state, and
+make it hold. It can only switch when `BREAKER_SENDER=1`, a Tuya cloud login file `tuya-login.json` (a copy of the monitor login) exists next to the other state, and
 `BREAKER_ENABLED`, `BREAKER_APPROVED`, `BREAKER_COMMANDS` are `1` and `BREAKER_DRYRUN=0`. The one supervised test is started by creating the file
 `breaker-armtest-now` in the state directory (it is removed first, so it cannot repeat). The grid reading comes from the inverter, never from the Tuya cloud.
