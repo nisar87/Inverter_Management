@@ -592,6 +592,10 @@ if (require.main === module) {
         logFile: path.join(stateDir, 'breaker-decisions.jsonl'), armTestFile: path.join(stateDir, 'breaker-armtest-now'), sender, flags, bankWh: Number(e.BANK_WH) || undefined });
       breakerHolder.status = () => ({ ...rt.status(), tuya: tuyaConnector ? tuyaConnector.health() : null });
       setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
+      // One short line every 5 minutes so the engineer can see the loop and Tuya without a passcode (no secrets in it).
+      const brief = () => { try { const st = breakerHolder.status(); const t = st.tuya;
+        console.log('breaker: ' + st.mode + ' | ' + st.last.action + ' (' + String(st.last.reason).slice(0, 60) + ')' + (t ? ' | tuya ' + t.state + ' fails=' + t.consecutiveFailures + (t.lastError ? ' err=' + String(t.lastError).slice(0, 60) : '') + ' lastOk=' + (t.lastOkAt ? new Date(t.lastOkAt).toISOString() : 'never') : '')); } catch (_) { /* logging only */ } };
+      setTimeout(brief, 30_000); setInterval(brief, 300_000);
     } catch (err) { console.error('Breaker loop not started: ' + String(err.message).slice(0, 100)); }
   }
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
