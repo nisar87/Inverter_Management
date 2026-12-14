@@ -592,7 +592,7 @@ if (require.main === module) {
       const createVendorReadBreakerLazy = () => require('./breaker-readback').createVendorReadBreaker({ getLatest: () => poller.latest });
       const { createBreakerRuntime } = require('./breaker-runtime');
       const rt = createBreakerRuntime({ getLatest: () => poller.latest, getSettings: () => configSync.get().values, stateFile: path.join(stateDir, 'breaker-runtime.json'),
-        logFile: path.join(stateDir, 'breaker-decisions.jsonl'), armTestFile: path.join(stateDir, 'breaker-armtest-now'), sender, flags,
+        logFile: path.join(stateDir, 'breaker-decisions.jsonl'), armTestFile: path.join(stateDir, 'breaker-armtest-now'), clearFaultFile: path.join(stateDir, 'breaker-clear-fault'), sender, flags,
         // Owner facts: 2 x 12 V Phoenix TX-2500, 230 Ah each, in series = 24 V 230 Ah = 5520 Wh (nominal). The rules apply their own floor to it.
         bankWh: Number(e.BANK_WH) || 5520,
         extra: () => {
@@ -613,7 +613,7 @@ if (require.main === module) {
           try {
             const m = meter ? meter.status() : null, bat = poller.latest && poller.latest.data ? Number(poller.latest.data.Batt_Status) : NaN;
             const overLimit = m && typeof m.remaining === 'number' && m.remaining <= 0;
-            out.meterReconnectAllowed = !overLimit || (Number.isFinite(bat) && bat <= (configSync.get().values.runwayFloorPct + 5));
+            out.meterReconnectAllowed = !overLimit || (Number.isFinite(bat) && bat <= configSync.get().values.reservePct);   // reserve first, billing last
           } catch (_) { out.meterReconnectAllowed = true; }
           return out;
         } });
@@ -622,7 +622,7 @@ if (require.main === module) {
         const { createGridRequestHandler } = require('./grid-requests');
         const { HOST_ID } = require('./host-ai');
         const gh = createGridRequestHandler({ shared, authority, hostId: HOST_ID, sender, snapshot: () => rt.snapshot(), extra: () => (rt.snapshot().state ? { pumpEvidence: rt.snapshot().state.pumpEvidence } : {}),
-          readBreaker: createVendorReadBreakerLazy(), onSwitched: (on) => rt.noteManual(on), log: (m) => console.log(m) });
+          readBreaker: createVendorReadBreakerLazy(), onSwitched: (on) => rt.noteManual(on), faulted: () => rt.faulted(), markCut: (v) => rt.markCut(v), afterManual: () => rt.afterManual(), log: (m) => console.log(m) });
         setInterval(() => { gh.tick().catch(() => {}); }, 3_000);
       }
       breakerHolder.status = () => ({ ...rt.status(), tuya: tuyaConnector ? tuyaConnector.health() : null });

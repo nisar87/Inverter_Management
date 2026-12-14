@@ -92,3 +92,58 @@ test('gates closed in the sender: nothing is sent even if the loop asks', async 
   assert.equal(log.length, 0);
   assert.match(r.rt.status().mode, /dry-run/);
 });
+
+test('the cut is written to disk BEFORE the OFF command is sent', async () => {
+  const log = []; let sawOnDisk = null; let r;
+  const rb = async () => ({ closed: log.length ? log[log.length - 1].value : true, ageMs: 0, source: 'vendor-grid-input' });
+  r = rig({ flags: { enabled: true, breakerSwitchingApproved: true }, senderFactory: (clock) => {
+    const connector = { fence: 1, appendLedger() {}, async sendCommand(c) {
+      if (c.value === false) sawOnDisk = JSON.parse(fs.readFileSync(path.join(r.tmp, 's.json'), 'utf8')).cutByUs;
+      log.push(c); return { key: c.idempotencyKey, outcome: 'sent' }; } };
+    return createCommandSender({ connector, fence: 1, clock, readBreaker: rb, sleep: async (ms) => clock.tick(ms), enabled: true, breakerSwitchingApproved: true, commandsEnabled: true, dryRun: false,
+      readbackTimeoutMs: 3000, readbackPollMs: 10, maxAgeMs: 120_000 });
+  } });
+  for (let i = 0; i < 14; i++) await r.step(60_000);
+  assert.equal(sawOnDisk, true);
+});
+
+test('a fault is remembered across a restart, blocks sending, and the clear file lifts it', async () => {
+  const log = [];
+  const rb = async () => ({ closed: true, ageMs: 0, source: 'vendor-grid-input' });
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true }, senderFactory: (clock) => liveSender(rb, log, clock) });
+  for (let i = 0; i < 16; i++) await r.step(60_000);
+  assert.ok(r.sender.fault);
+  // a "restart": a new runtime and a new sender on the same state file
+  const log2 = [];
+  const clearFile = path.join(r.tmp, 'clear');
+  let t = r.clock.now() + 3_600_000;
+  const clock2 = { now: () => t, tick: (ms) => { t += ms; } };
+  const rt2 = createBreakerRuntime({ now: clock2.now, getLatest: () => ({ fetchedAt: t, data: data() }), getSettings: () => SETTINGS, stateFile: path.join(r.tmp, 's.json'),
+    logFile: path.join(r.tmp, 'l2.jsonl'), clearFaultFile: clearFile, bankWh: 5000, flags: { enabled: true, breakerSwitchingApproved: true }, sender: liveSender(async () => ({ closed: log2.length ? log2[log2.length - 1].value : true, ageMs: 0, source: 'vendor-grid-input' }), log2, clock2),
+    extra: () => ({ externalLoadW: 100, pumpEvidence: 'CLEAR', meterReconnectAllowed: true, chargeA: 10 }) });
+  assert.ok(rt2.status().fault, 'fault still known after restart');
+  assert.equal(rt2.faulted(), true);
+  for (let i = 0; i < 16; i++) { t += 60_000; await rt2.tick(); }
+  assert.equal(log2.length, 0, 'nothing sent while the fault is remembered');
+  fs.writeFileSync(clearFile, '');
+  t += 60_000; await rt2.tick();
+  assert.equal(rt2.faulted(), false, 'owner cleared it');
+});
+
+test('the supervised test is not blocked by Keep ON / Keep OFF', async () => {
+  const seen = [];
+  const sender = { fault: null, config: () => ({ enabled: true, breakerSwitchingApproved: true, commandsEnabled: true, dryRun: false }),
+    async armTest(p, ctx) { seen.push(ctx.state.manualOverride); return { outcome: 'refused', reason: 'test only' }; }, async send() { return { outcome: 'refused' }; } };
+  const r = rig({ sender, flags: { enabled: true, breakerSwitchingApproved: true }, extra: () => ({ manualOverride: true, externalLoadW: 100, pumpEvidence: 'CLEAR', meterReconnectAllowed: true }) });
+  const rt = createBreakerRuntime({ now: r.clock.now, getLatest: r.getLatest, getSettings: () => SETTINGS, stateFile: path.join(r.tmp, 's2.json'), logFile: path.join(r.tmp, 'l3.jsonl'),
+    armTestFile: path.join(r.tmp, 'arm'), bankWh: 5000, flags: { enabled: true, breakerSwitchingApproved: true }, sender, extra: () => ({ manualOverride: true }) });
+  fs.writeFileSync(path.join(r.tmp, 'arm'), '');
+  await rt.tick();
+  assert.deepEqual(seen, [false]);
+});
+
+test('error codes stay readable while token-like strings are hidden', () => {
+  const { safeError } = require('../tuya-connector');
+  assert.match(safeError(new Error('commands_not_implemented_for_safety')), /commands_not_implemented_for_safety/);
+  assert.doesNotMatch(safeError(new Error('bad token Abcdef0123456789Abcdef0123456789Zz')), /Abcdef0123/);
+});

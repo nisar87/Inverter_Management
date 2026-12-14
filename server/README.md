@@ -73,3 +73,9 @@ make it hold. It can only switch when `BREAKER_SENDER=1`, a Tuya cloud login fil
 loop (all three flags and BREAKER_DRYRUN=0, no latched fault, fresh data), switches once through `command-sender.sendManual`, reads the
 result back from the inverter, and closes the request as CONFIRMED, UNCONFIRMED or REJECTED with a plain reason. ON is the safe direction.
 OFF also needs: grid present, battery above reserve, runway long enough, pump known to be off. Keep ON / Keep OFF holds the automatic loop.
+
+## Safety memory across restarts
+- Before any OFF is sent (automatic, manual or the supervised test) the server writes "we may have cut the grid" to `breaker-runtime.json`. After a restart it still knows, so the restore rule can still work.
+- A breaker fault is also written there. While it is remembered, the server sends nothing. After checking the breaker, the owner clears it by creating the file `breaker-clear-fault` in the state folder (`sudo touch /var/lib/solar-master/breaker-clear-fault`).
+- Keep ON / Keep OFF hold the automatic loop only. The supervised test (`breaker-armtest-now`) ignores them.
+- Billing never blocks a restore when the battery is at or below the reserve.

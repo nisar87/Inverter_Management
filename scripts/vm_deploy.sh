@@ -16,8 +16,10 @@ apply)
   echo "== downloading $SHA"; curl -fsSL "https://github.com/nisar87/Inverter_Management/archive/${SHA}.tar.gz" | tar -xz -C "$T" --strip-components=1
   [ -d "$T/server" ] || { echo "no server folder in download"; exit 1; }
   echo "== testing on this machine ($(node -v))"
-  ( cd "$T/server" && node --test test/*.test.js ./*.test.js 2>&1 | grep -E '^# (tests|pass|fail)' )
-  if ( cd "$T/server" && node --test test/*.test.js ./*.test.js 2>&1 | grep -q '^# fail 0' ); then echo "tests ok"; else echo "TESTS FAILED - nothing changed"; exit 2; fi
+  OUT="$T/test.out"
+  ( cd "$T/server" && timeout -k 10 900 node --test test/*.test.js ./*.test.js > "$OUT" 2>&1 ); RC=$?
+  grep -E '^# (tests|pass|fail)' "$OUT"
+  if [ "$RC" -eq 0 ] && grep -q '^# fail 0' "$OUT"; then echo "tests ok"; else echo "TESTS FAILED or timed out (code $RC) - nothing changed"; exit 2; fi
   B="/opt/solar-master/backup-server-$(date +%Y%m%d-%H%M%S).tar.gz"
   echo "== backup -> $B"; sudo tar -czf "$B" -C /opt/solar-master server
   echo "== copying new code over old (nothing deleted)"; sudo cp -a "$T/server/." "$DIR/"; sudo chown -R root:root "$DIR"

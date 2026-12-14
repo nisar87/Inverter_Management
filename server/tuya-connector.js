@@ -30,7 +30,8 @@ function decodePhaseA(b64) {
 function safeError(err, secrets) {
   let text = String((err && err.message) || err || 'unknown error');
   for (const s of secrets || []) if (s && String(s).length >= 4) text = text.split(String(s)).join('***');
-  text = text.replace(/[A-Za-z0-9_\-+/=]{24,}/g, '***'); // long token-like strings
+  // Long token-like strings are hidden. Plain words and error codes (letters and underscores only, one case) stay readable.
+  text = text.replace(/[A-Za-z0-9_\-+/=]{24,}/g, (m) => (/^[a-z_]+$/.test(m) || /^[A-Z_]+$/.test(m) ? m : '***'));
   return text.slice(0, 200);
 }
 
