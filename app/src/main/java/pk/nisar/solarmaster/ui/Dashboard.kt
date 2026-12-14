@@ -318,8 +318,8 @@ fun GridControl() {
         }
         Text(when (intent) {
             pk.nisar.solarmaster.core.Intent.AUTO -> "Automatic decisions are simulated using sun, battery and meter evidence."
-            pk.nisar.solarmaster.core.Intent.KEEP_ON -> "Requested mode: keep grid on. Switching is not enabled."
-            pk.nisar.solarmaster.core.Intent.KEEP_OFF -> "Requested mode: keep grid off. Switching is not enabled."
+            pk.nisar.solarmaster.core.Intent.KEEP_ON -> "Requested mode: keep grid on. The server holds the automatic loop; it switches only when switching is enabled."
+            pk.nisar.solarmaster.core.Intent.KEEP_OFF -> "Requested mode: keep grid off. The server holds the automatic loop; it switches only when switching is enabled."
         }, color = C.text, fontSize = T.cap, modifier = Modifier.padding(top = 10.dp))
         if (intent == pk.nisar.solarmaster.core.Intent.KEEP_ON) BudgetExceptionRow()
         val member = pk.nisar.solarmaster.data.DeviceLinkRepository.member
@@ -334,14 +334,14 @@ fun GridControl() {
         if (link.linked) {
             var asked by remember { mutableStateOf<String?>(null) }
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("Request grid ON", C.accentSoft) { scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(true) } }
-                Pill("Request grid OFF", C.accentSoft) { scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(false) } }
+                Pill("Request grid ON", C.accentSoft) { asked = "Asking the server…"; scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(true) } }
+                Pill("Request grid OFF", C.accentSoft) { asked = "Asking the server…"; scope.launch(kotlinx.coroutines.Dispatchers.IO) { asked = pk.nisar.solarmaster.data.DeviceLinkRepository.requestGrid(false) } }
             }
             asked?.let { Text(it, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         }
         d?.let { dd -> Text("Would do: " + actionText(dd.action.name) + ". " + dd.reasons.firstOrNull { it != "INTERLOCK" }?.let { pk.nisar.solarmaster.core.Reasons.explain(it) }.orEmpty(),
             color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
-        Text("Nothing is switched by this version. It records what it would do.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+        Text("Requests are answered by the server. It refuses until breaker switching is enabled, and tells you why.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
         link.notice?.let { Text(it, color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp)) }
         if (link.linked) Text(roleText(link.role(pk.nisar.solarmaster.data.DeviceLinkRepository.monoClock())), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
         if (link.linked) SharedIntelligenceView()

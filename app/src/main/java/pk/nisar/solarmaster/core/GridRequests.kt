@@ -45,6 +45,35 @@ object GridRequests {
         return if (r.ok) LinkResult(requestId, r.code, null) else LinkResult(null, r.code, r.reason)
     }
 
+    /** The server's final answer for one request: "CONFIRMED", "UNCONFIRMED" or "REJECTED" plus its reason, or null if none arrived in time. */
+    data class Answer(val outcome: String, val reason: String?)
+
+    /** Waits (polling every 2 s, up to [timeoutMs]) for the server to close the request, so the owner sees what really happened. */
+    fun awaitAnswer(link: DeviceLink, requestId: String, timeoutMs: Long = 25_000, sleepMs: (Long) -> Unit = { Thread.sleep(it) }, clock: () -> Long = System::currentTimeMillis): Answer? {
+        val end = clock() + timeoutMs
+        while (true) {
+            var since = 0L
+            for (page in 0 until 20) {
+                val r = link.sharedState(since, listOf("request.confirm"))
+                val p = r.value ?: break
+                p.events.firstOrNull { it.payload.optString("requestId") == requestId }?.let {
+                    return Answer(it.payload.optString("outcome", "UNCONFIRMED"), it.payload.optString("reason", "").ifEmpty { null })
+                }
+                if (!p.more || p.upTo <= since) break
+                since = p.upTo
+            }
+            if (clock() >= end) return null
+            sleepMs(2_000)
+        }
+    }
+
+    fun describe(a: Answer?, on: Boolean): String = when {
+        a == null -> "No answer from the server yet. The request is still recorded; check the breaker before asking again."
+        a.outcome == "CONFIRMED" -> "Done: the grid is " + (if (on) "ON" else "OFF") + " (the inverter confirmed it)."
+        a.outcome == "REJECTED" -> "Refused: " + explain(a.reason)
+        else -> "Not confirmed" + (a.reason?.let { " ($it)" } ?: "") + ". Check the breaker yourself before asking again."
+    }
+
     fun explain(reason: String?): String = when (reason) {
         "request_in_progress" -> "Another request for the breaker is already being handled."
         "unconfirmed_request_needs_review" -> "An earlier breaker request was never confirmed. Check the breaker before asking again."
