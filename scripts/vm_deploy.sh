@@ -1,6 +1,7 @@
 #!/bin/bash
 # Safe deploy of the Solar Master server code on this VM.
 #   bash vm_deploy.sh inspect          -> lists non-code files in the install folder (saved data), no changes
+#   bash vm_deploy.sh rollback         -> puts the newest backup (made by apply) back; then restart the service by hand
 #   bash vm_deploy.sh apply <sha>      -> downloads that exact commit, tests it on this machine's Node, backs up, then copies new code over old
 # It never deletes anything, never touches /etc/solar-master/server.env, never starts or enables the service.
 set -eu
@@ -17,7 +18,7 @@ apply)
   [ -d "$T/server" ] || { echo "no server folder in download"; exit 1; }
   echo "== testing on this machine ($(node -v))"
   OUT="$T/test.out"
-  ( cd "$T/server" && timeout -k 10 900 node --test test/*.test.js ./*.test.js > "$OUT" 2>&1 ); RC=$?
+  RC=0; ( cd "$T/server" && timeout -k 10 900 node --test test/*.test.js ./*.test.js > "$OUT" 2>&1 ) || RC=$?
   grep -E '^# (tests|pass|fail)' "$OUT"
   if [ "$RC" -eq 0 ] && grep -q '^# fail 0' "$OUT"; then echo "tests ok"; else echo "TESTS FAILED or timed out (code $RC) - nothing changed"; exit 2; fi
   B="/opt/solar-master/backup-server-$(date +%Y%m%d-%H%M%S).tar.gz"
@@ -25,5 +26,10 @@ apply)
   echo "== copying new code over old (nothing deleted)"; sudo cp -a "$T/server/." "$DIR/"; sudo chown -R root:root "$DIR"
   echo "$SHA" | sudo tee "$DIR/DEPLOYED_COMMIT" >/dev/null
   echo "done. service not started.";;
-*) echo "usage: inspect | apply <sha>"; exit 1;;
+rollback)
+  L=$(ls -1t /opt/solar-master/backup-server-*.tar.gz 2>/dev/null | head -1)
+  [ -n "$L" ] || { echo "no backup found"; exit 1; }
+  echo "== putting back $L"; sudo tar -xzf "$L" -C /opt/solar-master
+  echo "rolled back. service not restarted: run  sudo systemctl restart solar-master";;
+*) echo "usage: inspect | apply <sha> | rollback"; exit 1;;
 esac
