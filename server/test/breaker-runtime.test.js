@@ -1,0 +1,94 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { createBreakerRuntime } = require('../breaker-runtime');
+const { createCommandSender } = require('../command-sender');
+
+const SETTINGS = { reservePct: 45, runwayFloorPct: 20, minRunwayMin: 120, solarOnW: 400, solarOffW: 500, heavyExternalW: 1500, dwellMin: 10, maxChargeA: 40, baseChargeA: 10, maxTransitionsPerHour: 4 };
+const data = (o = {}) => ({ PV_Watt: '1800', Output_Load_W: '700', Batt_Status: '90', AC_Volt: '230', AC_Watt: '650', ...o });
+function rig(over = {}) {
+  let t = 1_000_000_000_000, latest = { fetchedAt: t, data: data() };
+  const clock = { now: () => t, tick: (ms) => { t += ms; } };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'br-'));
+  const known = { externalLoadW: 100, pumpEvidence: 'CLEAR', meterReconnectAllowed: true, chargeA: 10 };
+  const sender = over.senderFactory ? over.senderFactory(clock) : (over.sender || null);
+  const rt = createBreakerRuntime({ now: clock.now, getLatest: () => latest, getSettings: () => SETTINGS, stateFile: path.join(tmp, 's.json'), logFile: path.join(tmp, 'l.jsonl'),
+    bankWh: 5000, flags: over.flags || {}, sender, extra: over.extra || (() => known) });
+  const step = async (ms, d) => { t += ms; latest = { fetchedAt: t, data: d || latest.data }; return rt.tick(); };
+  return { rt, sender, step, clock, setT: (x) => { t = x; }, tmp, getLatest: () => latest };
+}
+
+test('with nothing switched on it only reports what it would do', async () => {
+  const r = rig();
+  let out; for (let i = 0; i < 14; i++) out = await r.step(60_000);   // 14 minutes of steady sun (dwell is 10)
+  assert.equal(out.action, 'hold');
+  assert.match(out.reason, /disabled/);
+  assert.equal(out.wouldHaveDone && out.wouldHaveDone.action, 'cut_grid');
+  assert.equal(r.rt.status().mode, 'dry-run (no sender)');
+});
+
+test('unknown pump or load or battery size means hold, never cut', async () => {
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true }, extra: () => ({}) });
+  let out; for (let i = 0; i < 14; i++) out = await r.step(60_000);
+  assert.equal(out.action, 'hold');
+});
+
+test('old readings mean hold', async () => {
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true } });
+  await r.step(60_000);
+  r.setT(r.clock.now() + 10 * 60_000);          // no new reading for ten minutes
+  const out = await r.rt.tick();
+  assert.equal(out.action, 'hold'); assert.match(out.reason, /stale/);
+});
+
+test('a gap in readings restarts the sunshine counter', async () => {
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true } });
+  for (let i = 0; i < 12; i++) await r.step(60_000);
+  await r.step(10 * 60_000);                     // ten minutes of nothing, then one reading
+  const out = await r.step(60_000);
+  assert.equal(out.action, 'hold');
+});
+
+function liveSender(rb, log, clock) {
+  const connector = { fence: 1, appendLedger() {}, async sendCommand(c) { log.push(c); return { key: c.idempotencyKey, outcome: 'sent' }; } };
+  return createCommandSender({ connector, fence: 1, clock, readBreaker: rb, sleep: async (ms) => clock.tick(ms), enabled: true, breakerSwitchingApproved: true, commandsEnabled: true, dryRun: false,
+    readbackTimeoutMs: 3000, readbackPollMs: 10, maxAgeMs: 120_000 });
+}
+
+test('all gates open and every check good: it cuts once, confirms by the inverter, and remembers', async () => {
+  const log = []; let closed = true;
+  const rb = async () => ({ closed, ageMs: 0, source: 'vendor-grid-input' });
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true }, senderFactory: (clock) => {
+    const sd = liveSender(rb, log, clock);
+    return sd;
+  } });
+  const origPush = log.push.bind(log); log.push = (c) => { origPush(c); closed = c.value; return log.length; };
+  for (let i = 0; i < 14; i++) await r.step(60_000);
+  assert.equal(log.length >= 1, true, 'a command was sent');
+  assert.deepEqual([log[0].code, log[0].value, log[0].breakerSwitch], ['switch', false, true]);
+  assert.equal(r.rt.status().cutByUs, true);
+  assert.equal(log.filter((c) => c.value === false).length, 1, 'only one cut');
+});
+
+test('a failed read-back latches a fault and the loop stops sending', async () => {
+  const log = [];
+  const rb = async () => ({ closed: true, ageMs: 0, source: 'vendor-grid-input' });   // the grid never goes away
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true }, senderFactory: (clock) => liveSender(rb, log, clock) });
+  const sender = r.sender;
+  for (let i = 0; i < 16; i++) await r.step(60_000);
+  assert.ok(sender.fault, 'fault latched');
+  const cuts = log.filter((c) => c.value === false).length;
+  for (let i = 0; i < 5; i++) await r.step(60_000);
+  assert.equal(log.filter((c) => c.value === false).length, cuts, 'no second cut');
+});
+
+test('gates closed in the sender: nothing is sent even if the loop asks', async () => {
+  const log = [];
+  const connector = { fence: 1, appendLedger() {}, async sendCommand(c) { log.push(c); return { outcome: 'sent' }; } };
+  const sender = createCommandSender({ connector, fence: 1, readBreaker: async () => ({ closed: true, ageMs: 0, source: 'x' }) });
+  const r = rig({ flags: { enabled: true, breakerSwitchingApproved: true }, sender });
+  for (let i = 0; i < 14; i++) await r.step(60_000);
+  assert.equal(log.length, 0);
+  assert.match(r.rt.status().mode, /dry-run/);
+});

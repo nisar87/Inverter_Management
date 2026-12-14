@@ -60,3 +60,10 @@ Initial limits: 120-day eligible backfill, 200,000 retained minute records or 96
 - Where each number sits on the page is a small mapping (`live-page-map.json` in the state folder; built-in default otherwise). Safe ranges are fixed in the program.
 - If the page changes and readings stop making sense, the server may ask Claude for a new mapping (at most 3 a day). It is used only if it passes the safe ranges AND agrees with the account-key reading. The previous mapping is kept as `.prev`; every attempt is logged in `live-page-repairs.jsonl`. Claude never changes code, settings or control.
 - The status route shows `live: { ok, lastOkAt, problem, map, repairsToday }` so phones can say why the numbers are slow.
+
+## Breaker decision loop (dry run by default)
+`breaker-runtime.js` asks `control-logic.decide()` every 10 s using the live readings and records what it WOULD do
+(`breaker-decisions.jsonl`, and `breaker` in the status JSON). Unknown inputs (pump, external load, battery size `BANK_WH`, meter budget)
+make it hold. It can only switch when `BREAKER_SENDER=1`, a Tuya cloud login file `tuya-state.json` exists next to the other state, and
+`BREAKER_ENABLED`, `BREAKER_APPROVED`, `BREAKER_COMMANDS` are `1` and `BREAKER_DRYRUN=0`. The one supervised test is started by creating the file
+`breaker-armtest-now` in the state directory (it is removed first, so it cannot repeat). The grid reading comes from the inverter, never from the Tuya cloud.
