@@ -126,3 +126,10 @@ test('the last quarter of the monthly allowance is kept for safety-relevant and 
   assert.equal((await ask('NEW_EQUIPMENT', n + 1)).status, 'ok', 'an equipment change still gets its consultation');
   assert.ok(budget.spent() <= budget.cap, 'the cap itself is never exceeded');
 });
+
+test('an answer a little too long is trimmed, not thrown away; bad numbers still fail', () => {
+  const long = good2({ measurements: ['a', 'b', 'c', 'd', 'e', 'f'], conditions: ['word '.repeat(60)], interpretation: 'x '.repeat(400) });
+  const r = parseConsultation2(JSON.stringify(long));
+  assert.ok(r); assert.equal(r.measurements.length, 5); assert.ok(r.conditions[0].length <= 200); assert.ok(r.interpretation.length <= 600);
+  assert.equal(parseConsultation2(JSON.stringify(good2({ measurements: ['a', 'b', 'c', 'd', 'e', 'f'], proposals: [{ principle: 'NIGHT_DEMAND', values: { demandMarginFactor: 3, extraReservePct: 5 }, appliesWhen: 'x' }] }))), null);
+});
