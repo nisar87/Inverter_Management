@@ -25,7 +25,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null}) {
+function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null, breaker = null}) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
   // Owner choice: the SERVER is the one collector (phones only read from it). Set HOST_COLLECTS=1 to keep polling after phones are linked.
   const hostCollects = process.env.HOST_COLLECTS === '1';
@@ -195,7 +195,7 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
           const t = shared.currentTelemetry(), fresh = shared.masterIsCollecting();
           return send(res, 200, { status: fresh ? (t.status || null) : null, source: 'master', atMs: fresh ? t.atMs : null, receivedAgeMs: t ? t.ageMs : null, generation: t ? t.generation : null, error: fresh ? null : 'No fresh reading from the master phone.', pausedUntil: null });
         }
-        return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil, live: poller.live });
+        return send(res, 200, { status: poller.latest, source: 'host', error: poller.error, pausedUntil: poller.pausedUntil, live: poller.live, breaker: breaker ? breaker.status() : null });
       }
       // Credential provisioning: the host (which got its secrets from the owner's deployment secrets, never from the APK or repository) hands
       // the vendor credentials ONLY to the phone that is the healthy master right now, over this authenticated route, never logged.
@@ -392,7 +392,7 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
     const readOnlyOk = req.method === 'GET' && /^\/api\/(status|summary|history|series|loads)(\?|$)/.test(req.url) && sessions.validReadOnly(tokenOf(req));
     if (req.url.startsWith('/api/') && !readOnlyOk && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
     if (req.method === 'GET' && req.url === '/api/status')
-      return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil, live: poller.live });
+      return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil, live: poller.live, breaker: breaker ? breaker.status() : null });
     if (req.method === 'GET' && req.url === '/api/summary') return send(res, 200, summary(poller.history, (now || Date.now)()));
     if (req.method === 'GET' && req.url === '/api/history') return send(res, 200, poller.history);
     if (req.method === 'GET' && req.url.startsWith('/api/series')) {
@@ -469,7 +469,7 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
   /** One collector at a time: the host asks the vendor only while no master phone has reported recently. */
   const tickVendor = () => (!apiKey || (!hostCollects && authority && authority.generation > 0) ? undefined : poller.tick());   // collector mode: no host polling once a master exists
   const tickLive = () => { if (!live) return undefined; if (!hostCollects && authority && authority.generation > 0) return undefined; return live.tick(); };   // same rule as the key poller: the host collects, or nobody else does
-  return { server, poller, sessions, tickVendor, tickLive, tickHostAi: () => (hostAi ? hostAi.tick() : undefined), hostAi };
+  return { server, poller, sessions, breaker, tickVendor, tickLive, tickHostAi: () => (hostAi ? hostAi.tick() : undefined), hostAi };
 }
 
 if (require.main === module) {
@@ -561,7 +561,37 @@ if (require.main === module) {
         mapFile: path.join(stateDir, 'live-page-map.json'), repairLog: path.join(stateDir, 'live-page-repairs.jsonl'), ai };
     }
   } catch (err) { console.error('Live page not started: ' + String(err.message).slice(0, 100)); }
-  const { server, tickVendor, tickLive, tickHostAi } = create({ pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef });
+  const breakerHolder = { status: () => null };
+  const { server, poller, tickVendor, tickLive, tickHostAi } = create({ pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef, breaker: breakerHolder });
+  // Grid breaker decision loop. It always runs as a dry run (records what it WOULD do). It can switch only when BREAKER_SENDER=1, a Tuya
+  // cloud login file exists, and all of BREAKER_ENABLED, BREAKER_APPROVED, BREAKER_COMMANDS are "1" and BREAKER_DRYRUN is "0".
+  if (e.BREAKER_RUNTIME !== '0') {
+    try {
+      const stateDir = path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl'));
+      const flags = { enabled: e.BREAKER_ENABLED === '1', breakerSwitchingApproved: e.BREAKER_APPROVED === '1' };
+      let sender = null;
+      if (e.BREAKER_SENDER === '1') {
+        try {
+          const { loadTuyaConfig, createTuyaTransport } = require('./tuya-transport');
+          const { createConnector } = require('./tuya-connector');
+          const { createCommandSender } = require('./command-sender');
+          const { createVendorReadBreaker } = require('./breaker-readback');
+          const cfg = loadTuyaConfig(path.join(stateDir, 'tuya-state.json'), e);
+          const connector = createConnector({ transport: createTuyaTransport({ endpoint: cfg.endpoint, clientId: cfg.clientId, deviceId: cfg.deviceId }), stateDir,
+            commandsEnabled: e.BREAKER_COMMANDS === '1', breakerSwitchingApproved: flags.breakerSwitchingApproved, initialTokenInfo: cfg.tokenInfo });
+          sender = createCommandSender({ connector, fence: connector.acquireFence(), readBreaker: createVendorReadBreaker({ getLatest: () => poller.latest }),
+            alert: (a) => console.error('breaker ' + a.level + ' ' + a.code + ': ' + a.message), enabled: flags.enabled, breakerSwitchingApproved: flags.breakerSwitchingApproved,
+            commandsEnabled: e.BREAKER_COMMANDS === '1', dryRun: e.BREAKER_DRYRUN !== '0', readbackTimeoutMs: 180_000, readbackPollMs: 5_000, maxAgeMs: 30_000,
+            armTestMaxLoadW: Number(e.BREAKER_ARMTEST_MAX_LOAD_W) || 500 });
+        } catch (err) { console.error('Breaker sender not started: ' + String(err.message).slice(0, 100)); }
+      }
+      const { createBreakerRuntime } = require('./breaker-runtime');
+      const rt = createBreakerRuntime({ getLatest: () => poller.latest, getSettings: () => configSync.get().values, stateFile: path.join(stateDir, 'breaker-runtime.json'),
+        logFile: path.join(stateDir, 'breaker-decisions.jsonl'), armTestFile: path.join(stateDir, 'breaker-armtest-now'), sender, flags, bankWh: Number(e.BANK_WH) || undefined });
+      breakerHolder.status = rt.status;
+      setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
+    } catch (err) { console.error('Breaker loop not started: ' + String(err.message).slice(0, 100)); }
+  }
   if(intensive) setInterval(()=>{try{intensive.status();}catch(_){/* paid requests fail closed; monitoring continues */}},15_000);
   if (tls) setInterval(() => {
     // Daily: renew before expiry (same key, same pin) and complete a due rotation; new connections get the new context.
