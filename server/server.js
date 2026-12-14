@@ -587,6 +587,7 @@ if (require.main === module) {
             armTestMaxLoadW: Number(e.BREAKER_ARMTEST_MAX_LOAD_W) || 500 });
         } catch (err) { console.error('Breaker sender not started: ' + String(err.message).slice(0, 100)); }
       }
+      const createVendorReadBreakerLazy = () => require('./breaker-readback').createVendorReadBreaker({ getLatest: () => poller.latest });
       const { createBreakerRuntime } = require('./breaker-runtime');
       const rt = createBreakerRuntime({ getLatest: () => poller.latest, getSettings: () => configSync.get().values, stateFile: path.join(stateDir, 'breaker-runtime.json'),
         logFile: path.join(stateDir, 'breaker-decisions.jsonl'), armTestFile: path.join(stateDir, 'breaker-armtest-now'), sender, flags,
@@ -594,6 +595,8 @@ if (require.main === module) {
         bankWh: Number(e.BANK_WH) || 5520,
         extra: () => {
           const out = {};
+          // Keep ON / Keep OFF chosen by the owner: the automatic loop stands aside until he picks Auto again.
+          try { if (authority.intent && authority.intent.mode !== 'AUTO') out.manualOverride = true; } catch (_) { /* unknown stays automatic */ }
           // Grid-only load (the ~2500 W pump): what passes the breaker minus what the inverter takes from the grid. A fresh Tuya power reading is needed
           // to call the pump CLEAR; if it is old or missing, the pump state is unknown and the rules hold.
           try {
@@ -612,6 +615,14 @@ if (require.main === module) {
           } catch (_) { out.meterReconnectAllowed = true; }
           return out;
         } });
+      // The owner's "Request grid ON/OFF" from the phone is answered here, by the one controller, with the same gates as the loop.
+      if (hostRef.ai && shared) {
+        const { createGridRequestHandler } = require('./grid-requests');
+        const { HOST_ID } = require('./host-ai');
+        const gh = createGridRequestHandler({ shared, authority, hostId: HOST_ID, sender, snapshot: () => rt.snapshot(), extra: () => (rt.snapshot().state ? { pumpEvidence: rt.snapshot().state.pumpEvidence } : {}),
+          readBreaker: createVendorReadBreakerLazy(), onSwitched: (on) => rt.noteManual(on), log: (m) => console.log(m) });
+        setInterval(() => { gh.tick().catch(() => {}); }, 3_000);
+      }
       breakerHolder.status = () => ({ ...rt.status(), tuya: tuyaConnector ? tuyaConnector.health() : null });
       setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
       // One short line every 5 minutes so the engineer can see the loop and Tuya without a passcode (no secrets in it).

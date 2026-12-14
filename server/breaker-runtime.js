@@ -132,7 +132,16 @@ function createBreakerRuntime(opts) {
     return { last, mode: !sender ? 'dry-run (no sender)' : (sc && sc.dryRun === false && sc.enabled && sc.breakerSwitchingApproved && sc.commandsEnabled ? 'live' : 'dry-run (gates closed)'),
       fault: sender && sender.fault ? { code: sender.fault.code, at: sender.fault.at } : null, cutByUs: persisted.cutByUs === true, flags: { enabled: flags.enabled === true, breakerSwitchingApproved: flags.breakerSwitchingApproved === true } };
   }
-  return { tick, status, _state: () => ({ persisted, samples }) };
+  /** The same state the loop decides on, for the owner-request handler. -> { state, settings, now } */
+  function snapshot() { const t = now(); const settings = o.getSettings(); return { state: buildState(settings, o.getLatest(), t), settings, now: t }; }
+  /** A confirmed switch made for the owner's request: the loop must know, so its dwell time and "cut by us" memory stay true. */
+  function noteManual(closed) {
+    const t = now();
+    persisted.cutByUs = closed !== true; persisted.transitions.push(t); persisted.lastSwitchAtMs = t;
+    persisted.transitions = persisted.transitions.filter((x) => t - x < 3_600_000);
+    save();
+  }
+  return { tick, status, snapshot, noteManual, _state: () => ({ persisted, samples }) };
 }
 
 module.exports = { createBreakerRuntime };

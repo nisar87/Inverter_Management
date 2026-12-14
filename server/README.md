@@ -67,3 +67,9 @@ Initial limits: 120-day eligible backfill, 200,000 retained minute records or 96
 make it hold. It can only switch when `BREAKER_SENDER=1`, a Tuya cloud login file `tuya-login.json` (a copy of the monitor login) exists next to the other state, and
 `BREAKER_ENABLED`, `BREAKER_APPROVED`, `BREAKER_COMMANDS` are `1` and `BREAKER_DRYRUN=0`. The one supervised test is started by creating the file
 `breaker-armtest-now` in the state directory (it is removed first, so it cannot repeat). The grid reading comes from the inverter, never from the Tuya cloud.
+
+## Owner requests from the phone ("Request grid ON / OFF")
+`grid-requests.js` answers them on the server (needs HOST_AI=1 and the breaker sender). It claims the request, checks the same gates as the
+loop (all three flags and BREAKER_DRYRUN=0, no latched fault, fresh data), switches once through `command-sender.sendManual`, reads the
+result back from the inverter, and closes the request as CONFIRMED, UNCONFIRMED or REJECTED with a plain reason. ON is the safe direction.
+OFF also needs: grid present, battery above reserve, runway long enough, pump known to be off. Keep ON / Keep OFF holds the automatic loop.
