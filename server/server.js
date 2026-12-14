@@ -577,7 +577,9 @@ if (require.main === module) {
           const { createCommandSender } = require('./command-sender');
           const { createVendorReadBreaker } = require('./breaker-readback');
           const cfg = loadTuyaConfig(path.join(stateDir, 'tuya-login.json'), { ...e, TUYA_CLIENT_ID: e.TUYA_CLIENT_ID || 'HA_3y9q4ak7g4ephrvke' });   // a COPY of the monitor's login; tuya-state.json is the connector's own
-          const connector = createConnector({ transport: createTuyaTransport({ endpoint: cfg.endpoint, clientId: cfg.clientId, deviceId: cfg.deviceId }), stateDir,
+          const connector = createConnector({ transport: createTuyaTransport({ endpoint: cfg.endpoint, clientId: cfg.clientId, deviceId: cfg.deviceId,
+            // The transport's own safety lock: it throws unless these are set. Both follow the owner's flags (BREAKER_COMMANDS and BREAKER_APPROVED), so closed gates stay closed.
+            allowCommands: e.BREAKER_COMMANDS === '1', allowBreakerSwitch: e.BREAKER_COMMANDS === '1' && e.BREAKER_APPROVED === '1' }), stateDir,
             commandsEnabled: e.BREAKER_COMMANDS === '1', breakerSwitchingApproved: flags.breakerSwitchingApproved, initialTokenInfo: cfg.tokenInfo, maxAgeMs: 45_000 });
           tuyaConnector = connector;
           setInterval(() => { Promise.resolve(connector.poll()).catch(() => {}); }, 20_000);   // read only: keeps the token fresh and shows Tuya health
