@@ -45,7 +45,7 @@ test('route: only the owner session can save; value is never returned', async ()
   const file = path.join(dir, 'isetting-pass');
   const authority = new Authority({ file: path.join(dir, 'a.jsonl') });
   const en = authority.enroll('phone-test-0001', 'Test phone');
-  const { server } = create({ apiKey: 'x', passcodeHash: hashPasscode('owner-pass-1'), authority, secretBox: createSecretBox({ file }) });
+  const { server } = create({ apiKey: 'x', passcodeHash: hashPasscode('owner-pass-1'), authority, secretBox: createSecretBox({ file }), idBox: createSecretBox({ file: path.join(dir, 'isetting-id') }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   try {
@@ -66,5 +66,10 @@ test('route: only the owner session can save; value is never returned', async ()
     assert.equal((await call(port, 'POST', '/api/owner/isetting-password', h, { password: '' })).code, 400);
     assert.deepEqual((await call(port, 'POST', '/api/owner/isetting-password', h, { clear: true })).json, { ok: true, saved: false });
     assert.equal(fs.existsSync(file), false);
+    assert.equal((await call(port, 'GET', '/api/owner/isetting-id')).code, 401);
+    assert.equal((await call(port, 'POST', '/api/owner/isetting-id', h, { deviceId: ' ABC123 ' })).code, 200);
+    assert.equal(fs.readFileSync(path.join(dir, 'isetting-id'), 'utf8').trim(), 'ABC123');
+    const gi = await call(port, 'GET', '/api/owner/isetting-id', h);
+    assert.deepEqual(gi.json, { saved: true }); assert.equal(gi.text.includes('ABC'), false);
   } finally { server.close(); }
 });

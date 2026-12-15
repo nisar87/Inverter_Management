@@ -53,9 +53,11 @@ label{display:block;margin:10px 0;font-size:14px}label input:not([type=checkbox]
 <p id="phone-out" class="small" role="status"></p>
 </section>
 <section id="isetting" class="card" aria-labelledby="isetting-title">
-<div class="bar">Inverter iSetting password</div>
-<p class="dim">Type the iSetting password of your inverter page. The server keeps it in a private file and never shows it again. Only the owner passcode session can save it.</p>
+<div class="bar">Inverter iSetting: password and device ID</div>
+<p class="dim">Type the iSetting password and the device ID of your inverter page. The server keeps it in a private file and never shows it again. Only the owner passcode session can save it.</p>
 <p id="is-state" class="small" role="status">Checking...</p>
+<p id="id-state" class="small" role="status"></p>
+<form id="id-form"><label>Device ID<input id="id-val" type="password" autocomplete="off" maxlength="64"></label> <button type="submit">Save</button> <button id="id-clear" type="button">Remove</button></form>
 <form id="is-form"><label>Password<input id="is-pass" type="password" autocomplete="off" maxlength="64"></label> <button type="submit">Save</button> <button id="is-clear" type="button">Remove</button></form>
 <p id="is-msg" class="small" role="status"></p>
 </section>
@@ -249,7 +251,9 @@ async function refreshLoads(){
 $('ld-b').onchange=refreshLoads;$('ld-th').onchange=refreshLoads;$('ld-h').onchange=refreshLoads;
 
 if(RO)$('isetting').hidden=true;
-async function refreshIs(){if(!token||RO)return;try{const r=await api('/api/owner/isetting-password');$('is-state').textContent=r.saved?'A password is saved on the server.':'No password saved yet.'}catch(_){}}
+async function refreshIs(){if(!token||RO)return;try{const r=await api('/api/owner/isetting-password');$('is-state').textContent=r.saved?'A password is saved on the server.':'No password saved yet.';const q=await api('/api/owner/isetting-id');$('id-state').textContent=q.saved?'A device ID is saved on the server.':'No device ID saved yet.'}catch(_){}}
+$('id-form').onsubmit=async e=>{e.preventDefault();const v=$('id-val').value;if(!v)return;try{const r=(await request('/api/owner/isetting-id',{deviceId:v})).json;$('id-val').value='';$('is-msg').textContent=r.saved?'Device ID saved.':(r.error||'Not saved.')}catch(_){$('is-msg').textContent='Not saved.'}refreshIs()};
+$('id-clear').onclick=async()=>{try{await request('/api/owner/isetting-id',{clear:true});$('is-msg').textContent='Device ID removed.'}catch(_){}refreshIs()};
 $('is-form').onsubmit=async e=>{e.preventDefault();const v=$('is-pass').value;if(!v)return;try{const r=(await request('/api/owner/isetting-password',{password:v})).json;$('is-pass').value='';$('is-msg').textContent=r.saved?'Saved.':(r.error||'Not saved.')}catch(_){$('is-msg').textContent='Not saved.'}refreshIs()};
 $('is-clear').onclick=async()=>{try{await request('/api/owner/isetting-password',{clear:true});$('is-msg').textContent='Removed.'}catch(_){}refreshIs()};
 show();if(token){refreshIs();refresh();refreshSeries();refreshCampaign();refreshLoads()}setInterval(()=>{if(token)refresh()},5000);setInterval(()=>{if(token){refreshCampaign();refreshLoads()}},30000);setInterval(()=>{if(token&&!range.from)refreshSeries()},60000);
