@@ -25,7 +25,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null, breaker = null}) {
+function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null, breaker = null, secretBox = null}) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
   // Owner choice: the SERVER is the one collector (phones only read from it). Set HOST_COLLECTS=1 to keep polling after phones are linked.
   const hostCollects = process.env.HOST_COLLECTS === '1';
@@ -426,6 +426,18 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
       }
       return send(res, 404, { error: 'Not found' });
     }
+    if (req.url === '/api/owner/isetting-password') {
+      // Owner passcode session only (read-only tokens never reach here). Write-only: the value is never returned or logged.
+      if (!secretBox) return send(res, 404, { error: 'Not configured' });
+      if (req.method === 'GET') return send(res, 200, secretBox.status());
+      if (req.method === 'POST') {
+        let b; try { b = JSON.parse(await readBody(req)) || {}; } catch (_) { return send(res, 400, { error: 'Bad request' }); }
+        if (b.clear === true) return send(res, 200, secretBox.clear());
+        const r = secretBox.save(b.password);
+        return send(res, r.ok ? 200 : 400, r.ok ? { saved: true } : { error: 'That password cannot be saved (1 to 64 characters, one line).' });
+      }
+      return send(res, 405, { error: 'Not allowed' });
+    }
     if (req.url.startsWith('/api/ai/intensive/')) {
       // Owner session already authenticated above. Devices have no route to authorize or stop spending.
       if (!intensive) return send(res,404,{status:'not_configured'});
@@ -562,7 +574,7 @@ if (require.main === module) {
     }
   } catch (err) { console.error('Live page not started: ' + String(err.message).slice(0, 100)); }
   const breakerHolder = { status: () => null };
-  const { server, poller, tickVendor, tickLive, tickHostAi } = create({ pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef, breaker: breakerHolder });
+  const { server, poller, tickVendor, tickLive, tickHostAi } = create({ pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef, breaker: breakerHolder, secretBox: require('./secret-box').createSecretBox({ file: e.ISETTING_PASS_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-pass') }) });
   // Grid breaker decision loop. It always runs as a dry run (records what it WOULD do). It can switch only when BREAKER_SENDER=1, a Tuya
   // cloud login file exists, and all of BREAKER_ENABLED, BREAKER_APPROVED, BREAKER_COMMANDS are "1" and BREAKER_DRYRUN is "0".
   if (e.BREAKER_RUNTIME !== '0') {
