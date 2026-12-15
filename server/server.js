@@ -575,6 +575,24 @@ if (require.main === module) {
         mapFile: path.join(stateDir, 'live-page-map.json'), repairLog: path.join(stateDir, 'live-page-repairs.jsonl'), ai };
     }
   } catch (err) { console.error('Live page not started: ' + String(err.message).slice(0, 100)); }
+  // Read-only look at the inverter iSetting page, on demand only: creating <state>/isetting-read-now makes the server read the page
+  // once with the owner-saved device ID (no password, nothing changed) and write <state>/isetting-snapshot.json (secrets hidden).
+  try {
+    const stateDirIs = path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl'));
+    const idBoxIs = require('./secret-box').createSecretBox({ file: e.ISETTING_ID_FILE || path.join(stateDirIs, 'isetting-id') });
+    const trigger = path.join(stateDirIs, 'isetting-read-now'), outFile = path.join(stateDirIs, 'isetting-snapshot.json');
+    let busy = false;
+    setInterval(async () => {
+      if (busy || !fs.existsSync(trigger)) return;
+      busy = true;
+      try {
+        try { fs.unlinkSync(trigger); } catch (_) { /* gone */ }
+        const snap = await require('./isetting-reader').readSettings({ deviceId: idBoxIs.read() });
+        fs.writeFileSync(outFile, JSON.stringify(snap, null, 1), { mode: 0o600 });
+        console.log('isetting read: ' + (snap.ok ? 'ok' : 'not ok (' + (snap.reason || snap.status) + ')'));
+      } catch (err) { console.error('isetting read failed: ' + String(err.message).slice(0, 80)); } finally { busy = false; }
+    }, 10_000);
+  } catch (err) { console.error('isetting reader not started: ' + String(err.message).slice(0, 80)); }
   const breakerHolder = { status: () => null };
   const { server, poller, tickVendor, tickLive, tickHostAi } = create({ pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef, breaker: breakerHolder, secretBox: require('./secret-box').createSecretBox({ file: e.ISETTING_PASS_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-pass') }) , idBox: require('./secret-box').createSecretBox({ file: e.ISETTING_ID_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-id') }) });
   // Grid breaker decision loop. It always runs as a dry run (records what it WOULD do). It can switch only when BREAKER_SENDER=1, a Tuya
