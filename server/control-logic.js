@@ -24,6 +24,9 @@
 // Same numbers as the phone's CommandInterlocks / EnergyDecisionEngine (maxDataAgeSec = 180, contradiction at 50 W).
 const DEFAULT_MAX_AGE_MS = 180_000;
 const CONTRADICTION_W = 50;
+// On this hybrid inverter the sun feeds the house first, so solar power follows the load and sits at or just under it.
+// 'Solar covers the load' therefore means solar >= 85% of the load (not >= 100%), plus the 500 W floor.
+const COVER = 0.85;
 const RECLOSABLE = new Set(['CONTROLLER_CONFIRMED', 'POWER_RESTORE']);
 // Settings that must exist (they come from config-sync defaults). A missing one means: hold and alert.
 const NEEDED = ['reservePct', 'runwayFloorPct', 'minRunwayMin', 'solarOnW', 'solarOffW', 'heavyExternalW', 'dwellMin', 'maxChargeA', 'baseChargeA'];
@@ -49,7 +52,7 @@ function candidate(s, c) {
 
   if (br.closed) {
     // Grid is connected. Cutting needs a stable surplus, a safe reserve, enough runway and no grid-only load.
-    const surplus = inv.solarW >= c.solarOffW && inv.solarW >= inv.loadW;
+    const surplus = inv.solarW >= c.solarOffW && inv.solarW >= inv.loadW * COVER;
     if (!surplus) return chargeRule(s, c, low, need, 'solar not enough to cut the grid');
     if (!(num(s.solarSustainedMin) && s.solarSustainedMin >= c.dwellMin)) return hold('waiting for stable sun');
     if (!num(s.externalLoadW) || s.externalLoadW < 0) return hold('external (grid-only) load unknown', [alert('warn', 'external_load_unknown', 'Pump or other grid-only load is unknown; not cutting.')]);
@@ -155,4 +158,4 @@ function decide(state, settings, now) {
   return out;
 }
 
-module.exports = { decide, runwayMin, NEEDED, DEFAULT_MAX_AGE_MS };
+module.exports = { COVER, decide, runwayMin, NEEDED, DEFAULT_MAX_AGE_MS };

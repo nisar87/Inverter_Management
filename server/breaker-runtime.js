@@ -10,13 +10,14 @@
 //   rt.status()    // small, secret-free summary for the phone / engineer
 const fs = require('fs');
 const path = require('path');
-const { decide } = require('./control-logic');
+const { decide, COVER } = require('./control-logic');
 
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
 const toNum = (v) => { const t = String(v ?? '').trim(); return /^-?\d+(\.\d+)?/.test(t) ? parseFloat(t) : null; };
 const GRID_ON_V = 180;                 // same threshold as breaker-readback.js
 const MAX_GAP_MS = 3 * 60_000;         // a gap in samples longer than this restarts the "sustained" counters
 const SAMPLE_KEEP_MS = 70 * 60_000;
+const GRACE_MS = 150_000;              // a short dip (up to 2.5 min) below the cover line does not restart the sunshine counter
 const LEASE_MS = 60_000;
 const BATTERY_MARGIN_PCT = 5;          // we treat the reported battery % as 5 points optimistic (a lower bound is what the rules want)
 
@@ -28,7 +29,7 @@ function createBreakerRuntime(opts) {
   const bankWh = num(o.bankWh) && o.bankWh > 0 ? o.bankWh : undefined;   // owner-set battery energy; unset = runway unknown = hold
   const extra = typeof o.extra === 'function' ? o.extra : () => ({});    // externalLoadW, pumpEvidence, meterReconnectAllowed, chargeA, manualOverride when known
   const samples = [];                   // { t, solarW, loadW }
-  let solarSince = null, deficitSince = null, lastSampleAt = null, lastSampledFetch = null;
+  let solarSince = null, solarFailSince = null, deficitSince = null, lastSampleAt = null, lastSampledFetch = null;
   let persisted = { lastSwitchAtMs: now(), cutByUs: false, transitions: [] };   // after a restart we wait one dwell before any switch
   try { if (o.stateFile) persisted = { ...persisted, ...JSON.parse(fs.readFileSync(o.stateFile, 'utf8')) }; } catch (e) { /* first run */ }
   const save = () => { if (!o.stateFile) return; try { fs.mkdirSync(path.dirname(o.stateFile), { recursive: true, mode: 0o700 }); fs.writeFileSync(o.stateFile + '.tmp', JSON.stringify(persisted), { mode: 0o600 }); fs.renameSync(o.stateFile + '.tmp', o.stateFile); } catch (e) { /* best effort */ } };
@@ -58,9 +59,10 @@ function createBreakerRuntime(opts) {
     lastSampleAt = t;
     samples.push({ t, solarW, loadW });
     while (samples.length && t - samples[0].t > SAMPLE_KEEP_MS) samples.shift();
-    const surplus = solarW >= settings.solarOffW && solarW >= loadW;
+    const surplus = solarW >= settings.solarOffW && solarW >= loadW * COVER;
     const deficit = solarW <= settings.solarOnW && loadW > solarW;
-    solarSince = surplus ? (solarSince ?? t) : null;
+    if (surplus) { solarSince = solarSince ?? t; solarFailSince = null; }
+    else { solarFailSince = solarFailSince ?? t; if (t - solarFailSince > GRACE_MS) solarSince = null; }
     deficitSince = deficit ? (deficitSince ?? t) : null;
   }
 
@@ -127,7 +129,9 @@ function createBreakerRuntime(opts) {
       }
       const decision = decide(state, settings, t);
       last = { at: t, action: decision.action, amps: decision.amps, reason: decision.reason, wouldHaveDone: decision.wouldHaveDone, alerts: (decision.alerts || []).slice(0, 5) };
-      logChange({ at: t, action: decision.action, reason: decision.reason, wouldHaveDone: decision.wouldHaveDone, flags: { enabled: state.enabled, approved: state.breakerSwitchingApproved } });
+      logChange({ at: t, action: decision.action, reason: decision.reason, wouldHaveDone: decision.wouldHaveDone, flags: { enabled: state.enabled, approved: state.breakerSwitchingApproved },
+        // The numbers behind the decision, so a hold can be explained afterwards (no secrets here).
+        inputs: { solarW: state.inverter.solarW, loadW: state.inverter.loadW, battPct: state.batteryLowPct, sunMin: Math.round(state.solarSustainedMin * 10) / 10, gridIn: state.breaker.closed, extW: state.externalLoadW, pump: state.pumpEvidence } });
       if (sender && decision.action !== 'hold' && faultOnDisk()) {
         last.sent = { outcome: 'refused', reason: 'fault remembered from before; owner must check the breaker and clear it' };
       } else if (sender && decision.action !== 'hold') {
