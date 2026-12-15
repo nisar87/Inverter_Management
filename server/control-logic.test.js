@@ -270,3 +270,12 @@ test('decide does not mutate its inputs', () => {
   run(st, set);
   assert.equal(JSON.stringify([st, set]), a);
 });
+
+test('hybrid inverter: solar that follows the load (just under it) still counts as covering it', () => {
+  // Real morning data (15 Dec): solar 1820 W, load 1750-1900 W. The old "solar >= load" rule never held for ten minutes in a row.
+  const mk = (solarW, loadW) => base({ inverter: { ageMs: 1, solarW, loadW, gridInputPresent: true } });
+  assert.equal(run(mk(1800, 1900)).action, 'cut_grid');          // 95% of the load
+  assert.equal(run(mk(1700, 1900)).action, 'cut_grid');          // 89%
+  assert.equal(run(mk(1500, 1900)).action, 'hold');              // 79%: the grid is still doing real work
+  assert.equal(run(mk(450, 400)).action, 'hold');                // under the 500 W floor
+});

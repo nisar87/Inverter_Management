@@ -147,3 +147,24 @@ test('error codes stay readable while token-like strings are hidden', () => {
   assert.match(safeError(new Error('commands_not_implemented_for_safety')), /commands_not_implemented_for_safety/);
   assert.doesNotMatch(safeError(new Error('bad token Abcdef0123456789Abcdef0123456789Zz')), /Abcdef0123/);
 });
+
+test('a short dip below the cover line does not restart the sunshine counter, a long one does', async () => {
+  const { createBreakerRuntime } = require('../breaker-runtime');
+  let t = Date.parse('2026-12-15T05:00:00Z'); let fetched = t;
+  let pv = '1800', load = '1900';
+  const rt = createBreakerRuntime({
+    getLatest: () => ({ fetchedAt: fetched, data: { PV_Watt: pv, Output_Load_W: load, Batt_Status: '90', AC_Volt: '230', AC_Watt: '650' } }),
+    getSettings: () => ({ reservePct: 45, runwayFloorPct: 20, minRunwayMin: 120, solarOnW: 400, solarOffW: 500, heavyExternalW: 1500, dwellMin: 10, maxChargeA: 40, baseChargeA: 10, maxTransitionsPerHour: 4 }),
+    stateFile: require('path').join(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'rt-')), 'rt.json'),
+    flags: {}, now: () => t, bankWh: 5520, extra: () => ({}),
+  });
+  const step = async (min, p, l) => { t += min * 60_000; fetched = t; pv = p; load = l; await rt.tick(); return rt.snapshot().state.solarSustainedMin; };
+  await step(0, '1800', '1900');
+  let m = await step(1, '1800', '1900');
+  m = await step(1, '1000', '1900');              // one-minute dip
+  m = await step(1, '1800', '1900');
+  assert.ok(m >= 3, 'counter kept running after a short dip, got ' + m);
+  await step(1, '1000', '1900'); await step(1, '1000', '1900'); await step(1, '1000', '1900'); await step(1, '1000', '1900');
+  m = await step(1, '1800', '1900');              // dip longer than 2.5 minutes restarts it
+  assert.ok(m < 1, 'counter restarted after a long dip, got ' + m);
+});
