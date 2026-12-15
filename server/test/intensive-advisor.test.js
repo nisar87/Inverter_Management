@@ -153,3 +153,17 @@ test('provider errors and unknown charged reservations cannot authorize retries'
   assert.equal(repeat.retrySafe,undefined);assert.equal(f.calls,1);
   assert.equal(f.campaign.status().uncertain,1);
 });
+
+test('the AI is given the owner-stated facts (battery, inverter, limits, tariff, outages) and no private identifiers',async t=>{
+  let seen=null;
+  const f=fixture(t,async req=>{seen=req.system;return reply();});
+  f.observe();
+  assert.equal((await f.consult()).status,'ok');
+  assert.match(seen,/OWNER-STATED FACTS/);
+  assert.match(seen,/2 x Phoenix TX-2500/);
+  assert.match(seen,/24 V/);
+  assert.match(seen,/must NOT list them as missing/);
+  assert.match(seen,/40 A maximum, 10 A normal/);
+  assert.match(seen,/grid outages are frequent/);
+  assert.ok(!/ABC123DEF456|coordinates|latitude|longitude/i.test(seen));
+});

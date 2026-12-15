@@ -7,6 +7,23 @@ const { validEvent } = require('./intensive-events');
 const { OUTCOME_TYPES } = require('./intensive-outcomes');
 const { TYPE:RECOVERY_TYPE } = require('./intensive-recovery');
 const { sanitizeConsultation, parseConsultation2, CONSULT2_SYSTEM, CONSULT2_SCHEMA, CONSULT2_VERSION, ESSENTIAL_TRIGGERS } = require('./ai-advisor');
+// Facts the owner told us (knowledge/system-profile.json). Without them the AI answered every time that battery type, capacity,
+// outages, tariff and limits were "missing", although the owner had given them. They are given as stated facts, never as measurements.
+function ownerFacts() {
+  try {
+    const f = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'knowledge', 'system-profile.json'), 'utf8'));
+    const b = f.battery || {}, i = f.inverter || {}, pv = f.pv || {}, l = f.ownerLimits || {}, st = f.settingsSeen_2026_12_08 || {}, m = f.meters || {};
+    return ' OWNER-STATED FACTS (told by the owner or read from his inverter page; they are not measurements, but you may rely on them and must NOT list them as missing information): ' +
+      `battery bank ${b.count} x ${b.model} (${b.unitVolt} V, ${b.ahEach} Ah each) in ${b.wiring} = ${b.bankVolt} V, ${b.type}, ${b.ageNote}; ` +
+      `inverter ${i.model}, ${i.ratedW} W, max PV input ${i.maxPvInputV} V; ${pv.panels} PV panels of about ${pv.wattEach} W (${pv.ageYears} years old), peak seen about ${pv.peakSeenW} W; ` +
+      `charge current limits ${l.chargeCurrentMaxA} A maximum, ${l.chargeCurrentBaseA} A normal; inverter settings seen on 8 Dec 2026: bulk ${st.bulkV} V, float ${st.floatV} V, cut-off ${st.cutOffV} V, ` +
+      `back to grid ${st.backToGridV} V, back to battery ${st.backToDischargeV} V, output priority ${st.outputSourcePriority}, charger priority ${st.chargerSourcePriority}; ` +
+      `two utility meters with a ${m.limitUnitsPerMeter}-unit limit each (about ${m.billedCeilingDesired} billed ceiling wanted), tariff setting about 30 PKR per unit; ` +
+      'a water pump of about 2500 W runs from the grid only, outside the inverter; the house is in northern Punjab, Pakistan (UTC+5) and grid outages are frequent; ' +
+      'owner priorities in order: backup reserve, battery life, then the electricity bill. A fixed-rule controller switches the grid breaker; you only advise and never command equipment.';
+  } catch (_) { return ''; }
+}
+const OWNER_FACTS = ownerFacts();
 const PHASE_FOCUS = Object.freeze({
   household_discovery: 'Prioritize observed household demand, generation, grid availability, missing readings and uncertain patterns.',
   battery_and_charging: 'Prioritize measured battery response, reserve uncertainty, recovery and expected solar availability. Never infer unknown temperature, capacity or battery health.',
@@ -57,7 +74,7 @@ class IntensiveAdvisor {
     const key=observedEvent?event.key:daily?'il:'+createHash('sha256').update(JSON.stringify([status.campaignId,'daily',reviewDay])).digest('hex').slice(0,56):fingerprint(clean,equipmentEpoch,status.phase);
     const focus = PHASE_FOCUS[status.phase];
     if (!focus) return deny('invalid_campaign_phase');
-    const system = CONSULT2_SYSTEM + ' Campaign priority: ' + focus +
+    const system = CONSULT2_SYSTEM + OWNER_FACTS + ' Campaign priority: ' + focus +
       ' Significant anomalies take precedence regardless of phase. Distinguish measured observations from hypotheses and unresolved uncertainty. ' +
       'Use only the supplied evidence and existing bounded principle kinds. Do not generate duplicate proposals or invent missing facts. '+
       'observed* fields summarize up to 30 accepted minutes; context* fields summarize up to six hours of current-generation, current-equipment samples. WindowMinutes is the number of possible minute buckets, and per-field counts are coverage. SampleKwh/SampleAh are integrals of recorded minute samples only, not extrapolated totals. Grid present means reported AC voltage at least 80 V, absent means exactly zero, and other or missing readings are uncertain; this is not evidence of a safe switching condition. GridPresentCharge and GridAbsentDischarge describe coincident readings, not proof of energy source or battery capacity. planning* fields are controller forecast/plan estimates, not measured outcomes. Compare forecasts and simulated alternatives only as estimates unless actual comparable evidence is supplied. finance* fields are the existing controller-published, server-fenced conditional billing-period projection. EstimatedUsedKwh and scenario Kwh are model inputs/estimates, not independently verified utility use; EnergyPkr and BasePkr are partial modelled charges in Pakistani rupees, not total payable, verified tariff savings or authority to switch meters. A missing base charge means unavailable, not zero. DaysUntilReading counts local dates. Never invent taxes, tariffs, actual bills or budget savings. '+
