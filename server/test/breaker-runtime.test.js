@@ -168,3 +168,11 @@ test('a short dip below the cover line does not restart the sunshine counter, a 
   m = await step(1, '1800', '1900');              // dip longer than 2.5 minutes restarts it
   assert.ok(m < 1, 'counter restarted after a long dip, got ' + m);
 });
+test('events lists real actions only, newest first, never holds',()=>{
+  const fs=require('fs'),os=require('os'),path=require('path');
+  const f=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'ev-')),'d.jsonl');
+  fs.writeFileSync(f,[{at:1,action:'hold',reason:'a'},{at:2,action:'cut_grid',reason:'sun'},{at:3,action:'hold',reason:'b'},{at:4,action:'restore_grid',reason:'low'}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  const rt=require('../breaker-runtime').createBreakerRuntime({getLatest:()=>null,getSettings:()=>({}),stateFile:path.join(path.dirname(f),'s.json'),logFile:f,flags:{},now:()=>10,bankWh:5000,extra:()=>({})});
+  const e=rt.events(10);
+  assert.deepEqual(e.map(x=>x.action),['restore_grid','cut_grid']);
+});

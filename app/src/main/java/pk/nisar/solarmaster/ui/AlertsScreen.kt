@@ -36,7 +36,7 @@ fun AlertsScreen(v: Int) {
     var editRule by remember { mutableStateOf<Rule?>(null) }
 
     LaunchedEffect(sub) {
-        if (sub == 1 && faults == null) {
+        if (sub == 1 && faults == null && pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull() == null) {
             try { faults = withContext(Dispatchers.IO) { SolarApi.faults("this_month", false) } }
             catch (e: Exception) { faultErr = e.message }
         }
@@ -63,7 +63,7 @@ fun AlertsScreen(v: Int) {
                     TextButton(onClick = { Store.clearAlerts() }) { Text("Clear log") }
                 }
             }
-            1 -> {
+            1 -> if (pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull() != null) ServerOutages() else {
                 val f = faults
                 if (faultErr != null) Text(faultErr ?: "", color = C.danger)
                 else if (f == null) Text("Loading…", color = C.dim)

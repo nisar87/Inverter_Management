@@ -42,3 +42,28 @@ test('series keeps every vendor field, averaged into slots, and ignores junk',()
   const s=series(log.between(T0,T0+9*M),5);
   assert.ok(s.length<=5&&s.length>=1);assert.equal(s[0].Batt_Volt,27);
 });
+test('usage adds up kWh for today, yesterday and month and reports gaps as missing',()=>{
+  const {usage}=require('../load-events');
+  const DAY=86400000,off=300*60000;
+  const now=Math.floor((T0+off)/DAY)*DAY-off+12*3600000; // noon local, same day as T0 start
+  const day0=now-12*3600000;
+  const pts=[];
+  for(let t=day0-DAY;t<=now;t+=M)pts.push({t,load:1000,pv:500});
+  const u=usage(pts,now,300);
+  assert.equal(u.today.loadKwh,12);assert.equal(u.today.solarKwh,6);
+  assert.equal(u.yesterday.loadKwh,24);
+  assert.ok(u.month.hasData);
+  // a 3 hour hole is missing time, not zero use
+  const holes=pts.filter(p=>p.t<day0+3600000||p.t>day0+4*3600000);
+  const h=usage(holes,now,300);
+  assert.ok(h.today.missingMin>=170&&h.today.loadKwh<12);
+  assert.equal(usage([],now,300).today.hasData,false);
+});
+test('grid outages are runs of low AC volts, short blips and missing data are ignored',()=>{
+  const {gridOutages}=require('../load-events');
+  const pts=[];
+  for(let i=0;i<30;i++)pts.push({t:T0+i*M,load:1,pv:0,row:{AC_Volt:(i>=5&&i<15)||i===20?0:230}});
+  const o=gridOutages(pts);
+  assert.equal(o.length,1);assert.equal(o[0].minutes,10);assert.equal(o[0].start,T0+5*M);
+  assert.deepEqual(gridOutages([{t:T0,load:1,pv:0,row:{}},{t:T0+M,load:1,pv:0,row:{}}]),[]);
+});

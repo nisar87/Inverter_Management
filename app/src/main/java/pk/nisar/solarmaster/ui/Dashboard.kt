@@ -145,6 +145,7 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         HomeHero(power, hold.shown(bad, now))
         PowerFlowCard(power,status?.gridOn)
         BatteryStrip(power)
+        UsageCard()
         HomeNotice() // ONE box, shown only when something really needs the owner
         // Everything else is one tap away. The front shows the picture, the battery and one status line.
         var details by rememberSaveable{mutableStateOf(false)}

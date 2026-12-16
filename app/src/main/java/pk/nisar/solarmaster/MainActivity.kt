@@ -138,7 +138,7 @@ fun Root(startTab: Int = 0, startSub: Int = 0, startSettings: Boolean = false) {
                 else when (tab) {
                     0 -> DashboardScreen(v, onSettings = { settingsOpen = true }, onMeters = { energyStart = 0; tab = 1 }, onMaintenance = { activityStart = 4; tab = 2 }, onForecast = { energyStart = 2; tab = 1 }, onBattery = { energyStart = 3; tab = 1 })
                     1 -> EnergyArea(v, onGear = { settingsOpen = true }, startTab = energyStart)
-                    3 -> ServerWebScreen()
+                    3 -> LiveScreen()
                     else -> ActivityArea(v, onGear = { settingsOpen = true }, startTab = activityStart)
                 }
             } }
