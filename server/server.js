@@ -12,7 +12,7 @@ const { Sessions } = require('./auth');
 const { Poller, summary } = require('./poller');
 const { LivePage, liveOrigin, createRepairAi } = require('./live-page');
 const { HostAi } = require('./host-ai');
-const { LoadLog, report: loadReport, series: loadSeries } = require('./load-events');
+const { LoadLog, usage: loadUsage, gridOutages, report: loadReport, series: loadSeries } = require('./load-events');
 const { Pairing } = require('./pairing');
 const { AiBudget, validCap } = require('./ai-budget');
 const { Authority } = require('./authority');
@@ -285,6 +285,8 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
       // from device ids. All enrolled phones can read, only the current master
       // may append; reauthenticate after the body arrives.
       // Graph data for phones: the same averaged series the page draws, so a phone never asks the inverter service for a chart.
+      if (req.method === 'GET' && req.url === '/api/device/usage') return send(res, 200, { now: (now || Date.now)(), ...loadUsage(loadLog.points, (now || Date.now)()) });
+      if (req.method === 'GET' && req.url === '/api/device/events') return send(res, 200, { now: (now || Date.now)(), switches: breaker && breaker.events ? breaker.events(50) : [], outages: gridOutages(loadLog.points) });
       if (req.method === 'GET' && req.url.startsWith('/api/device/series')) {
         const q = new URL(req.url, 'http://x').searchParams, nowMs = (now || Date.now)();
         const mins = Math.min(1440, Math.max(5, Number(q.get('minutes')) || 60));
@@ -389,7 +391,7 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
       }
       return send(res, 404, { error: 'Not found' });
     }
-    const readOnlyOk = req.method === 'GET' && /^\/api\/(status|summary|history|series|loads)(\?|$)/.test(req.url) && sessions.validReadOnly(tokenOf(req));
+    const readOnlyOk = req.method === 'GET' && /^\/api\/(status|summary|history|series|loads|usage|events)(\?|$)/.test(req.url) && sessions.validReadOnly(tokenOf(req));
     if (req.url.startsWith('/api/') && !readOnlyOk && !sessions.valid(tokenOf(req))) return send(res, 401, { error: 'Sign in first' });
     if (req.method === 'GET' && req.url === '/api/status')
       return send(res, 200, { status: poller.latest, error: poller.error, pausedUntil: poller.pausedUntil, live: poller.live, breaker: breaker ? breaker.status() : null });
@@ -403,6 +405,8 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
       const pts = loadLog.between(from, to);
       return send(res, 200, { from, to, samples: pts.length, firstAt: loadLog.points.length ? loadLog.points[0].t : null, series: loadSeries(pts) });
     }
+    if (req.method === 'GET' && req.url === '/api/usage') return send(res, 200, { now: (now || Date.now)(), ...loadUsage(loadLog.points, (now || Date.now)()) });
+    if (req.method === 'GET' && req.url === '/api/events') return send(res, 200, { now: (now || Date.now)(), switches: breaker && breaker.events ? breaker.events(50) : [], outages: gridOutages(loadLog.points) });
     if (req.method === 'GET' && req.url.startsWith('/api/loads')) {
       const q = new URL(req.url, 'http://x').searchParams;
       return send(res, 200, loadReport(loadLog, { hours: q.get('hours'), thresholdW: q.get('threshold'), bucketMin: q.get('bucket') }));
@@ -664,6 +668,7 @@ if (require.main === module) {
         setInterval(() => { try { alerter.watch(rt.status()); } catch (_) { /* alerts must never stop the loop */ } }, 10_000);
       }
       breakerHolder.status = () => ({ ...rt.status(), tuya: tuyaConnector ? tuyaConnector.health() : null });
+      breakerHolder.events = (n) => rt.events(n);
       setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
       // One short line every 5 minutes so the engineer can see the loop and Tuya without a passcode (no secrets in it).
       const brief = () => { try { const st = breakerHolder.status(); const t = st.tuya;

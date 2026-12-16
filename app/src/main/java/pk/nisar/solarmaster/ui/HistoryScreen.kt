@@ -68,6 +68,7 @@ fun HistoryScreen(v: Int) {
     }
 
     Screen("Energy", "Power graph and daily energy") {
+        UsageCard()
         SegmentedTabs(listOf("This cycle", "This month", "All saved"), range, 0.dp) { range = it }
         Spacer(Modifier.height(12.dp))
         Section("Power now and before")
@@ -153,7 +154,7 @@ private fun DayBars(days: List<DayUsage>) {
 }
 
 @Composable
-private fun PowerChart(pts: List<ChartPoint>, table: Boolean) {
+internal fun PowerChart(pts: List<ChartPoint>, table: Boolean) {
     fun clock(t: String): String = t.substringAfterLast(' ').take(5)
     val loadMax = pts.map { it.loadW }.filter { it.isFinite() }.maxOrNull()
     val pvMax = pts.map { it.pvW }.filter { it.isFinite() }.maxOrNull()
@@ -221,7 +222,7 @@ private fun PowerChart(pts: List<ChartPoint>, table: Boolean) {
 }
 
 /** Graph points from the owner's server (already stored there), so the app makes no inverter-service request for a chart. */
-private fun serverChart(link: pk.nisar.solarmaster.core.DeviceLink, minutes: Int): List<pk.nisar.solarmaster.data.ChartPoint> {
+internal fun serverChart(link: pk.nisar.solarmaster.core.DeviceLink, minutes: Int): List<pk.nisar.solarmaster.data.ChartPoint> {
     val rows = link.serverSeries(minutes).value ?: throw Exception("Your server is not reachable.")
     val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
     return rows.map { r -> pk.nisar.solarmaster.data.ChartPoint(fmt.format(java.util.Date(r[0].toLong())), r[1].toFloat(), r[2].toFloat(), r[3].toFloat(), r[4].toFloat()) }

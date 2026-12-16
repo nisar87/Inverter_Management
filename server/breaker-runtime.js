@@ -177,7 +177,19 @@ function createBreakerRuntime(opts) {
   /** Written BEFORE a manual OFF is sent (true) and undone if nothing was sent (false). */
   function markCut(v) { persisted.cutByUs = v === true; save(); }
   function afterManual() { noteFault(); }
-  return { tick, status, snapshot, noteManual, faulted, markCut, afterManual, _state: () => ({ persisted, samples }) };
+  /** The last real actions (cuts, restores, charge changes, test), newest first. Holds are left out: they are not something the system did. */
+  function events(limit = 50) {
+    if (!o.logFile) return [];
+    let lines; try { lines = fs.readFileSync(o.logFile, 'utf8').split('\n'); } catch (e) { return []; }
+    const out = [];
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
+      let e; try { e = JSON.parse(lines[i]); } catch (_) { continue; }
+      if (!e || !Number.isFinite(e.at) || !e.action || e.action === 'hold') continue;
+      out.push({ at: e.at, action: String(e.action).slice(0, 30), reason: String(e.reason || '').slice(0, 160), inputs: e.inputs && typeof e.inputs === 'object' ? e.inputs : null });
+    }
+    return out;
+  }
+  return { tick, status, events, snapshot, noteManual, faulted, markCut, afterManual, _state: () => ({ persisted, samples }) };
 }
 
 module.exports = { createBreakerRuntime };

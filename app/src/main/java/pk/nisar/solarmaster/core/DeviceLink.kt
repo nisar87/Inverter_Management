@@ -14,6 +14,13 @@ data class HttpReply(val code: Int, val body: String)
 interface Transport { @Throws(IOException::class) fun call(method: String, path: String, deviceToken: String?, jsonBody: String?): HttpReply }
 
 /** [value] is set only for a 2xx answer that parsed. [code] 0 means the server could not be reached. */
+/** Units used and solar made for one period, from the server's minute record. [missingMin] is time with no reading, never counted as zero. */
+data class UsagePeriod(val loadKwh: Double, val solarKwh: Double, val missingMin: Int, val hasData: Boolean)
+data class ServerUsage(val today: UsagePeriod, val yesterday: UsagePeriod, val month: UsagePeriod)
+data class ServerSwitch(val at: Long, val action: String, val reason: String)
+data class ServerOutage(val start: Long, val end: Long, val minutes: Int)
+data class ServerEvents(val switches: List<ServerSwitch>, val outages: List<ServerOutage>)
+
 data class LinkResult<T>(val value: T?, val code: Int, val reason: String?) {
     val ok: Boolean get() = value != null && code in 200..299
     /** The request may have reached the server (a timeout or a dropped connection after the TLS handshake). */
@@ -259,6 +266,20 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
             fun v(k: String) = if (o.has(k) && !o.isNull(k)) o.optDouble(k, Double.NaN) else Double.NaN
             doubleArrayOf(o.optDouble("t", 0.0), v("Output_Load_W"), v("PV_Watt"), v("Batt_Volt"), v("AC_Volt"))
         }
+    }
+
+    fun serverUsage(): LinkResult<ServerUsage> = call("GET", "/api/device/usage", null) { j ->
+        fun p(k: String): UsagePeriod? = j.optJSONObject(k)?.let { UsagePeriod(it.optDouble("loadKwh", 0.0), it.optDouble("solarKwh", 0.0), it.optInt("missingMin", 0), it.optBoolean("hasData", false)) }
+        val a = p("today"); val b = p("yesterday"); val c = p("month")
+        if (a == null || b == null || c == null) null else ServerUsage(a, b, c)
+    }
+
+    /** Real breaker actions and grid outages, newest first. The server leaves out "keep as is" lines. */
+    fun serverEvents(): LinkResult<ServerEvents> = call("GET", "/api/device/events", null) { j ->
+        val sw = j.optJSONArray("switches") ?: JSONArray(); val og = j.optJSONArray("outages") ?: JSONArray()
+        ServerEvents(
+            (0 until sw.length()).map { sw.getJSONObject(it) }.map { ServerSwitch(it.optLong("at"), it.optString("action"), it.optString("reason")) },
+            (0 until og.length()).map { og.getJSONObject(it) }.map { ServerOutage(it.optLong("start"), it.optLong("end"), it.optInt("minutes")) })
     }
 
     fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =

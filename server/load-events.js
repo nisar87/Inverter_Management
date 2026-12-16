@@ -3,7 +3,7 @@
 // A small append-only file keeps one sample per minute for up to 60 days, so the report is not
 // lost when the server restarts. Heavy load = load at or above a threshold (watts) for a while.
 const fs = require('fs');
-const DAY = 86400000, KEEP_MS = 14 * DAY, GAP_MS = 5 * 60000;
+const DAY = 86400000, KEEP_MS = 40 * DAY, GAP_MS = 5 * 60000;
 // Vendor fields kept for the charts (numbers only). Anything else is ignored.
 const FIELDS = ['AC_Volt','AC_Freq','AC_Watt','AC_Amp','Output_Volt','Output_Freq','PV_Volt','PV_Watt','PV_Amp','PV_Efi',
   'Output_Load_W','Output_Load_VA','Output_Load_P','Output_Load_A','Batt_Volt','Batt_Status','Batt_Charge_A','Batt_Charge_W',
@@ -120,4 +120,50 @@ function report(log, { hours = 24, thresholdW = 1500, tzOffsetMin = 300, bucketM
   };
 }
 
-module.exports = { LoadLog, heavyEpisodes, hourly, downsample, buckets, series, pickRow, FIELDS, report };
+
+/** Units (kWh) used and solar made today, yesterday and this month, from the minute samples.
+ *  Time between two samples counts only when they are 5 minutes apart or less; longer gaps are
+ *  reported as missing minutes, never as zero use. tzOffsetMin is the local offset (Pakistan = 300). */
+function usage(points, nowMs, tzOffsetMin = 300) {
+  const off = tzOffsetMin * 60000;
+  const dayStart = ms => Math.floor((ms + off) / DAY) * DAY - off;
+  const t0 = dayStart(nowMs);
+  const d = new Date(nowMs + off);
+  const m0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - off;
+  const bounds = { today: [t0, nowMs], yesterday: [t0 - DAY, t0], month: [m0, nowMs] };
+  const out = {};
+  for (const [k, [from, to]] of Object.entries(bounds)) {
+    let load = 0, pv = 0, covered = 0;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      if (b.t <= from || a.t >= to) continue;
+      const dt = b.t - a.t;
+      if (dt > GAP_MS) continue;
+      const s = Math.max(a.t, from), e = Math.min(b.t, to);
+      if (e <= s) continue;
+      const h = (e - s) / 3600000;
+      load += (a.load + b.load) / 2 * h; pv += ((a.pv || 0) + (b.pv || 0)) / 2 * h; covered += e - s;
+    }
+    const span = to - from;
+    out[k] = { loadKwh: +(load / 1000).toFixed(2), solarKwh: +(pv / 1000).toFixed(2),
+      missingMin: Math.max(0, Math.round((span - covered) / 60000)), hasData: covered > 0 };
+  }
+  out.since = points.length ? points[0].t : null;
+  return out;
+}
+
+/** Times the grid was gone: runs of at least minMin minutes with AC input under 100 V. Missing minutes never count as outage. */
+function gridOutages(points, minMin = 3, limit = 40) {
+  const out = []; let cur = null;
+  const close = () => { if (cur && cur.n >= minMin) out.push({ start: cur.start, end: cur.end, minutes: Math.round((cur.end - cur.start) / 60000) + 1 }); cur = null; };
+  for (const p of points) {
+    const v = p.row && p.row.AC_Volt;
+    if (v == null) { close(); continue; }
+    if (v < 100) { if (cur && p.t - cur.end > GAP_MS) close(); if (!cur) cur = { start: p.t, end: p.t, n: 0 }; cur.end = p.t; cur.n++; }
+    else close();
+  }
+  close();
+  return out.slice(-limit).reverse();
+}
+
+module.exports = { gridOutages, usage, LoadLog, heavyEpisodes, hourly, downsample, buckets, series, pickRow, FIELDS, report };

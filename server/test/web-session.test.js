@@ -59,6 +59,11 @@ test('phones read graph points and the inverter record from the server with the 
     assert.equal((await call(port, 'GET', '/api/device/series?minutes=60', {})).code, 401);
     const s = await call(port, 'GET', '/api/device/series?minutes=60', { 'x-device-token': en.token });
     assert.equal(s.code, 200); assert.ok(Array.isArray(s.json.series));
+    assert.equal((await call(port, 'GET', '/api/device/usage', {})).code, 401);
+    const u = await call(port, 'GET', '/api/device/usage', { 'x-device-token': en.token });
+    assert.equal(u.code, 200); assert.ok(u.json.today && u.json.yesterday && u.json.month);
+    const ev = await call(port, 'GET', '/api/device/events', { 'x-device-token': en.token });
+    assert.equal(ev.code, 200); assert.ok(Array.isArray(ev.json.switches) && Array.isArray(ev.json.outages));
     assert.equal((await call(port, 'GET', '/api/device/vendor/status', { 'x-device-token': en.token })).code, 200);
   } finally { server.close(); }
 });
