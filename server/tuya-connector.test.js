@@ -291,3 +291,17 @@ test('a failing transport command is recorded as error without secrets', async (
   assert.strictEqual(r.outcome, 'error');
   assert.ok(!fs.readFileSync(path.join(dir, 'command-ledger.jsonl'), 'utf8').includes('FAKE_REFRESH_TOKEN_0000'));
 });
+
+test('default poll interval keeps a changing reading fresh (no stale gaps between polls)', async () => {
+  const clock = fakeClock();
+  let n = 0;
+  const transport = fakeTransport({ async fetchStatus() { n++; return { online: true, status: { phase_a: n % 2 ? 'CXYACKwAAdU=' : 'CXYACKwAAdY=' } }; } });
+  const { c } = make({ clock, transport, opts: { maxAgeMs: 45000 } });
+  let staleChecks = 0;
+  for (let i = 0; i < 30; i++) {            // the server calls poll() every 20 s
+    await c.poll();
+    if (!c.getLatest().values.phase_a.fresh) staleChecks++;
+    for (const step of [5000, 5000, 5000, 5000]) { clock.add(step); if (!c.getLatest().values.phase_a.fresh) staleChecks++; }
+  }
+  assert.strictEqual(staleChecks, 0);
+});

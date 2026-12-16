@@ -124,6 +124,8 @@ function createConnector(opts) {
     circuitOpenMs: o.circuitOpenMs || 5 * 60 * 1000,
     degradedAfter: o.degradedAfter || 1,
   };
+  // Poll often enough that a reading is always younger than maxAgeMs; a slower poll left the data stale most of the time (grid-only load 'unknown').
+  const pollEveryMs = o.pollMs || Math.min(120000, Math.floor(cfg.maxAgeMs / 3));
   const ledger = new Ledger(path.join(o.stateDir, 'command-ledger.jsonl'), clock);
 
   // persisted state: token info + highest fencing token handed out
@@ -212,7 +214,7 @@ function createConnector(opts) {
         setReading(code, value, useTs, 'rest');
       }
       fails = 0; lastError = null; circuitOpenUntil = 0; lastOkAt = now;
-      nextPollAt = now + (o.pollMs || 120000);
+      nextPollAt = now + pollEveryMs;
       return { ok: true };
     } catch (err) {
       return { ok: false, retryInMs: onFailure(err), error: lastError };
