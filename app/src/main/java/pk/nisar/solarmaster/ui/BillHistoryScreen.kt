@@ -23,6 +23,10 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.BillCameraFiles
+import pk.nisar.solarmaster.core.IescoBillQr
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.android.gms.code.scanner.GmsBarcodeScannerOptions
+import com.google.android.gms.code.scanner.GmsBarcodeScanning
 import pk.nisar.solarmaster.data.BillScanException
 import pk.nisar.solarmaster.data.BillScanner
 import pk.nisar.solarmaster.data.LocalBillScan
@@ -245,6 +249,26 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null && !busy && !Demo.on && old==null){clearPhoto();scanUri(uri)}
     }
+    val activity=LocalContext.current
+    fun scanQr() {
+        if(busy || Demo.on || old!=null)return
+        clearPhoto();clearDraft();message=""
+        val options=GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        GmsBarcodeScanning.getClient(activity,options).startScan()
+            .addOnSuccessListener{code->
+                val draft=code.rawValue?.let(IescoBillQr::parse)
+                if(draft==null){message="That QR is not an IESCO electricity bill QR.";return@addOnSuccessListener}
+                fields.putAll(draft.fields);identityFields.putAll(draft.identity)
+                fields.putIfAbsent("Reading date",MeterAccounting.date(System.currentTimeMillis()).toString())
+                BillIdentity.normalize(BillIdentity.CONSUMER,identityFields[BillIdentity.CONSUMER].orEmpty())?.let{c->
+                    val serial=Store.s("bill_serial_"+c,"")
+                    if(serial.isNotBlank())identityFields[BillIdentity.SERIAL]=serial
+                }
+                status="Unknown";provenance="confirmed_text";ambiguous=draft.ambiguous;scanWarnings=draft.warnings
+                message=if(identityFields[BillIdentity.SERIAL].isNullOrBlank())"Bill read. Type the meter number once from the meter or bill. The app remembers it." else "Bill read. Check the amount against the paper bill."
+            }
+            .addOnFailureListener{message="The scanner could not start. Check that Google Play services is up to date, then try again."}
+    }
     val canRoute=route!=null && route.slot!=null && route.status in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER) &&
         (!route.existingHistory || associationChecked)
     val maySave=BillIdentityRepository.mayRecord() && (old!=null || (identityKey!=null && canRoute))
@@ -253,14 +277,10 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
         Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             if(old==null) {
                 if(captured==null) {
-                    Button(onClick={takePhoto()},enabled=!busy && pendingCamera==null && !Demo.on,modifier=Modifier.fillMaxWidth()){
-                        Text("Take bill photo")
+                    Button(onClick={scanQr()},enabled=!busy && !Demo.on,modifier=Modifier.fillMaxWidth()){
+                        Text("Scan bill QR")
                     }
-                    Text("Lay the bill flat, use good light and include all four corners.",color=C.dim,fontSize=T.cap)
-                    OutlinedButton(onClick={picker.launch(arrayOf("application/pdf","image/*"))},
-                        enabled=!busy && pendingCamera==null && !Demo.on,modifier=Modifier.fillMaxWidth()){
-                        Text("Choose PDF or saved photo")
-                    }
+                    Text("Point the camera at the QR code printed on the bill. Nothing is uploaded.",color=C.dim,fontSize=T.cap)
                 } else {
                     val name=captured
                     val image=preview
@@ -271,9 +291,8 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                         },retake={takePhoto()},cancel={clearPhoto()},enabled=!busy)
                     else LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
                 }
-                Text("On-device OCR. Solar Master does not upload bill photos; the OCR SDK may send diagnostic metrics.",color=C.dim,fontSize=T.cap)
-                TextButton(onClick={paste=!paste},enabled=!busy && captured==null && pendingCamera==null){
-                    Text("Import labelled text instead")
+                                TextButton(onClick={paste=!paste},enabled=!busy && captured==null && pendingCamera==null){
+                    Text("Paste bill text instead")
                 }
             }
             if(busy)LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
@@ -357,6 +376,9 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                 val details=BillInput.review(input,classification,MeterAccounting.date(System.currentTimeMillis()))
                 withContext(Dispatchers.IO){
                     check(!Demo.on){"Demo mode cannot save bills."}
+                    if(old==null)BillIdentity.normalize(BillIdentity.CONSUMER,identityFields[BillIdentity.CONSUMER].orEmpty())?.let{c->
+                        BillIdentity.normalize(BillIdentity.SERIAL,identityFields[BillIdentity.SERIAL].orEmpty())?.let{Store.set("bill_serial_"+c,identityFields[BillIdentity.SERIAL].orEmpty().trim())}
+                    }
                     if(old!=null)BillRepository.save(old.meter,details,old.id,source!=null,importProvenance=source)
                     else BillIdentityRepository.save(requireNotNull(key),requireNotNull(expected),linkSlot,physicalVerified,details,source)
                     MeterRepository.refresh()
