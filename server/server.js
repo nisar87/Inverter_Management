@@ -622,11 +622,13 @@ if (require.main === module) {
           const { createCommandSender } = require('./command-sender');
           const { createVendorReadBreaker } = require('./breaker-readback');
           const cfg = loadTuyaConfig(path.join(stateDir, 'tuya-login.json'), { ...e, TUYA_CLIENT_ID: e.TUYA_CLIENT_ID || 'HA_3y9q4ak7g4ephrvke' });   // a COPY of the monitor's login; tuya-state.json is the connector's own
-          const connector = createConnector({ transport: createTuyaTransport({ endpoint: cfg.endpoint, clientId: cfg.clientId, deviceId: cfg.deviceId,
+          const transportForPush = createTuyaTransport({ endpoint: cfg.endpoint, clientId: cfg.clientId, deviceId: cfg.deviceId,
             // The transport's own safety lock: it throws unless these are set. Both follow the owner's flags (BREAKER_COMMANDS and BREAKER_APPROVED), so closed gates stay closed.
-            allowCommands: e.BREAKER_COMMANDS === '1', allowBreakerSwitch: e.BREAKER_COMMANDS === '1' && e.BREAKER_APPROVED === '1' }), stateDir,
+            allowCommands: e.BREAKER_COMMANDS === '1', allowBreakerSwitch: e.BREAKER_COMMANDS === '1' && e.BREAKER_APPROVED === '1' });
+          const connector = createConnector({ transport: transportForPush, stateDir,
             commandsEnabled: e.BREAKER_COMMANDS === '1', breakerSwitchingApproved: flags.breakerSwitchingApproved, initialTokenInfo: cfg.tokenInfo, maxAgeMs: 45_000 });
           tuyaConnector = connector;
+          try { require('./tuya-connector').attachPush(transportForPush, connector, (m) => console.log(m)); } catch (_) { /* push is optional; REST polling continues */ }
           setInterval(() => { Promise.resolve(connector.poll()).catch(() => {}); }, 20_000);   // read only: keeps the token fresh and shows Tuya health
           sender = createCommandSender({ connector, fence: connector.acquireFence(), readBreaker: createVendorReadBreaker({ getLatest: () => poller.latest }),
             alert: (a) => alertSink.fn(a), enabled: flags.enabled, breakerSwitchingApproved: flags.breakerSwitchingApproved,
@@ -680,7 +682,7 @@ if (require.main === module) {
       setInterval(() => { rt.tick().catch(() => {}); }, 10_000);
       // One short line every 5 minutes so the engineer can see the loop and Tuya without a passcode (no secrets in it).
       const brief = () => { try { const st = breakerHolder.status(); const t = st.tuya;
-        console.log('breaker: ' + st.mode + ' | ' + st.last.action + ' (' + String(st.last.reason).slice(0, 60) + ')' + (t ? ' | tuya ' + t.state + ' fails=' + t.consecutiveFailures + (t.lastError ? ' err=' + String(t.lastError).slice(0, 60) : '') + ' lastOk=' + (t.lastOkAt ? new Date(t.lastOkAt).toISOString() : 'never') : '')); } catch (_) { /* logging only */ } };
+        console.log('breaker: ' + st.mode + ' | ' + st.last.action + ' (' + String(st.last.reason).slice(0, 60) + ')' + (t ? ' | tuya ' + t.state + ' fails=' + t.consecutiveFailures + (t.lastError ? ' err=' + String(t.lastError).slice(0, 60) : '') + ' lastOk=' + (t.lastOkAt ? new Date(t.lastOkAt).toISOString() : 'never') + ' pwrAgeS=' + (() => { try { const p = tuyaConnector.getLatest().values.phase_a; return p ? Math.round(p.ageMs / 1000) + '/' + p.source : 'none'; } catch (_) { return '?'; } })() : '')); } catch (_) { /* logging only */ } };
       setTimeout(brief, 30_000); setInterval(brief, 300_000);
     } catch (err) { console.error('Breaker loop not started: ' + String(err.message).slice(0, 100)); }
   }
