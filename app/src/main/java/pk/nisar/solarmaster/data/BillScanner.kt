@@ -19,6 +19,7 @@ import pk.nisar.solarmaster.core.BillScanDraft
 import pk.nisar.solarmaster.core.BillWord
 import pk.nisar.solarmaster.core.BillPhotoCrop
 import pk.nisar.solarmaster.core.BillPhotoQuality
+import pk.nisar.solarmaster.core.IescoBillQr
 import pk.nisar.solarmaster.core.IescoBillScan
 import pk.nisar.solarmaster.core.MeterAccounting
 import pk.nisar.solarmaster.ui.Demo
@@ -35,7 +36,7 @@ enum class BillScanSource(val provenance: String) {
 data class LocalBillScan(val source: BillScanSource, val draft: BillScanDraft)
 class BillScanException(message: String) : Exception(message)
 
-/** Explicit user-initiated scan only. The owner's server may read the photo with AI first (see BillAiReader); otherwise bundled Latin OCR on the phone.
+/** Explicit user-initiated scan only. The QR code on the bill is read first (exact); then the owner's server may read the photo with AI first (see BillAiReader); otherwise bundled Latin OCR on the phone.
  * The document provider supplies a content URI; the app never requests broad storage access.
  * Private temporary files are bounded and removed, and raw OCR / images never enter Store or Room.
  * ML Kit may send its own SDK diagnostic metrics. The photo goes only to the owner's own server, and only when the phone is linked to it.
@@ -101,6 +102,21 @@ object BillScanner {
             Bitmap.createBitmap(original,b[0],b[1],b[2],b[3]).also{if(it!==original)original.recycle()}
         } catch(e:Exception) { original.recycle();throw e }
         val quality=if(pdf) null else runCatching{photoQuality(bitmap)}.getOrNull()
+        // The QR printed on the bill is exact. When it is found, the photo reader only adds the dates and readings.
+        val qr=runCatching{qrDraft(bitmap)}.getOrNull()
+        if(qr==null) return readText(bitmap,pdf,quality)
+        val other=runCatching{readText(bitmap,pdf,quality)}.getOrNull()?.draft
+        return LocalBillScan(if(pdf) BillScanSource.PDF else BillScanSource.IMAGE,IescoBillQr.merge(qr,other))
+    }
+
+    private fun qrDraft(bitmap: Bitmap): BillScanDraft? {
+        val w=bitmap.width; val h=bitmap.height
+        val px=IntArray(w*h)
+        bitmap.getPixels(px,0,w,0,0,w,h)
+        return IescoBillQr.decode(px,w,h)?.let(IescoBillQr::parse)
+    }
+
+    private fun readText(bitmap: Bitmap,pdf: Boolean,quality: String?): LocalBillScan {
         // First choice: the owner's server reads the photo with AI. Any problem there falls through to the reader on this phone.
         run {
             val ai=runCatching{BillAiReader.read(bitmap)}.getOrNull()
