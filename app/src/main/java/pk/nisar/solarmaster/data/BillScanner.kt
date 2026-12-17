@@ -35,10 +35,10 @@ enum class BillScanSource(val provenance: String) {
 data class LocalBillScan(val source: BillScanSource, val draft: BillScanDraft)
 class BillScanException(message: String) : Exception(message)
 
-/** Explicit user-initiated scan only. Bundled Latin OCR, no remote inference and no external API key.
+/** Explicit user-initiated scan only. The owner's server may read the photo with AI first (see BillAiReader); otherwise bundled Latin OCR on the phone.
  * The document provider supplies a content URI; the app never requests broad storage access.
  * Private temporary files are bounded and removed, and raw OCR / images never enter Store or Room.
- * ML Kit may send its own SDK diagnostic metrics. No bill data is sent by this adapter.
+ * ML Kit may send its own SDK diagnostic metrics. The photo goes only to the owner's own server, and only when the phone is linked to it.
  */
 object BillScanner {
     const val MAX_FILE_BYTES = 20L * 1024 * 1024
@@ -101,6 +101,15 @@ object BillScanner {
             Bitmap.createBitmap(original,b[0],b[1],b[2],b[3]).also{if(it!==original)original.recycle()}
         } catch(e:Exception) { original.recycle();throw e }
         val quality=if(pdf) null else runCatching{photoQuality(bitmap)}.getOrNull()
+        // First choice: the owner's server reads the photo with AI. Any problem there falls through to the reader on this phone.
+        run {
+            val ai=runCatching{BillAiReader.read(bitmap)}.getOrNull()
+            if(ai!=null) {
+                bitmap.recycle()
+                return LocalBillScan(if(pdf) BillScanSource.PDF else BillScanSource.IMAGE,
+                    if(quality==null) ai else ai.copy(warnings=listOf(quality)+ai.warnings))
+            }
+        }
         val recognizer=try{TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)}catch(e:Exception){bitmap.recycle();throw e}
         var task: Task<Text>?=null
         try {

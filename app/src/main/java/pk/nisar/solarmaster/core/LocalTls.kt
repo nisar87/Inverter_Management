@@ -74,6 +74,9 @@ object TlsAnchorPolicy {
 }
 
 /** Nothing reached the server: the host's identity did not match, or the installation is not this phone's. */
+/** The one request that waits for an AI answer, so it gets a longer time limit than everything else. */
+const val BILL_READ_PATH = "/api/device/bill-read"
+
 class TransportRefused(message: String) : IOException(message)
 
 /** Trusts exactly the pinned keys, never the platform store; checks the leaf's validity dates against [now]. */
@@ -141,7 +144,8 @@ class PinnedTransport(private val base: String, private val anchor: () -> TlsAnc
         if (deviceToken != null) b.header("X-Device-Token", deviceToken)
         if (method == "GET") b.get() else b.method(method, (body ?: "{}").toRequestBody(json))
         return try {
-            client.newCall(b.build()).execute().use { r ->
+            val c = if (path == BILL_READ_PATH) client.newBuilder().readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).callTimeout(75, TimeUnit.SECONDS).build() else client
+            c.newCall(b.build()).execute().use { r ->
                 // A redirect is an answer from a server that already received the request: possibly processed, never "refused".
                 if (r.isRedirect) throw IOException("unexpected redirect")
                 HttpReply(r.code, r.body?.source()?.let { src -> src.request(256 * 1024); src.buffer.snapshot().utf8() } ?: "")

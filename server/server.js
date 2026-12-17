@@ -25,7 +25,7 @@ const { FinanceProjection } = require('./finance-projection');
 const { AiAdvisor } = require('./ai-advisor');
 const { createOpenAiProvider } = require('./ai-openai');
 
-function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null, breaker = null, secretBox = null, idBox = null}) {
+function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fetchImpl, now, ai, authority, shared, pairing, history, billing, publicUrl = null, tuya = null, tls = null, vault = null, intensive = null, configSync = null, backup = null, billReader = null, meter = null, playbook = null, loadLog = null , hostAiEnabled = false, hostRef = null, breaker = null, secretBox = null, idBox = null}) {
   loadLog = loadLog || new LoadLog({ now: now || Date.now });
   // Owner choice: the SERVER is the one collector (phones only read from it). Set HOST_COLLECTS=1 to keep polling after phones are linked.
   const hostCollects = process.env.HOST_COLLECTS === '1';
@@ -287,6 +287,13 @@ function create({ pollMs = 60_000, apiKey, liveOptions = null, passcodeHash, fet
       // Graph data for phones: the same averaged series the page draws, so a phone never asks the inverter service for a chart.
       if (req.method === 'GET' && req.url === '/api/device/usage') return send(res, 200, { now: (now || Date.now)(), ...loadUsage(loadLog.points, (now || Date.now)()) });
       if (req.method === 'GET' && req.url === '/api/device/events') return send(res, 200, { now: (now || Date.now)(), switches: breaker && breaker.events ? breaker.events(50) : [], outages: gridOutages(loadLog.points) });
+      if (req.method === 'POST' && req.url === '/api/device/bill-read') {
+        if (!billReader) return send(res, 404, { ok: false, reason: 'bill_reader_unavailable' });
+        let b; try { b = JSON.parse(await readBody(req, 1_500_000)); } catch (_) { return send(res, 400, { ok: false, reason: 'invalid' }); }
+        if (authority.authenticate(credential) !== me) return send(res, 401, { ok: false, reason: 'unknown_device' });
+        const r = await billReader.read(b && b.jpegBase64);
+        return send(res, r.ok ? 200 : (r.status || 409), r.ok ? r : { ok: false, reason: r.reason });
+      }
       if (req.method === 'GET' && req.url.startsWith('/api/device/series')) {
         const q = new URL(req.url, 'http://x').searchParams, nowMs = (now || Date.now)();
         const mins = Math.min(1440, Math.max(5, Number(q.get('minutes')) || 60));
@@ -598,7 +605,8 @@ if (require.main === module) {
     }, 10_000);
   } catch (err) { console.error('isetting reader not started: ' + String(err.message).slice(0, 80)); }
   const breakerHolder = { status: () => null };
-  const { server, poller, tickVendor, tickLive, tickHostAi } = create({ pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef, breaker: breakerHolder, secretBox: require('./secret-box').createSecretBox({ file: e.ISETTING_PASS_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-pass') }) , idBox: require('./secret-box').createSecretBox({ file: e.ISETTING_ID_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-id') }) });
+  const billReader = (() => { try { return require('./bill-reader').createBillReader({ apiKey: e.ANTHROPIC_API_KEY, model: e.CLAUDE_MODEL, inUsdPerMTok: Number(e.CLAUDE_INPUT_USD_PER_MTOK), outUsdPerMTok: Number(e.CLAUDE_OUTPUT_USD_PER_MTOK), capUsd: Number(e.BILL_READER_CAP_USD) > 0 ? Number(e.BILL_READER_CAP_USD) : 3, file: path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'bill-reader.jsonl') }); } catch (_) { return null; } })();
+  const { server, poller, tickVendor, tickLive, tickHostAi } = create({ billReader, pollMs, apiKey, liveOptions, passcodeHash: hash, ai, authority, shared, pairing, history, billing, publicUrl, tuya, tls, vault, intensive, configSync, backup, meter, playbook, loadLog: new LoadLog({ file: e.LOAD_LOG_FILE || null }) , hostAiEnabled: e.HOST_AI === '1' && e.HOST_COLLECTS === '1', hostRef, breaker: breakerHolder, secretBox: require('./secret-box').createSecretBox({ file: e.ISETTING_PASS_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-pass') }) , idBox: require('./secret-box').createSecretBox({ file: e.ISETTING_ID_FILE || path.join(path.dirname(e.AUTHORITY_FILE || path.join(__dirname, 'authority.jsonl')), 'isetting-id') }) });
   // Grid breaker decision loop. It always runs as a dry run (records what it WOULD do). It can switch only when BREAKER_SENDER=1, a Tuya
   // cloud login file exists, and all of BREAKER_ENABLED, BREAKER_APPROVED, BREAKER_COMMANDS are "1" and BREAKER_DRYRUN is "0".
   if (e.BREAKER_RUNTIME !== '0') {
