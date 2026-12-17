@@ -288,4 +288,15 @@ function createConnector(opts) {
     verifyLedger: () => verifyLedger(ledger.file), get fence() { return state.fence; } };
 }
 
-module.exports = { createConnector, decodePhaseA, safeError, saveAtomic, loadJson, verifyLedger };
+// Live push (MQTT) feeds the same readings as the REST poll. The cloud's REST answer for the power reading is often old and unchanged, which left
+// the grid-only load 'unknown' (so no cut). Push is read only; if it cannot start, the REST poll keeps working as before. Returns { stop() } or null.
+function attachPush(transport, connector, log) {
+  if (!transport || typeof transport.startPush !== 'function' || !connector) return null;
+  const say = typeof log === 'function' ? log : () => {};
+  try {
+    return transport.startPush({ getTokenInfo: () => connector.ensureToken(false), onPush: (m) => connector.handlePush(m),
+      onState: (s) => say('tuya push: ' + String(s).slice(0, 60)) });
+  } catch (e) { say('tuya push not started: ' + String((e && e.message) || e).slice(0, 60)); return null; }
+}
+
+module.exports = { attachPush, createConnector, decodePhaseA, safeError, saveAtomic, loadJson, verifyLedger };

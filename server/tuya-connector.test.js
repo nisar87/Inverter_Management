@@ -305,3 +305,20 @@ test('default poll interval keeps a changing reading fresh (no stale gaps betwee
   }
   assert.strictEqual(staleChecks, 0);
 });
+
+test('attachPush: push readings reach the connector; no push support or a throwing start never breaks it', () => {
+  const clock = fakeClock();
+  const c = createConnector({ transport: fakeTransport(), stateDir: tmp(), clock, initialTokenInfo: TOKEN });
+  const { attachPush } = require('./tuya-connector');
+  const logs = []; let handler = null;
+  const h = attachPush({ startPush: (x) => { handler = x; x.onState('connected'); return { stop() {} }; } }, c, (m) => logs.push(m));
+  assert.ok(h && typeof h.stop === 'function');
+  handler.onPush({ status: { phase_a: 'CXYACKwAAdU=' }, ts: clock.now() - 2000 });
+  const lt = c.getLatest();
+  assert.equal(lt.values.phase_a.fresh, true);
+  assert.equal(lt.values.phase_a.source, 'mqtt');
+  assert.deepEqual(logs, ['tuya push: connected']);
+  assert.equal(attachPush({}, c), null);
+  assert.equal(attachPush({ startPush: () => { throw new Error('boom'); } }, c, (m) => logs.push(m)), null);
+  assert.ok(logs[1].startsWith('tuya push not started'));
+});
