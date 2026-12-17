@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -55,7 +56,7 @@ import pk.nisar.solarmaster.R
 
 /**
  * Colours. Each one keeps one meaning everywhere: charts, icons, notifications and the widget.
- * Two palettes: a deep navy and jade night theme, and a warm off-white and forest day theme. [dark] follows the phone.
+ * Two palettes: a deep navy night theme and a warm off-white day theme, both with one warm orange accent. [dark] follows the phone.
  */
 object C {
     @Volatile var dark = true
@@ -65,10 +66,10 @@ object C {
     // Midnight/jade/champagne: a distinct dark counterpart to the warm light palette.
     private val night = Pal(Color(0xFF0A121C), Color(0xFF10212A), Color(0xFF14242D), Color(0xFF14242D), Color(0xFF1B3039), Color(0x24D5E7E1), Color(0x0FFFFFFF),
         Color(0xFFF0F6F3), Color(0xFFA8BDB8), Color(0xFFF4C775), Color(0xFF8CAFF5), Color(0xFF63D9AA), Color(0xFFF593AD),
-        Color(0xFFFF899B), Color(0xFFFFBC72), Color(0xFF087A59), Color(0xFF79E1B2))
+        Color(0xFFFF899B), Color(0xFFFFBC72), Color(0xFFC2410C), Color(0xFFFF9A5C))
     private val day = Pal(Color(0xFFF7F4EC), Color(0xFFFFFDF7), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFEFEADC), Color(0x1F10271C), Color(0xB3FFFFFF),
         Color(0xFF13271D), Color(0xFF52625A), Color(0xFF875800), Color(0xFF2B5CC8), Color(0xFF096D47), Color(0xFFB3254F),
-        Color(0xFFB91D36), Color(0xFF8D4D00), Color(0xFF0E7C57), Color(0xFF0B6B49))
+        Color(0xFFB91D36), Color(0xFF8D4D00), Color(0xFFC2410C), Color(0xFFA83A06))
     private val p: Pal get() = if (dark) night else day
     val bg get() = p.bg
     val bgTop get() = p.bgTop
@@ -175,11 +176,12 @@ fun AppBackground(glow: Color? = null, content: @Composable BoxScope.() -> Unit)
 /** Glass card. Three levels: normal, strong (a coloured edge) and alert. */
 @Composable
 fun GCard(modifier: Modifier = Modifier, glow: Color? = null, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(28.dp)
     // LAI-FINAL-07: the rounded background and border are drawn with the shape itself; a clip (an extra clip path on every frame of
     // every card) is applied only where it is needed — to keep a clickable card's touch ripple inside its corners.
     Column(
-        modifier.then(if (onClick != null) Modifier.clip(shape) else Modifier)
+        modifier.then(if (!C.dark) Modifier.shadow(6.dp, shape, ambientColor = Color(0x2210271C), spotColor = Color(0x2210271C)) else Modifier)
+            .then(if (onClick != null) Modifier.clip(shape) else Modifier)
             .background(if (glow != null) glow.copy(alpha = 0.07f) else C.glass, shape)
             .border(BorderStroke(1.dp, if (glow != null) glow.copy(alpha = 0.45f) else C.line), shape)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)

@@ -282,6 +282,12 @@ class DeviceLink(private val transport: Transport, private val token: () -> Stri
             (0 until og.length()).map { og.getJSONObject(it) }.map { ServerOutage(it.optLong("start"), it.optLong("end"), it.optInt("minutes")) })
     }
 
+    /** Sends one small bill photo to the server, which asks the AI for a few printed figures. Returns only the values it could read. */
+    fun billRead(jpegBase64: String): LinkResult<Map<String, String>> = call("POST", BILL_READ_PATH, JSONObject().put("jpegBase64", jpegBase64)) { j ->
+        val f = j.optJSONObject("fields") ?: return@call null
+        f.keys().asSequence().mapNotNull { k -> if (f.isNull(k)) null else f.optString(k, "").trim().takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
+    }
+
     fun sharedState(since: Long, types: List<String>? = null): LinkResult<SharedPage> =
         call("GET", "/api/device/shared/state?since=$since" + (types?.let { "&types=" + it.joinToString(",") } ?: ""), null) { SharedParse.page(it) }
 

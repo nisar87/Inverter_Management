@@ -21,7 +21,8 @@ class OkHttpTransport(private val base: String) : Transport {
         if (deviceToken != null) b.header("X-Device-Token", deviceToken)
         if (method == "GET") b.get() else b.method(method, (jsonBody ?: "{}").toRequestBody(json))
         // A TLS failure means nothing reached the server, whatever the mode.
-        val reply = try { client.newCall(b.build()).execute() } catch (e: javax.net.ssl.SSLPeerUnverifiedException) { throw TransportRefused("host name not covered") }
+        val c = if (path == pk.nisar.solarmaster.core.BILL_READ_PATH) client.newBuilder().readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).callTimeout(75, TimeUnit.SECONDS).build() else client
+        val reply = try { c.newCall(b.build()).execute() } catch (e: javax.net.ssl.SSLPeerUnverifiedException) { throw TransportRefused("host name not covered") }
             catch (e: javax.net.ssl.SSLHandshakeException) { throw TransportRefused("host certificate not trusted") }
         val result = reply.use { r ->
             val text = r.body?.source()?.let { src -> src.request(256 * 1024); src.buffer.snapshot().utf8() } ?: ""   // never read more than 256 KB
