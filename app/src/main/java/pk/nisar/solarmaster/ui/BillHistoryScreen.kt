@@ -26,7 +26,6 @@ import pk.nisar.solarmaster.core.IescoBillQr
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import pk.nisar.solarmaster.data.BillScanException
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.ProductAnalysis
