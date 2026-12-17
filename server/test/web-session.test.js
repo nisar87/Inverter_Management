@@ -10,11 +10,11 @@ const { create } = require('../server');
 const { Authority } = require('../authority');
 const { Sessions } = require('../auth');
 
-function call(port, method, url, headers) {
+function call(port, method, url, headers, body) {
   return new Promise((ok, fail) => {
     const r = http.request({ port, host: '127.0.0.1', method, path: url, headers: headers || {} },
       (res) => { let t = ''; res.on('data', (c) => (t += c)); res.on('end', () => ok({ code: res.statusCode, json: t ? JSON.parse(t) : null })); });
-    r.on('error', fail); r.end();
+    r.on('error', fail); r.end(body);
   });
 }
 
@@ -64,6 +64,7 @@ test('phones read graph points and the inverter record from the server with the 
     assert.equal(u.code, 200); assert.ok(u.json.today && u.json.yesterday && u.json.month);
     const ev = await call(port, 'GET', '/api/device/events', { 'x-device-token': en.token });
     assert.equal(ev.code, 200); assert.ok(Array.isArray(ev.json.switches) && Array.isArray(ev.json.outages));
+    assert.equal((await call(port, 'POST', '/api/device/bill-read', { 'x-device-token': en.token }, '{"jpegBase64":"AAAA"}')).code, 404);
     assert.equal((await call(port, 'GET', '/api/device/vendor/status', { 'x-device-token': en.token })).code, 200);
   } finally { server.close(); }
 });

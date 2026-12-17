@@ -1,5 +1,8 @@
 package pk.nisar.solarmaster.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -45,7 +48,8 @@ private fun units(v: Double) = if (v >= 100) "%.0f".format(Locale.US, v) else "%
 private fun UsageTile(label: String, p: UsagePeriod, modifier: Modifier) {
     Column(modifier) {
         Text(label, color = C.dim, fontSize = T.cap)
-        Text(if (p.hasData) units(p.loadKwh) else "—", color = C.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        val shown by animateFloatAsState(p.loadKwh.toFloat(), if (LocalReduceMotion.current) snap() else tween(900), label = "units")
+        Text(if (p.hasData) units(shown.toDouble()) else "—", color = C.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
         Text("units", color = C.dim, fontSize = T.cap)
         if (p.hasData && p.solarKwh > 0.05) Text("solar ${units(p.solarKwh)}", color = C.solar, fontSize = T.cap)
     }
