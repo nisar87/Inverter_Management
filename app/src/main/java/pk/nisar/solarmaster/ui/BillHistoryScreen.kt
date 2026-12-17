@@ -153,6 +153,8 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
     var scanWarnings by remember{mutableStateOf<List<String>>(emptyList())}
     var ambiguous by remember{mutableStateOf<Set<String>>(emptySet())}
     var busy by remember{mutableStateOf(false)}
+    var qrMode by remember{mutableStateOf(false)}
+    var qrMeter by remember{mutableStateOf<Int?>(null)}
     var checked by remember{mutableStateOf(false)}
     var optional by remember{mutableStateOf(old!=null)}
     val identityFields=remember{mutableStateMapOf<String,String>()}
@@ -173,7 +175,7 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
         checked=false;associationChecked=false;association=null;reviewed=null
         fields.clear();identityFields.clear()
         status="Unknown";provenance=null;ambiguous=emptySet();scanWarnings=emptyList()
-        optional=false;paste=false;text=""
+        optional=false;paste=false;text="";qrMode=false;qrMeter=null
     }
     val activity=LocalContext.current
     fun scanQr() {
@@ -186,18 +188,17 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                 if(draft==null){message="That QR is not an IESCO electricity bill QR.";return@addOnSuccessListener}
                 fields.putAll(draft.fields);identityFields.putAll(draft.identity)
                 fields.putIfAbsent("Reading date",MeterAccounting.date(System.currentTimeMillis()).toString())
-                BillIdentity.normalize(BillIdentity.CONSUMER,identityFields[BillIdentity.CONSUMER].orEmpty())?.let{c->
-                    val serial=Store.s("bill_serial_"+c,"")
-                    if(serial.isNotBlank())identityFields[BillIdentity.SERIAL]=serial
-                }
+                qrMode=true
+                val c=identityFields[BillIdentity.CONSUMER].orEmpty()
+                qrMeter=meter ?: Store.s("bill_meter_"+c,"").toIntOrNull()?.takeIf{it in 0..1}
                 status="Unknown";provenance="confirmed_text";ambiguous=draft.ambiguous;scanWarnings=draft.warnings
-                message=if(identityFields[BillIdentity.SERIAL].isNullOrBlank())"Bill read. Type the meter number once from the meter or bill. The app remembers it." else "Bill read. Check the amount against the paper bill."
+                message=if(qrMeter==null)"Bill read. Choose which meter this account is. The app remembers it." else "Bill read. Check the amount against the paper bill."
             }
             .addOnFailureListener{message="The scanner could not start. Check that Google Play services is up to date, then try again."}
     }
     val canRoute=route!=null && route.slot!=null && route.status in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER) &&
         (!route.existingHistory || associationChecked)
-    val maySave=BillIdentityRepository.mayRecord() && (old!=null || (identityKey!=null && canRoute))
+    val maySave=BillIdentityRepository.mayRecord() && (old!=null || (qrMode && qrMeter!=null) || (identityKey!=null && canRoute))
     AlertDialog(onDismissRequest={if(!busy)closeEditor()},
         title={Text(if(old!=null)"Review bill · ${Store.meterName(old.meter)}" else "Scan either electricity bill")},text={
         Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -222,7 +223,16 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
             }
             if(message.isNotEmpty())Text(message,color=C.warn,fontSize=T.cap)
             scanWarnings.forEach{Text(it,color=C.warn,fontSize=T.cap)}
-            if(old==null) {
+            if(qrMode) {
+                Text("This bill is for",color=C.text,fontWeight=FontWeight.SemiBold)
+                listOf(0,1).forEach{m->
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(selected=qrMeter==m,onClick={qrMeter=m;checked=false},enabled=!busy)
+                        Text(Store.meterName(m),color=C.text)
+                    }
+                }
+                Text("Account ending ${identityFields[BillIdentity.CONSUMER].orEmpty().takeLast(4)}",color=C.dim,fontSize=T.cap)
+            } else if(old==null) {
                 Text("Identify the meter",color=C.text,fontWeight=FontWeight.SemiBold)
                 BillIdentity.labels.forEach{label->
                     val raw=identityFields[label].orEmpty()
@@ -291,10 +301,9 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                 val details=BillInput.review(input,classification,MeterAccounting.date(System.currentTimeMillis()))
                 withContext(Dispatchers.IO){
                     check(!Demo.on){"Demo mode cannot save bills."}
-                    if(old==null)BillIdentity.normalize(BillIdentity.CONSUMER,identityFields[BillIdentity.CONSUMER].orEmpty())?.let{c->
-                        BillIdentity.normalize(BillIdentity.SERIAL,identityFields[BillIdentity.SERIAL].orEmpty())?.let{Store.set("bill_serial_"+c,identityFields[BillIdentity.SERIAL].orEmpty().trim())}
-                    }
+                    if(old==null && qrMode)qrMeter?.let{Store.set("bill_meter_"+identityFields[BillIdentity.CONSUMER].orEmpty(),it.toString())}
                     if(old!=null)BillRepository.save(old.meter,details,old.id,source!=null,importProvenance=source)
+                    else if(qrMode)BillRepository.save(requireNotNull(qrMeter),details,null,true,importProvenance=source)
                     else BillIdentityRepository.save(requireNotNull(key),requireNotNull(expected),linkSlot,physicalVerified,details,source)
                     MeterRepository.refresh()
                 }
