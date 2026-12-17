@@ -22,14 +22,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import pk.nisar.solarmaster.core.*
-import pk.nisar.solarmaster.data.BillCameraFiles
 import pk.nisar.solarmaster.core.IescoBillQr
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import pk.nisar.solarmaster.data.BillScanException
-import pk.nisar.solarmaster.data.BillScanner
-import pk.nisar.solarmaster.data.LocalBillScan
 import pk.nisar.solarmaster.data.Store
 import pk.nisar.solarmaster.data.DeviceLinkRepository
 import pk.nisar.solarmaster.data.ProductAnalysis
@@ -172,87 +168,17 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
             withContext(Dispatchers.IO){BillIdentityRepository.preview(key,slot)}) else null
     }
     val route=reviewed?.takeIf{it.key==identityKey && it.association==association}?.route
-    var pendingCamera by rememberSaveable{mutableStateOf<String?>(null)}
-    var captured by rememberSaveable{mutableStateOf<String?>(null)}
-    var preview by remember{mutableStateOf<Bitmap?>(null)}
-    var crop by remember{mutableStateOf(BillPhotoCrop())}
-    LaunchedEffect(captured) {
-        preview=null;crop=BillPhotoCrop()
-        val name=captured
-        if(name!=null) {
-            val bmp=withContext(Dispatchers.IO){runCatching{
-                val file=BillCameraFiles.file(context,name) ?: error("Photo unavailable")
-                BillScanner.preview(file)
-            }.getOrNull()}
-            if(captured==name) {
-                preview=bmp
-                if(bmp==null){BillCameraFiles.delete(context,name);captured=null;message="Photo unavailable or too large. Please retake."}
-            }
-        }
-    }
-    fun clearPhoto() {
-        BillCameraFiles.delete(context,captured);captured=null;preview=null
-    }
-    fun closeEditor() {
-        clearPhoto();BillCameraFiles.delete(context,pendingCamera);pendingCamera=null;dismiss()
-    }
+    fun closeEditor() { dismiss() }
     fun clearDraft() {
         checked=false;associationChecked=false;association=null;reviewed=null
         fields.clear();identityFields.clear()
         status="Unknown";provenance=null;ambiguous=emptySet();scanWarnings=emptyList()
         optional=false;paste=false;text=""
     }
-    fun applyScan(scan:LocalBillScan) {
-        if(Demo.on)return
-        scanWarnings=scan.draft.warnings
-        if(scan.draft.recognizedIesco) {
-            fields.putAll(scan.draft.fields);identityFields.putAll(scan.draft.identity)
-            status=scan.draft.classification ?: "Unknown"
-            provenance=scan.source.provenance;ambiguous=scan.draft.ambiguous
-            optional=(fields.keys+ambiguous).any{it in BillInput.labels.drop(3)}
-            message="Bill read. Check the account identifiers and printed figures."
-        } else message="Could not recognize the bill. Retake the photo or enter its printed values."
-    }
-    fun scanUri(uri:Uri,trim:BillPhotoCrop=BillPhotoCrop(),photoName:String?=null) {
-        if(busy || Demo.on || old!=null)return
-        busy=true;clearDraft();message="Reading the bill on this phone…"
-        scope.launch {
-            try{applyScan(runInterruptible(Dispatchers.IO){BillScanner.scan(context,uri,trim)})}
-            catch(e:CancellationException){throw e}
-            catch(e:BillScanException){message=e.message ?: "Scan unavailable."}
-            catch(e:Exception){message="Scan unavailable. Retake or enter the printed values."}
-            finally{
-                if(photoName!=null){BillCameraFiles.delete(context,photoName);if(captured==photoName){captured=null;preview=null}}
-                busy=false
-            }
-        }
-    }
-    val camera=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
-        val name=pendingCamera;pendingCamera=null
-        if(name!=null) {
-            if(success && !Demo.on && BillCameraFiles.file(context,name)?.length()?.let{it>0}==true) {
-                clearPhoto();captured=name
-            } else {BillCameraFiles.delete(context,name);message="No photo captured. You can try again."}
-        }
-    }
-    fun takePhoto() {
-        if(busy || pendingCamera!=null || Demo.on || old!=null)return
-        clearPhoto();clearDraft();message=""
-        try{
-            val name=BillCameraFiles.create(context);pendingCamera=name
-            camera.launch(BillCameraFiles.uri(context,name))
-        }catch(e:Exception){
-            BillCameraFiles.delete(context,pendingCamera);pendingCamera=null
-            message="Camera unavailable. Choose a saved photo or PDF instead."
-        }
-    }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null && !busy && !Demo.on && old==null){clearPhoto();scanUri(uri)}
-    }
     val activity=LocalContext.current
     fun scanQr() {
         if(busy || Demo.on || old!=null)return
-        clearPhoto();clearDraft();message=""
+        clearDraft();message=""
         val options=GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
         GmsBarcodeScanning.getClient(activity,options).startScan()
             .addOnSuccessListener{code->
@@ -272,26 +198,15 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
     val canRoute=route!=null && route.slot!=null && route.status in setOf(BillRouteStatus.MATCHED,BillRouteStatus.REGISTER) &&
         (!route.existingHistory || associationChecked)
     val maySave=BillIdentityRepository.mayRecord() && (old!=null || (identityKey!=null && canRoute))
-    AlertDialog(onDismissRequest={if(!busy && pendingCamera==null)closeEditor()},
+    AlertDialog(onDismissRequest={if(!busy)closeEditor()},
         title={Text(if(old!=null)"Review bill · ${Store.meterName(old.meter)}" else "Scan either electricity bill")},text={
         Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             if(old==null) {
-                if(captured==null) {
-                    Button(onClick={scanQr()},enabled=!busy && !Demo.on,modifier=Modifier.fillMaxWidth()){
-                        Text("Scan bill QR")
-                    }
-                    Text("Point the camera at the QR code printed on the bill. Nothing is uploaded.",color=C.dim,fontSize=T.cap)
-                } else {
-                    val name=captured
-                    val image=preview
-                    if(name!=null && image!=null) BillPhotoReview(image,crop,{crop=it},
-                        usePhoto={
-                            try{scanUri(BillCameraFiles.uri(context,name),crop,name)}
-                            catch(e:Exception){clearPhoto();message="Photo unavailable. Retake it."}
-                        },retake={takePhoto()},cancel={clearPhoto()},enabled=!busy)
-                    else LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+                Button(onClick={scanQr()},enabled=!busy && !Demo.on,modifier=Modifier.fillMaxWidth()){
+                    Text("Scan bill QR")
                 }
-                                TextButton(onClick={paste=!paste},enabled=!busy && captured==null && pendingCamera==null){
+                Text("Point the camera at the QR code printed on the bill. Nothing is uploaded.",color=C.dim,fontSize=T.cap)
+                TextButton(onClick={paste=!paste},enabled=!busy){
                     Text("Paste bill text instead")
                 }
             }
@@ -307,7 +222,7 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
             }
             if(message.isNotEmpty())Text(message,color=C.warn,fontSize=T.cap)
             scanWarnings.forEach{Text(it,color=C.warn,fontSize=T.cap)}
-            if(old==null && captured==null) {
+            if(old==null) {
                 Text("Identify the meter",color=C.text,fontWeight=FontWeight.SemiBold)
                 BillIdentity.labels.forEach{label->
                     val raw=identityFields[label].orEmpty()
@@ -341,7 +256,7 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                     else -> Text(if(identityKey==null)"All three identifiers must be readable or corrected." else "Checking account identity…",color=C.dim,fontSize=T.cap)
                 }
             }
-            if(captured==null) {
+            run {
                 @Composable fun Field(label:String,index:Int){
                     val hint=when(index){0->" (YYYY-MM-DD)";1->" (kWh)";2->" (PKR)";else->" (optional)"}
                     val value=fields[label].orEmpty()
@@ -367,7 +282,7 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
                 }
             }
         }
-    },confirmButton={TextButton(enabled=!busy && checked && maySave && captured==null && pendingCamera==null && !Demo.on,onClick={
+    },confirmButton={TextButton(enabled=!busy && checked && maySave && !Demo.on,onClick={
         val input=fields.toMap();val classification=status;val source=provenance
         val key=identityKey;val expected=route;val linkSlot=association;val physicalVerified=associationChecked
         busy=true
@@ -388,5 +303,5 @@ internal fun BillEditor(meter:Int?, old:BillRecord?, dismiss:()->Unit) {
             catch(e:Exception){message=e.message ?: "Could not save bill.";checked=false;routeRefresh++}
             finally{busy=false}
         }
-    }){Text("Confirm and save")}},dismissButton={TextButton(enabled=!busy && pendingCamera==null,onClick={closeEditor()}){Text("Cancel")}})
+    }){Text("Confirm and save")}},dismissButton={TextButton(enabled=!busy,onClick={closeEditor()}){Text("Cancel")}})
 }
