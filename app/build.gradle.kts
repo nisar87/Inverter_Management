@@ -86,8 +86,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3") // Local QR encoding
     // Google's ready-made QR scanner screen: no camera permission, nothing uploaded. Used to scan the QR on the electricity bill.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    // Bundled on-device Latin text recognition: no paid service or model download at first scan.
-    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // LAI-08: Google authorisation (drive.file only) for the optional encrypted archive. No Drive SDK: the REST calls are ours.
     implementation("com.google.android.gms:play-services-auth:21.2.0")
