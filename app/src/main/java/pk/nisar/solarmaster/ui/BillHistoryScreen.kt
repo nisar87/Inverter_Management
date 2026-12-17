@@ -25,8 +25,8 @@ import pk.nisar.solarmaster.core.*
 import pk.nisar.solarmaster.data.BillCameraFiles
 import pk.nisar.solarmaster.core.IescoBillQr
 import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.android.gms.code.scanner.GmsBarcodeScannerOptions
-import com.google.android.gms.code.scanner.GmsBarcodeScanning
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import pk.nisar.solarmaster.data.BillScanException
 import pk.nisar.solarmaster.data.BillScanner
 import pk.nisar.solarmaster.data.LocalBillScan
