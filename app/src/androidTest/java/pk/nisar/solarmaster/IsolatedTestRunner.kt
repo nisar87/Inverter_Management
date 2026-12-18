@@ -16,5 +16,8 @@ class IsolatedTestRunner : AndroidJUnitRunner() {
         super.callApplicationOnCreate(app)
         runCatching { WorkManager.getInstance(app).cancelAllWork().result.get() }
         runCatching { pk.nisar.solarmaster.data.DeviceLinkRepository.stopLoop() }
+        // The app itself runs with its server off. The older device tests exercise the server code, so they run with it on;
+        // StandaloneUiTest turns it off again to check the way the owner's phone really runs.
+        pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff = false
     }
 }
