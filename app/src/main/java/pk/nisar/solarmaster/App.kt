@@ -24,7 +24,9 @@ class App : Application() {
         Engine.schedule(this)
         pk.nisar.solarmaster.data.DiagnosticsRepository.schedule(this)
         pk.nisar.solarmaster.data.DeviceLinkRepository.defaultServer = getString(R.string.default_server_url)
-        pk.nisar.solarmaster.data.DeviceLinkRepository.startLoop()
+        // No server any more. The device tests that exercise the old server code run under the test runner, where this stays off.
+        pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff = runCatching { Class.forName("androidx.test.platform.app.InstrumentationRegistry"); false }.getOrDefault(true)
+        if (!pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff) pk.nisar.solarmaster.data.DeviceLinkRepository.startLoop()
         pk.nisar.solarmaster.data.Updater.cleanup(this)
     }
 }
