@@ -19,5 +19,7 @@ class IsolatedTestRunner : AndroidJUnitRunner() {
         // The app itself runs with its server off. The older device tests exercise the server code, so they run with it on;
         // StandaloneUiTest turns it off again to check the way the owner's phone really runs.
         pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff = false
+        // No archive round may start by itself while a test drives the archive on purpose.
+        pk.nisar.solarmaster.data.ArchiveRepository.automaticRounds = false
     }
 }
