@@ -30,10 +30,11 @@ class StandaloneUiTest {
     @Before fun setUp() {
         priorDemo = Demo.on; Demo.on = false
         Store.init(InstrumentationRegistry.getInstrumentation().targetContext)
+        pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff = true
         PhoneAi.key = ""
         Store.set("ai_knowledge", "")
     }
-    @After fun tearDown() { PhoneAi.key = ""; Store.set("ai_knowledge", ""); Demo.on = priorDemo }
+    @After fun tearDown() { pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff = false; PhoneAi.key = ""; Store.set("ai_knowledge", ""); Demo.on = priorDemo }
 
     private fun render(content: @androidx.compose.runtime.Composable ColumnScope.() -> Unit) {
         compose.setContent {
@@ -79,6 +80,19 @@ class StandaloneUiTest {
         compose.onNodeWithTag("ai_budget").assertExists()
         compose.onNodeWithTag("ai_ask").assertIsNotEnabled()
         shot("standalone-ai-key-saved")
+    }
+
+    @Test fun aPhoneThatOnceJoinedTheServerWorksAloneNow() {
+        val prior = Store.s("install_member", "")
+        try {
+            Store.set("install_member", "https://old-server.example")
+            val repo = pk.nisar.solarmaster.data.DeviceLinkRepository
+            assertFalse("no membership while the server is off", repo.member)
+            assertFalse(repo.configured)
+            assertTrue(repo.linkOrNull() == null)
+            assertTrue("bills can be saved on this phone", pk.nisar.solarmaster.data.db.BillIdentityRepository.mayRecord())
+            assertTrue("the inverter service may be used", repo.vendorAllowed())
+        } finally { Store.set("install_member", prior) }
     }
 
     @Test fun askNeedsAKeyAndAQuestion() {
