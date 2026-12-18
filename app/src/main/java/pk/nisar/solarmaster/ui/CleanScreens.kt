@@ -59,7 +59,14 @@ private fun UsageTile(label: String, p: pk.nisar.solarmaster.core.LocalPeriod, m
 @Composable
 fun UsageCard(modifier: Modifier = Modifier) {
     val ver by pk.nisar.solarmaster.data.Store.version.collectAsState()
-    val u = remember(ver) { pk.nisar.solarmaster.core.LocalUsage.compute(pk.nisar.solarmaster.data.Store.daysSnapshot(), java.time.LocalDate.now()) }
+    val days = remember(ver) { pk.nisar.solarmaster.data.Store.daysSnapshot() }
+    UsageCardBody(days, modifier)
+}
+
+/** The same card for a given list of days (so a test can show it without touching the phone's saved days). */
+@Composable
+fun UsageCardBody(days: List<pk.nisar.solarmaster.data.DayUsage>, modifier: Modifier = Modifier) {
+    val u = remember(days) { pk.nisar.solarmaster.core.LocalUsage.compute(days, java.time.LocalDate.now()) }
     GCard(modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         Text("Units used", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = T.body)
         Spacer(Modifier.height(8.dp))

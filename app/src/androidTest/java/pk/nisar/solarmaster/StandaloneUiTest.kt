@@ -55,10 +55,11 @@ class StandaloneUiTest {
 
     @Test fun unitsAreWorkedOutOnThePhone() {
         val t = LocalDate.now()
-        Store.putDays(listOf(
+        // Shown from a given list: the phone's own saved days are not touched, so other tests see nothing new.
+        val days = listOf(
             DayUsage(t.toString(), 4.0, 1.0, 0.0, 3.0, 2.0, 5.5, 1800.0, 2500.0),
-            DayUsage(t.minusDays(1).toString(), 6.0, 1.0, 0.0, 3.0, 2.0, 8.25, 2000.0, 2600.0)), tag = { null })
-        render { UsageCard() }
+            DayUsage(t.minusDays(1).toString(), 6.0, 1.0, 0.0, 3.0, 2.0, 8.25, 2000.0, 2600.0))
+        render { UsageCardBody(days) }
         compose.onNodeWithText("Units used").assertExists()
         compose.onNodeWithText("Today").assertExists()
         compose.onNodeWithText("Yesterday").assertExists()
