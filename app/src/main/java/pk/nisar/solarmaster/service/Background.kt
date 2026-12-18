@@ -132,3 +132,14 @@ class AiReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.AI, "ai.reports", e); Result.success() }
     }
 }
+
+/** Once a day (when the phone has internet): one short learning round with the owner's own key, inside the budget. */
+class AiLearnWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        Store.init(applicationContext)
+        try { pk.nisar.solarmaster.data.PhoneAi.learnOnce() }
+        catch (e: pk.nisar.solarmaster.data.PhoneAi.AiException) { pk.nisar.solarmaster.core.Diag.warn(pk.nisar.solarmaster.core.DiagCat.APP, "ai.learn", error = e) }
+        catch (e: Exception) { pk.nisar.solarmaster.core.Diag.caught(pk.nisar.solarmaster.core.DiagCat.APP, "ai.learn", e) }
+        Result.success()
+    }
+}

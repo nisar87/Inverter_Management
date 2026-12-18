@@ -1,8 +1,7 @@
 name: E2E gate
-# The release gate: the REAL server (talking to a FAKE vendor on this machine) and the app on an emulator, used like a person:
-# join the server, watch Home for minutes, open every tab and control, change graph ranges, type the weather location.
-# Fails on: Home numbers disappearing, blank/error screens, crashes, ANRs, the phone asking the vendor itself.
-# It cannot prove how the REAL vendor, Drive or AI behave: those are checked on the real server after each release.
+# The release gate. The app no longer uses a server, so this gate installs the real app on an emulator, starts it with no key (first-run screen),
+# and fails on: crashes, ANRs, a dead process, or a blank first screen. Screens with data are checked by the device tests (StandaloneUiTest and others).
+# It cannot prove how the REAL vendor, Drive or Claude behave: only the owner's phone shows that.
 on:
   push:
     branches: [claude/release-gate]   # while the gate is being built; removed before merge
@@ -50,7 +49,7 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          script: ./tools/e2e/run-gate.sh app/build/outputs/apk/debug/app-debug.apk ${{ inputs.home_minutes || (github.event_name == 'push' && '3') || '10' }}
+          script: ./tools/e2e/standalone-gate.sh app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
