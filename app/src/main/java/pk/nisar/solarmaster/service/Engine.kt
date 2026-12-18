@@ -202,6 +202,9 @@ object Engine {
         val ai = PeriodicWorkRequestBuilder<AiReportWorker>(12, TimeUnit.HOURS)
             .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_ai_reports", ExistingPeriodicWorkPolicy.KEEP, ai)
+        val learn = PeriodicWorkRequestBuilder<AiLearnWorker>(6, TimeUnit.HOURS)
+            .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build()).build()
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("solar_ai_learn", ExistingPeriodicWorkPolicy.KEEP, learn)
     }
 
     fun startService(ctx: Context) {

@@ -41,13 +41,12 @@ fun EnergyArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
 
 @Composable
 fun ActivityArea(v: Int, onGear: () -> Unit, startTab: Int = 0) {
-    val (tab, sub) = when (startTab) { 1 -> 0 to 0; 2 -> 1 to 0; 3 -> 0 to 1; 4 -> 2 to 0; 5 -> 2 to 1; 6 -> 3 to 0; else -> 0 to 0 }
-    AreaScaffold("Activity", listOf("History", "Alerts", "Service", "Phones"), onGear, tab) { i -> when (i) {
+    val (tab, sub) = when (startTab) { 1 -> 0 to 0; 2 -> 1 to 0; 3 -> 0 to 1; 4 -> 2 to 0; 5 -> 2 to 1; 6 -> 0 to 0; else -> 0 to 0 }
+    AreaScaffold("Activity", listOf("History", "Alerts", "Service"), onGear, tab) { i -> when (i) {
         0 -> SubViews(listOf("Events", "Changes"), if (tab == 0) sub else 0) { j ->
             if (j == 0) EventsScreen() else ChangesScreen(v) }
         1 -> AlertsScreen(v)
-        2 -> SubViews(listOf("Maintenance", "Reports", "Learning"), if (tab == 2) sub else 0) { j -> when (j) { 0 -> MaintenanceScreen(); 1 -> ReportsScreen(); else -> LearningScreen() } }
-        else -> PhonesScreen()
+        else -> SubViews(listOf("Maintenance", "Reports", "Learning"), if (tab == 2) sub else 0) { j -> when (j) { 0 -> MaintenanceScreen(); 1 -> ReportsScreen(); else -> PhoneAiScreen() } }
     } }
 }
 

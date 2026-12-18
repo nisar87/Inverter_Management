@@ -127,7 +127,11 @@ object DeviceLinkRepository {
     private fun fingerprint(token: String) = java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
     /** The credential counts only for the origin it was issued by. A changed address means "not linked" until the owner enrols again. */
-    private fun identity(): Identity? {
+    /** The app has no server any more. When true, no server address, credential or membership is used for anything, and the phone works alone.
+     *  Set once at start-up. (Stored scopes below still read the old identity so bills and history already on this phone keep their place.) */
+    @Volatile var serverOff = false
+    private fun identity(): Identity? = if (serverOff) null else rawIdentity()
+    private fun rawIdentity(): Identity? {
         val origin = ServerUrl.normalize(Store.s("server_url", "")) ?: return null
         val token = Store.deviceToken.takeIf { it.isNotEmpty() } ?: return null
         if (Store.s("device_token_origin", "") != origin) return null
@@ -153,7 +157,7 @@ object DeviceLinkRepository {
             (id.origin+"|"+id.credential+"|"+generation+"|"+you).toByteArray()
         ).joinToString(""){"%02x".format(it)}
     /** The scope local evidence is bound to: this installation membership, or this phone alone (CP1-03). */
-    fun evidenceScope(): String = identity()?.let { "i-" + scopeOf(it) } ?: if (member) "member-unlinked" else "standalone"
+    fun evidenceScope(): String = rawIdentity()?.let { "i-" + scopeOf(it) } ?: if (rawMember) "member-unlinked" else "standalone"
 
     /**
      * Item 7: the scope PORTABLE installation knowledge is kept under (plan outcomes, whole-house history, shared reports). It names
@@ -161,10 +165,10 @@ object DeviceLinkRepository {
      * alone is "standalone". A replacement phone of the same installation therefore finds the same knowledge, while everything that
      * carries authority (alerts outbox, billing epochs, exceptions, breaker record) stays bound to [evidenceScope] and is never carried.
      */
-    fun installationScope(): String = identity()?.let { id ->
+    fun installationScope(): String = rawIdentity()?.let { id ->
         tlsAnchor()?.installation?.takeIf { it.isNotBlank() }?.let { "inst-" + it.take(40) }
             ?: ("origin-" + java.security.MessageDigest.getInstance("SHA-256").digest(id.origin.toByteArray()).take(8).joinToString("") { "%02x".format(it) })
-    } ?: if (member) "member-unlinked" else "standalone"
+    } ?: if (rawMember) "member-unlinked" else "standalone"
 
     private fun scopeOf(id: Identity) = java.security.MessageDigest.getInstance("SHA-256").digest((id.origin + "|" + deviceId()).toByteArray()).take(6).joinToString("") { "%02x".format(it) }
     val configured: Boolean get() = identity() != null
@@ -173,7 +177,8 @@ object DeviceLinkRepository {
      * this phone, leaves it a member without authority. Only [useStandalone] ends membership. (A reinstall wipes everything on the
      * phone, which the server cannot see: the phone then holds no vendor keys until the owner enrols it again.)
      */
-    val member: Boolean get() = Store.s("install_member", "").isNotEmpty() ||
+    val member: Boolean get() = !serverOff && rawMember
+    private val rawMember: Boolean get() = Store.s("install_member", "").isNotEmpty() ||
         Store.s("device_token_origin", "").isNotEmpty() || Store.deviceToken.isNotEmpty()
     private fun remember(origin: String) = Store.set("install_member", origin)
     /** A client for the current identity, or null when this phone is not linked. For the shared-state repositories. */

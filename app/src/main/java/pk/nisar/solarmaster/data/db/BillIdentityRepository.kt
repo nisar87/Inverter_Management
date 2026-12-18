@@ -35,7 +35,8 @@ object BillIdentityRepository {
 
     fun standalone():Boolean = Store.ready && !Demo.on && Store.secureOk &&
         !pk.nisar.solarmaster.data.DeviceLinkRepository.member &&
-        Store.s("server_url","").isBlank() && Store.s("device_token_origin","").isBlank() && Store.deviceToken.isBlank()
+        (pk.nisar.solarmaster.data.DeviceLinkRepository.serverOff ||
+            (Store.s("server_url","").isBlank() && Store.s("device_token_origin","").isBlank() && Store.deviceToken.isBlank()))
 
     private fun db()=History.meterDatabase() ?: error("Bill history unavailable")
     private fun occupied(database:HistoryDatabase):Set<Int> {

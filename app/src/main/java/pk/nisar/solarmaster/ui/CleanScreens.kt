@@ -45,7 +45,7 @@ private fun <T> serverValue(load: (pk.nisar.solarmaster.core.DeviceLink) -> pk.n
 private fun units(v: Double) = if (v >= 100) "%.0f".format(Locale.US, v) else "%.1f".format(Locale.US, v)
 
 @Composable
-private fun UsageTile(label: String, p: UsagePeriod, modifier: Modifier) {
+private fun UsageTile(label: String, p: pk.nisar.solarmaster.core.LocalPeriod, modifier: Modifier) {
     Column(modifier) {
         Text(label, color = C.dim, fontSize = T.cap)
         val shown by animateFloatAsState(p.loadKwh.toFloat(), if (LocalReduceMotion.current) snap() else tween(900), label = "units")
@@ -55,23 +55,23 @@ private fun UsageTile(label: String, p: UsagePeriod, modifier: Modifier) {
     }
 }
 
-/** The three numbers the owner asked for: units used today, yesterday and this month. */
+/** The three numbers the owner asked for: units used today, yesterday and this month. All worked out on the phone. */
 @Composable
 fun UsageCard(modifier: Modifier = Modifier) {
-    if (DeviceLinkRepository.linkOrNull() == null) return
-    val (u, fresh) = serverValue { it.serverUsage() }.value
+    val ver by pk.nisar.solarmaster.data.Store.version.collectAsState()
+    val u = remember(ver) { pk.nisar.solarmaster.core.LocalUsage.compute(pk.nisar.solarmaster.data.Store.daysSnapshot(), java.time.LocalDate.now()) }
     GCard(modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         Text("Units used", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = T.body)
         Spacer(Modifier.height(8.dp))
-        if (u == null) Text(if (fresh) "No readings yet" else "Loading…", color = C.dim, fontSize = T.cap)
+        if (!u.month.hasData) Text("No readings yet. They appear after the first sync with your inverter service.", color = C.dim, fontSize = T.cap)
         else {
             Row(Modifier.fillMaxWidth()) {
                 UsageTile("Today", u.today, Modifier.weight(1f))
                 UsageTile("Yesterday", u.yesterday, Modifier.weight(1f))
                 UsageTile("This month", u.month, Modifier.weight(1f))
             }
-            if (u.month.missingMin > 60 * 6) Text("Some time this month had no reading, so the month may be a little higher.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 8.dp))
-            if (!fresh) Text("Showing the last numbers. Server not reachable right now.", color = C.warn, fontSize = T.cap, modifier = Modifier.padding(top = 4.dp))
+            val daysSoFar = java.time.LocalDate.now().dayOfMonth
+            if (u.month.days < daysSoFar) Text("Some days this month have no reading yet, so the month may be a little higher.", color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
@@ -85,24 +85,30 @@ private fun actionLine(a: String) = when (a) {
     else -> a.replace('_', ' ')
 }
 
-/** Only things that really happened: breaker actions and grid outages. No "keeping things as they are" lines. */
+/** Faults and grid outages the inverter service reported this month. Read on the phone, nothing else. */
 @Composable
 fun EventsScreen() {
-    val (ev, fresh) = serverValue { it.serverEvents() }.value
-    Screen("Events", "What the system did, and when the grid was gone") {
-        if (DeviceLinkRepository.linkOrNull() == null) { EmptyState(Ic.Pulse, "Link this phone to your server in Phones to see events."); return@Screen }
-        if (ev == null) { Text(if (fresh) "Nothing yet." else "Loading…", color = C.dim); return@Screen }
-        if (!fresh) Text("Server not reachable. Showing the last list.", color = C.warn, fontSize = T.cap, modifier = Modifier.padding(bottom = 8.dp))
-        val rows = (ev.switches.map { Triple(it.at, actionLine(it.action), it.reason) } +
-            ev.outages.map { Triple(it.start, "Grid power was gone for ${dur(it.minutes)}.", "") }).sortedByDescending { it.first }.take(80)
-        if (rows.isEmpty()) EmptyState(Ic.Pulse, "Nothing to report. The system only lists real actions and outages.")
-        rows.forEach { (t, title, why) ->
+    var rows by remember { mutableStateOf<List<pk.nisar.solarmaster.data.Fault>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            try { rows = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.SolarApi.faults("this_month", false) }; failed = false }
+            catch (e: Exception) { failed = true }
+            delay(5 * 60_000L)
+        }
+    }
+    Screen("Events", "Faults and grid outages from your inverter") {
+        val list = rows
+        if (list == null) { Text(if (failed) "Could not reach the inverter service." else "Loading…", color = C.dim); return@Screen }
+        if (failed) Text("Could not refresh. Showing the last list.", color = C.warn, fontSize = T.cap, modifier = Modifier.padding(bottom = 8.dp))
+        if (list.isEmpty()) EmptyState(Ic.Pulse, "Nothing to report this month.")
+        list.take(80).forEach { f ->
             GCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                 Row {
-                    Text(title, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = T.body, modifier = Modifier.weight(1f))
-                    Text(when_.format(Date(t)), color = C.dim, fontSize = T.cap)
+                    Text(if (f.isGridFail) "Grid power was gone" else f.text, color = C.text, fontWeight = FontWeight.SemiBold, fontSize = T.body, modifier = Modifier.weight(1f))
+                    Text(f.date, color = C.dim, fontSize = T.cap)
                 }
-                if (why.isNotBlank()) Text(why, color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
+                Text(listOf(f.start, f.end).filter { it.isNotBlank() }.joinToString(" to "), color = C.dim, fontSize = T.cap, modifier = Modifier.padding(top = 2.dp))
             }
         }
     }
@@ -151,14 +157,6 @@ private fun BigNumber(label: String, value: String, color: androidx.compose.ui.g
  */
 @Composable
 fun LiveScreen() {
-    var full by rememberSaveable { mutableStateOf(false) }
-    if (full) {
-        Column(Modifier.fillMaxSize()) {
-            Pill("Back to simple view", C.accent, Modifier.padding(12.dp)) { full = false }
-            Box(Modifier.weight(1f)) { ServerWebScreen() }
-        }
-        return
-    }
     val status by pk.nisar.solarmaster.service.Engine.status.collectAsState()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(5_000) } }
@@ -170,15 +168,13 @@ fun LiveScreen() {
     LaunchedEffect(range) {
         val minutes = listOf(30, 60, 360, 1440)[range]
         while (true) {
-            val link = DeviceLinkRepository.linkOrNull() ?: break
-            try { chart = withContext(Dispatchers.IO) { serverChart(link, minutes) }; chartErr = false } catch (e: Exception) { chartErr = true }
+            try { chart = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.SolarApi.chart(minutes) }; chartErr = false } catch (e: Exception) { chartErr = true }
             delay(60_000)
         }
     }
     val live = power.quality == pk.nisar.solarmaster.core.HomeReadingQuality.LIVE || power.quality == pk.nisar.solarmaster.core.HomeReadingQuality.PARTIAL || power.quality == pk.nisar.solarmaster.core.HomeReadingQuality.DEMO
     fun w(v: Double?) = if (live && v != null) "${v.toInt()} W" else "—"
     Screen("Live", "Right now") {
-        if (!DeviceLinkRepository.configured) { ServerWebScreen(); return@Screen }
         GCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Row(Modifier.fillMaxWidth()) {
                 BigNumber("Solar", w(power.solarW), C.solar, Modifier.weight(1f))
@@ -195,10 +191,9 @@ fun LiveScreen() {
             SegmentedTabs(listOf("30 min", "1 hour", "6 hr", "24 hr"), range, 0.dp) { range = it }
             Spacer(Modifier.height(10.dp))
             if (chart.size > 1) PowerChart(chart, false)
-            else Text(if (chartErr) "Server not reachable." else "Loading…", color = C.dim, fontSize = T.cap)
-            if (chartErr && chart.size > 1) Text("Server not reachable. Showing the last graph.", color = C.warn, fontSize = T.cap)
+            else Text(if (chartErr) "Could not load the graph." else "Loading…", color = C.dim, fontSize = T.cap)
+            if (chartErr && chart.size > 1) Text("Could not refresh. Showing the last graph.", color = C.warn, fontSize = T.cap)
         }
         UsageCard()
-        Pill("Full server page", C.dim, Modifier.padding(top = 4.dp)) { full = true }
     }
 }

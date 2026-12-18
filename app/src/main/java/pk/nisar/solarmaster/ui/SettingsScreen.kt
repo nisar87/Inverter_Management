@@ -80,7 +80,6 @@ fun SettingsScreen(v: Int, onBack: () -> Unit) {
                 NavRow(Ic.Download, "App and updates", updateText) { group = "updates" }
                 NavRow(Ic.Pulse, "Monitoring", "Check every ${Store.pollSec} s, live notification") { group = "monitoring" }
                 NavRow(Ic.Refresh, "Data, backup and help", "History, export, backup, automation, diagnostics") { group = "data" }
-                NavRow(Ic.Info, "Server", "Backup, meter, AI need (read only)") { group = "server" }
                 NavRow(Ic.Lock, "Security", "Passcode and provider key") { group = "security" }
             }
         } else Row(Modifier.padding(bottom = 8.dp)) { Pill("All settings", C.dim, onClick = { group = null }) }
