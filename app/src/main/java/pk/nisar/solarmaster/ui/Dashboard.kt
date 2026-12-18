@@ -54,9 +54,8 @@ fun Onboarding() {
     Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center) {
         AppIcon(Ic.Sun, C.solar, 54)
         Text("Solar Master", color = C.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-        Text("Connect to your server, or use your own inverter key.", color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
-        JoinInstallation()
-        Text("No server? Use your inverter key", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 28.dp))
+        Text("Connect your inverter to see your solar system.", color = C.dim, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+        Text("Inverter key", color = C.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 28.dp))
         Text("Paste the API key from iSetting → API Access. It is stored encrypted on this phone only.",
             color = C.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
         OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("API key") }, singleLine = true,
@@ -160,7 +159,6 @@ fun DashboardScreen(v: Int, onSettings: () -> Unit, onMeters: () -> Unit, onMain
         if(details){
             // Everything else lives in one tab only: decisions and alerts in Activity, meters and forecast in Energy, setup in Settings.
             // The owner's Auto / Keep ON / Keep OFF choice has no other home, so it stays.
-            GridControl()
             SolarStringCard(status)
         }
     }

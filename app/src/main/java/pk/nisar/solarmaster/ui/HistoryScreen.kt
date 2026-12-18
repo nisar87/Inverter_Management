@@ -43,13 +43,10 @@ fun HistoryScreen(v: Int) {
     var busy by remember { mutableStateOf(false) }
     var cr by rememberSaveable { mutableIntStateOf(1) }
     var showTable by rememberSaveable { mutableStateOf(false) }
-    val linked = remember(v) { pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull() != null }
-    // The graph comes from the owner's server and refreshes once a minute. Nothing here calls the inverter service.
-    LaunchedEffect(cr, linked) {
+    LaunchedEffect(cr) {
         val minutes = listOf(30, 60, 360, 1440)[cr]
-        if (!linked) {
-            // Demo only: a made-up example so the graph can be seen. Real readings come from the server.
-            if (Demo.on) chart = (0 until 40).map { i ->
+        if (Demo.on) {
+            chart = (0 until 40).map { i ->
                 val t = i / 39f
                 ChartPoint("2026-01-01 %02d:%02d:00".format(10 + (t * minutes / 60f).toInt() % 14, (t * minutes).toInt() % 60),
                     900f + 700f * kotlin.math.sin(t * 6f).coerceAtLeast(-0.5f), (2200f * kotlin.math.sin(t * 3.1f)).coerceAtLeast(0f), 25.6f, 230f)
@@ -59,9 +56,9 @@ fun HistoryScreen(v: Int) {
         while (true) {
             busy = true
             try {
-                chart = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.DeviceLinkRepository.linkOrNull()?.let { l -> serverChart(l, minutes) } ?: emptyList() }
+                chart = withContext(Dispatchers.IO) { pk.nisar.solarmaster.data.SolarApi.chart(minutes) }
                 chartMsg = null
-            } catch (e: Exception) { chartMsg = "Could not reach your server. Showing the last graph." }
+            } catch (e: Exception) { chartMsg = "Could not load the graph. Showing the last one." }
             busy = false
             kotlinx.coroutines.delay(60_000)
         }
@@ -82,10 +79,7 @@ fun HistoryScreen(v: Int) {
                 Spacer(Modifier.height(6.dp))
                 Pill(if (showTable) "Show graph" else "Show as table", C.accentSoft) { showTable = !showTable }
             } else if (!busy && chartMsg == null) {
-                if (linked) Text("No readings saved for this period yet.", color = C.dim, fontSize = 13.sp)
-                else {
-                    Text("Link this phone to your server to see the graph.", color = C.dim, fontSize = 13.sp)
-                }
+                Text("No readings for this period yet.", color = C.dim, fontSize = 13.sp)
             }
         }
 
