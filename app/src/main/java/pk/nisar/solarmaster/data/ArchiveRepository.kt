@@ -146,7 +146,11 @@ object ArchiveRepository {
     }
 
     /** Once a day; safe to call every tick (runs on the experience worker). */
+    /** The device tests switch this off: a round started by the app's own polling would upload to the same fake Drive at the same time as the test. */
+    @Volatile var automaticRounds = true
+
     fun maybeRun(now: Long) {
+        if (!automaticRounds) return
         val day = MeterAccounting.date(now).toString()
         // Audit item 3: once a day the controlling phone stores the server's sealed credential vault, if it changed.
         if (DeviceLinkRepository.member && Store.s("vault_day", "") != day) {
